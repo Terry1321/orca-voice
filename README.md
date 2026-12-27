@@ -1,4 +1,4 @@
-# OrcaVoice（小卡同学）
+# OrcaVoice（小冰小冰）
 
 > [!CAUTION]
 > **许可协议与免责声明（使用前必读） / License & Disclaimer**
@@ -12,17 +12,22 @@
 
 ## 简介 / Overview
 
-**OrcaVoice（小卡同学 v6.1.3）** 是一款面向 Windows 10/11 的**纯本地语音唤醒与 Orca 多机器人免手调度桌面助手**（Rust 高性能音频/状态机核心 + C# WPF 无焦点毛玻璃浮窗）。
+**OrcaVoice（小冰小冰 v6.2.0）** 是一款面向 Windows 10/11 的**纯本地语音唤醒与 Orca 多机器人免手调度桌面助手**（Rust 高性能音频/状态机核心 + C# WPF 无焦点毛玻璃浮窗）。
 
-在电脑上安装 Orca 后，无需切窗口、无需动手，喊一声 **「小卡同学」** 即可自动发现本机及已配对远端主机上的全部 Orca 机器人，实现**语音下达任务、两步编号原地主窗零新建窗口切页、双阅读页极简「上 / 下 / 到底部」免手翻页、12 口令个人声学 DTW 校准与全端待处理（Needs-You）富文本语音审批**。
+在电脑上安装 Orca 后，无需切窗口、无需动手，喊一声 **「小冰小冰」** 即可自动发现本机及已配对远端主机上的全部 Orca 机器人，实现**车机级连续对话（免重复唤醒）、零句中抢断收音、全机器人统一「确认发送」防误发、两步编号原地主窗零新建窗口切页、双阅读页极简「上 / 下 / 到底部」高优势 DTW 免手翻页与全端待处理（Needs-You）富文本语音审批**。
 
 ---
 
 ## 核心特性 / Key Features
 
-- **100% 离线流式唤醒 + 唤醒词 & 12 常用口令双独立个人声学 DTW 校准（v6.1.3）**：
+- **100% 离线流式「小冰小冰」唤醒 + 11 可逆导航口令个人 DTW 校准 + 个人词表外挂（v6.2.0）**：
   - 基于 `sherpa-onnx v2.0.4` Zipformer KWS + `Silero VAD` 解耦（12x 校准一致 AGC + ≤6x 低增益 VAD），待命 CPU 占用 `< 1%`；
-  - 设置窗支持 3 遍 Siri 式个人唤醒校准（`enrollment\`）以及 **12 项高频口令个人 Log-Mel + DTW 校准**（`第一个~第六个 / 上 / 下 / 到底部 / 切换机器人 / 发送 / 关闭`，独立存放在 `enrollment\commands\` 绝不干扰唤醒模板），内置 12×12 动态分档阈值（序数 `≤0.36` / 单字翻页 `0.40` / 控制词 `0.42`）、孤立单字 ASR 错听救回与次优间隔/否定词/高危生产保护，显著提升短口令与序数识别率。
+  - 设置窗支持 3 遍 Siri 式个人唤醒校准（`enrollment\`，自动平滑兼容旧「小卡同学」模板不阻断「小冰小冰」唤醒）以及 **11 项可逆导航口令个人 Log-Mel + DTW 校准**（`第一个~第六个 / 上 / 下 / 到底部 / 切换机器人 / 关闭`，彻底移除不可逆「发送」，支持单字「上/下」高优势 DTW 放行：`<=0.58` 且次优间距 `>=0.12`）；
+  - 启动加载 `keywords_cmd.txt` 时自动安全合并用户本机 `%LOCALAPPDATA%\OrcaVoice\keywords_custom.txt`（或 `ORCAVOICE_HOME\keywords_custom.txt`），私人机器人别名永远留在本机不入开源仓。
+- **零句中抢断收音 + 全机器人统一「确认发送」+ 车机级连续对话（v6.2.0）**：
+  - `Listening` 收音态彻底移除 `kws_fast_finish` / `kws_fast_needs_you` 句中抢跑，仅保留 4 字紧急逃生词（`取消操作 / 关闭窗口 / 退出小冰 / 退出小卡`），发完正文自然按 Silero VAD 停顿松键；
+  - 进入 `PreviewConfirm` / `ConfirmingNeedsYouReply` 武装 **800ms 入态防串音冷却窗**，全机器人统一要求 `tail_flushed` 完整 4 字「确认发送」（禁空 ASR、禁裸 2 字「发送」、禁 DTW 触发发送）；
+  - 默认开启 **30 秒连续对话**（可在设置窗切换 `关闭 / 10s / 15s / 30s`）：阅读小条发完自动回归 `ReadingOrcaChat`，主面板/待处理发完自动保持无焦点连续待命窗（绝不抢焦点、绝不自动拉 WeType），说「关闭」秒退。
 - **两步无冲突指令面板 + 车机级实时流式字幕**：
   - 唤醒后弹出无焦点毛玻璃指令面板，动态列出 `orca bot list` 返回的全部机器人（含本机与远端配对主机）；
   - 实时显示 `streaming-zipformer-zh-14M` 流式中文字幕与绿色/琥珀色命令回执，内置 256ms 预卷 + 640ms 尾静音冲刷与多候选序数仲裁，严防首字吞音与「第一个/第二个」串号。
@@ -147,18 +152,20 @@ orca-voice/
 ├── build.ps1                             # 一键编译 Rust 核心 + WPF UI + 矢量图标（支持外置 CARGO_TARGET_DIR）
 ├── install.ps1                           # 一键安装到 %LOCALAPPDATA%\OrcaVoice（不覆盖已有配置）
 ├── config/
-│   ├── settings.example.json             # 通用配置示例（含 high_risk_bots 与 sender_name）
-│   ├── keywords_wake.example.txt         # 唤醒词「小卡同学」拼音变体词表
+│   ├── settings.example.json             # 通用配置示例（含 continuous_listen_sec、high_risk_bots 与 sender_name）
+│   ├── keywords.txt                      # 唤醒词「小冰小冰」4 字叠词拼音变体词表
+│   ├── keywords_wake.example.txt         # 唤醒词「小冰小冰」示例词表
 │   └── keywords_cmd.example.txt          # 通用指令词与示例机器人拼音词表
 ├── scripts/
 │   ├── generate-icon.cs                  # 纯 C# 矢量多分辨率 .ico 生成脚本
-│   ├── package-portable-update.ps1       # 构建机一键打 ~2.5MB 极轻便携热更包（含 SHA256SUMS.txt）
-│   └── apply-portable-update.ps1         # 主力机验签备份热更新（100% 保留配置与个人校准模板）
+│   ├── package-portable-update.ps1       # 构建机一键打 ~2.5MB 极轻便携热更包（含 keywords.txt 与 SHA256SUMS.txt）
+│   └── apply-portable-update.ps1         # 主力机验签备份热更新（100% 保留配置、个人校准模板与 keywords_custom.txt）
 ├── docs/
 │   ├── V6_DETERMINISTIC_CONTRACT.md               # v6.0 音频/状态机/三态协议架构契约
 │   ├── V61_OPEN_BOT_CONTRACT.md                   # v6.1 锁目标防劫持与机器人窗口协议契约
-│   └── V611_INPLACE_SWITCH_AND_SCROLL_CONTRACT.md # v6.1.1~v6.1.3 原地切页、极简滚屏与 12 口令校准契约
-├── src-rust/                                      # Rust 核心（Cargo.toml + 28 个聚焦模块 + 26 项单元测试）
+│   ├── V611_INPLACE_SWITCH_AND_SCROLL_CONTRACT.md # v6.1.1~v6.1.3 原地切页、极简滚屏与口令校准契约
+│   └── V62_XIAOBING_AND_CONTINUOUS_CONTRACT.md    # v6.2.0 小冰小冰唤醒、防误发根治与连续对话契约
+├── src-rust/                                      # Rust 核心（Cargo.toml + 29 个聚焦模块 + 全套单元测试）
 └── src-ui/                                        # C# WPF 浮窗、UIA 主窗桥接、设置窗与独立 build.ps1（15 个源码模块，0 警告编译）
 ```
 
@@ -203,13 +210,11 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 ### Step 4：启动与 3 遍声音校准
 
-1. 双击桌面 **「小卡同学」** 快捷方式（或运行 `%LOCALAPPDATA%\OrcaVoice\OrcaVoice.exe`），程序会在右下角系统托盘常驻；
+1. 双击桌面 **「小冰小冰」** 快捷方式（或运行 `%LOCALAPPDATA%\OrcaVoice\OrcaVoice.exe`），程序会在右下角系统托盘常驻；
 2. 再次双击快捷方式（或右键托盘图标 → **设置**）打开设置窗；
-3. 在 **「声音校准」** 标签页按提示自然说 3 遍 **「小卡同学」** 完成唤醒词个人声学 DTW 校准；下方还可选录 **12 个高频常用口令**（`第一个~第六个 / 上 / 下 / 到底部 / 切换机器人 / 发送 / 关闭`，点击「一键连续录入」或左键单条录制、右键清除），与唤醒校准完全隔离存储；
+3. 在 **「声音校准」** 标签页按提示自然说 3 遍 **「小冰小冰」** 完成唤醒词个人声学 DTW 校准（不录亦可直接通用 KWS 唤醒）；下方还可选录 **11 个高频可逆导航口令**（`第一个~第六个 / 上 / 下 / 到底部 / 切换机器人 / 关闭`）并配置 **连续对话时长（关闭 / 10s / 15s / 30s 默认）**；
 4. 在 **「模型与云端 API」** 标签页按需选择 **本机离线（Qwen3-0.6B）** 或配置 **云端 OpenAI-Compatible API**；
-5. （可选）编辑 `%LOCALAPPDATA%\OrcaVoice\settings.json`：
-   - 修改 `high_risk_bots`（例如 `["OpsBot", "你的生产机器人名"]`），为高危机器人开启「确认发送」二次口令保护；
-   - 如希望用 KWS 极速匹配自己的中文机器人名，可按 `config/keywords_cmd.example.txt` 末尾格式向 `models\kws-zipformer\keywords_cmd.txt` 追加拼音行（不改也可通过流式 ASR 动态识别 `orca bot list` 中的全部机器人名，或直接喊「第一个~第六个」）。
+5. （可选）在本机 `%LOCALAPPDATA%\OrcaVoice\keywords_custom.txt`（或 `ORCAVOICE_HOME\keywords_custom.txt`）追加个人机器人拼音别名行，启动时自动安全合并，绝不污染开源词表。
 
 ---
 
@@ -220,21 +225,21 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 ### 1. 在构建机打包（生成 ~2.5 MB 校验压缩包，零权重）
 
 ```powershell
-# 自动编译并打包 build\OrcaVoice-v6.1.3-portable-update.zip（含二进制、词表模板、热更脚本与 SHA256SUMS.txt）
+# 自动编译并打包 build\OrcaVoice-v6.2.0-portable-update.zip（含二进制、keywords.txt、keywords_cmd.txt、热更脚本与 SHA256SUMS.txt）
 .\scripts\package-portable-update.ps1 -BuildFirst
 ```
 
 ### 2. 在主力机解压并一键热更新
 
 ```powershell
-# 解压 OrcaVoice-v6.1.3-portable-update.zip 后在解压目录执行：
+# 解压 OrcaVoice-v6.2.0-portable-update.zip 后在解压目录执行：
 powershell -ExecutionPolicy Bypass -File .\apply-portable-update.ps1
 ```
 
 `apply-portable-update.ps1` 会自动完成：
 1. 严格逐项校验 `SHA256SUMS.txt`（任意哈希不符立即中止，零改动）；
 2. 将旧版 `OrcaVoice.exe` / `orcavoice-core.exe` 备份到 `<InstallDir>\backup-update-<时间戳>\`；
-3. 优雅停止旧进程并覆盖新版二进制，**100% 保留 `settings.json`、`enrollment\`（含唤醒与 12 口令模板）、`api_key.dpapi`、`models\`、自定义 `keywords_cmd.txt`（需显式加 `-UpdateKeywords` 才更新）和桌面图标**；
+3. 优雅停止旧进程并覆盖新版二进制与 v6.2.0 唤醒词表，**100% 保留 `settings.json`、`enrollment\`（含唤醒与 11 口令模板）、`keywords_custom.txt`、`api_key.dpapi`、`models\` 和桌面图标**；
 4. 经 `explorer.exe` 脱钩冷启唯一常驻实例。
 
 ---
@@ -243,15 +248,15 @@ powershell -ExecutionPolicy Bypass -File .\apply-portable-update.ps1
 
 | 场景 | 语音口令示例 | 效果 |
 | --- | --- | --- |
-| **全局唤醒** | `小卡同学`（或自定义快捷键默认 `Ctrl+Alt+Space`） | 弹出无焦点指令面板，列出全部 Orca 机器人 |
+| **全局唤醒** | `小冰小冰`（或自定义快捷键默认 `Ctrl+Alt+Space`） | 弹出无焦点指令面板，列出全部 Orca 机器人 |
 | **选定机器人发消息** | `第一个` / `一号` / `选一` / `<机器人名>` / `本机` | 锁定目标并自动开启收音（WeType 或本机 SenseVoiceSmall 兜底） |
 | **两步编号原地切页** | 先说 `切换机器人` / `切机器人` / `换机器人`（阅读小条亦可说 `换一个`）<br>→ 再说 `第一个`~`第六个` / `一号`~`六号` | 在现有 Orca 主窗内原地切到该机器人聊天页（0 新建窗口、绝不误启听写）并弹出右下角 6 胶囊阅读小条 |
 | **一步直达原地切页** | `打开第一个` / `打开一号` / `打开<机器人名>` / `切到<机器人名>` / `换到<机器人名>` | 直接在现有 Orca 主窗内原地切到该机器人聊天页并进入阅读小条 |
-| **免手整页翻页阅读** | `上` / `下` / `底部` / `顶部` / `上页` / `下页` / `到底部` / `到顶部`<br>阅读小条内：`切机器人` / `回复` / `说话` / `关闭` | 原生 UIA 整页上下翻页与一键置底/置顶、切其他机器人、直接回复当前机器人或关闭小条（35s 自动收起；否定词如「不上 / 别往下滚 / 不要回复」及阅读态无佐证「算了」严格屏蔽） |
-| **收音中控制** | 说完停顿 `1.8s` 自动上屏；或喊 `说完了` / `发出去`<br>逃生口令：`关闭窗口` / `取消发送` / `切换机器人` | 自动进入确认预览卡（收音态禁用 2 字「取消/关闭」防误退） |
-| **预览确认卡** | `发送` / `发出去`（高危机器人需说 `确认发送`）<br>`打开窗口` / `换机器人` / `重说` / `关闭` | 发出消息、打开该机器人主聊天窗、更换对象或重录（支持直接鼠标改字） |
+| **免手整页翻页阅读** | `上` / `下` / `底部` / `顶部` / `上页` / `下页` / `到底部` / `到顶部`<br>阅读小条内：`切机器人` / `回复` / `说话` / `关闭` | 原生 UIA 整页上下翻页与一键置底/置顶、切其他机器人、直接回复当前机器人（发完自动回归小条）或关闭小条 |
+| **收音中控制** | 说完自然停顿 `1.8s` 自动上屏（零句中抢断）<br>紧急逃生口令：`取消操作` / `关闭窗口` / `退出小冰` / `退出小卡` | 自动进入确认预览卡（800ms 入态防串音冷却窗） |
+| **预览确认卡** | 全机器人统一完整 4 字 `确认发送`<br>`打开窗口` / `换机器人` / `重说` / `关闭` | 发出消息（发完自动进入连续对话或回归阅读小条）、打开主聊天窗、更换对象或重录 |
 | **查看全端待处理** | `查看待处理` / `有没有什么需要我的` / `第零个` | 并发拉取全端 Needs-You 决策队列 |
-| **审批待处理卡** | `上` / `下` / `到底部` / `到顶部` / `往下翻` / `往上翻`<br>`上一个` / `下一个`（切待办）· `第一个`~`第六个` / `其他` → `发送` | 翻页阅读 Markdown 详情并语音批复回传对应机器人（保留「上一个/下一个」切换任务绝不冲突） |
+| **审批待处理卡** | `上` / `下` / `到底部` / `到顶部` / `往下翻` / `往上翻`<br>`上一个` / `下一个`（切待办）· `第一个`~`第六个` / `其他` → `确认发送` | 翻页阅读 Markdown 详情并语音批复回传对应机器人（全部批完自动进入连续对话窗） |
 
 ---
 

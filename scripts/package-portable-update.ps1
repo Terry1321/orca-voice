@@ -1,18 +1,19 @@
 <#
 .SYNOPSIS
     Package a lightweight OrcaVoice portable hot-update bundle (~2.5 MB, zero model weights)
-    containing compiled binaries, command keywords template, apply-portable-update.ps1, and SHA256SUMS.txt.
+    containing compiled binaries, wake & command keywords templates, apply-portable-update.ps1, and SHA256SUMS.txt.
 .DESCRIPTION
     Intended for dual-machine workflows where one build host compiles Rust + WPF binaries and a
     primary workstation applies the verified portable zip in seconds without re-downloading models
-    or overwriting personal settings / voice enrollment templates.
+    or overwriting personal settings / voice enrollment templates / keywords_custom.txt.
 .EXAMPLE
     .\scripts\package-portable-update.ps1 -BuildFirst
-    .\scripts\package-portable-update.ps1 -BuildDir .\build -OutputZip .\build\OrcaVoice-v6.1.2-portable-update.zip
+    .\scripts\package-portable-update.ps1 -BuildDir .\build -OutputZip .\build\OrcaVoice-v6.2.0-portable-update.zip
 #>
 param(
     [string]$BuildDir = "",
     [string]$OutputZip = "",
+    [string]$KeywordsWakePath = "",
     [string]$KeywordsCmdPath = "",
     [switch]$BuildFirst
 )
@@ -39,6 +40,16 @@ foreach ($req in @($coreExe, $uiExe, $applyScript)) {
     if (-not (Test-Path -LiteralPath $req)) {
         throw "Required file missing: $req (run .\build.ps1 first or pass -BuildFirst)"
     }
+}
+
+if ([string]::IsNullOrWhiteSpace($KeywordsWakePath)) {
+    $KeywordsWakePath = Join-Path $repoRoot "config\keywords.txt"
+    if (-not (Test-Path -LiteralPath $KeywordsWakePath)) {
+        $KeywordsWakePath = Join-Path $repoRoot "config\keywords_wake.example.txt"
+    }
+}
+if (-not (Test-Path -LiteralPath $KeywordsWakePath)) {
+    throw "keywords.txt wake source not found: $KeywordsWakePath"
 }
 
 if ([string]::IsNullOrWhiteSpace($KeywordsCmdPath)) {
@@ -69,11 +80,12 @@ New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 try {
     Copy-Item -LiteralPath $coreExe -Destination (Join-Path $stageDir "orcavoice-core.exe") -Force
     Copy-Item -LiteralPath $uiExe -Destination (Join-Path $stageDir "OrcaVoice.exe") -Force
+    Copy-Item -LiteralPath $KeywordsWakePath -Destination (Join-Path $stageDir "keywords.txt") -Force
     Copy-Item -LiteralPath $KeywordsCmdPath -Destination (Join-Path $stageDir "keywords_cmd.txt") -Force
     Copy-Item -LiteralPath $applyScript -Destination (Join-Path $stageDir "apply-portable-update.ps1") -Force
 
     # Generate SHA256SUMS.txt covering every payload file (UTF-8 without BOM)
-    $payloadNames = @("orcavoice-core.exe", "OrcaVoice.exe", "keywords_cmd.txt", "apply-portable-update.ps1")
+    $payloadNames = @("orcavoice-core.exe", "OrcaVoice.exe", "keywords.txt", "keywords_cmd.txt", "apply-portable-update.ps1")
     $sumLines = New-Object System.Collections.Generic.List[string]
     foreach ($name in $payloadNames) {
         $fp = Join-Path $stageDir $name
@@ -88,9 +100,15 @@ try {
     }
     Compress-Archive -Path (Join-Path $stageDir "*") -DestinationPath $OutputZip -CompressionLevel Optimal -Force
 
+    $zipHash = (Get-FileHash -LiteralPath $OutputZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    $zipShaPath = $OutputZip + ".sha256"
+    $zipLeaf = Split-Path -Leaf $OutputZip
+    [System.IO.File]::WriteAllText($zipShaPath, ("{0}  {1}`n" -f $zipHash, $zipLeaf), (New-Object System.Text.UTF8Encoding($false)))
+
     $zipItem = Get-Item -LiteralPath $OutputZip
     $sizeMb = [math]::Round($zipItem.Length / 1MB, 2)
     Write-Host "Portable update package created: $OutputZip ($sizeMb MB)" -ForegroundColor Green
+    Write-Host "Package SHA-256: $zipHash ($zipShaPath)" -ForegroundColor Green
     Write-Host "Included files:" -ForegroundColor Cyan
     foreach ($line in $sumLines) {
         Write-Host ("  " + $line)

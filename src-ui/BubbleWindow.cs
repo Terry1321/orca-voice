@@ -199,6 +199,7 @@ namespace OrcaVoiceV5 {
 
         // 8. Stage-1 Wake Command Palette panel (built in BubblePanels.cs)
         private StackPanel _commandPalettePanel;
+        private TextBlock _palTitle;
         private StackPanel _paletteBotsStack;
         private VoiceCaptionBar _palCaptionBar;
 
@@ -218,7 +219,7 @@ namespace OrcaVoiceV5 {
         internal BubbleWindow(CoreIpcClient ipc, WeTypeController weType) {
             _ipc = ipc;
             _weType = weType;
-            Title = "小卡同学";
+            Title = "小冰小冰";
             Width = 392;
             SizeToContent = SizeToContent.Height;
             GlassTheme.ConfigureGlassWindow(this);
@@ -372,13 +373,13 @@ namespace OrcaVoiceV5 {
             if (dto == null) return;
             UiLogger.Info("WeType", "Core requested release_wetype epoch=" + dto.Epoch + " reason=" + dto.Reason);
             _weTypeFocusSettleTimer.Stop();
-            if (dto.Reason == "no_speech_12s_timeout" || dto.Reason == "watchdog_wetype_final_3s") {
+            if (dto.Reason == "no_speech_12s_timeout" || dto.Reason == "needs_you_custom_12s_timeout" || dto.Reason == "watchdog_wetype_final_3s") {
                 _stabilizeTimer.Stop();
                 _waitingForStableText = false;
                 if (_weType != null) _weType.ReleaseHold(dto.Reason);
                 return;
             }
-            if (dto.Reason != null && dto.Reason.StartsWith("kws_fast_") && dto.Reason != "kws_fast_finish") {
+            if (dto.Reason != null && dto.Reason.StartsWith("kws_fast_")) {
                 _stabilizeTimer.Stop();
                 _waitingForStableText = false;
                 if (_weType != null) _weType.ReleaseHold(dto.Reason);
@@ -568,7 +569,19 @@ namespace OrcaVoiceV5 {
                     _stabilizeTimer.Stop();
                     _waitingForStableText = false;
                     if (_weType != null) _weType.ReleaseHold("enter_command_palette");
+                    if (_focusWasActivated && _hwnd != IntPtr.Zero && GetForegroundWindow() == _hwnd) {
+                        _focusWasActivated = false;
+                        RestorePreviousForeground();
+                    }
                     _commandPalettePanel.Visibility = Visibility.Visible;
+                    if (st.ContinuousMode) {
+                        int sec = st.ContinuousTimeoutSec > 0 ? st.ContinuousTimeoutSec : 30;
+                        if (_palTitle != null) _palTitle.Text = "小冰小冰 · 连续对话中";
+                        BubbleUiHelpers.SetCaptionBarDefault(_palCaptionBar, string.Format("连续对话中（{0}s 无操作自动休眠）· 直接说命令或「关闭」", sec));
+                    } else {
+                        if (_palTitle != null) _palTitle.Text = "小冰小冰 · 请直接说要做什么";
+                        BubbleUiHelpers.SetCaptionBarDefault(_palCaptionBar, "说「需要我的 / 第一个~第六个 / 上 / 下 / 切机器人 / 关闭」");
+                    }
                     RebuildPaletteBotsIfChanged(st.Bots);
                     break;
 
@@ -585,7 +598,7 @@ namespace OrcaVoiceV5 {
                     } else {
                         _listenBotBadge.Background = GlassTheme.BgBadgeBlue;
                         _listenBotName.Foreground = GlassTheme.Blue;
-                        _listenBotName.Text = "小卡语音收音";
+                        _listenBotName.Text = "小冰语音收音";
                         _listenBotLoc.Text = "";
                     }
                     _listenHintBlock.Text = string.IsNullOrWhiteSpace(st.StatusHint)
@@ -638,6 +651,9 @@ namespace OrcaVoiceV5 {
                     _stabilizeTimer.Stop();
                     _waitingForStableText = false;
                     if (_weType != null) _weType.ReleaseHold("enter_reading_orca_chat");
+                    if (_focusWasActivated && _hwnd != IntPtr.Zero && GetForegroundWindow() == _hwnd) {
+                        RestorePreviousForeground();
+                    }
                     _prevForeground = IntPtr.Zero;
                     _focusWasActivated = false;
                     _readingPanel.Visibility = Visibility.Visible;
@@ -719,8 +735,8 @@ namespace OrcaVoiceV5 {
                     BubbleUiHelpers.SetCaptionBarDefault(_previewCaptionBar, !string.IsNullOrWhiteSpace(st.StatusHint)
                         ? st.StatusHint
                         : (isHighRisk
-                            ? "生产环境 · 可说「确认发送 / 打开窗口 / 换机器人 / 重说 / 关闭」"
-                            : "可说「发送 / 打开窗口 / 换机器人 / 重说 / 关闭」或点击"));
+                            ? "生产环境 · 请说「确认发送 / 打开窗口 / 换机器人 / 重说 / 关闭」"
+                            : "请说「确认发送 / 打开窗口 / 换机器人 / 重说 / 关闭」或点击"));
                     break;
 
                 case "choosing_bot":

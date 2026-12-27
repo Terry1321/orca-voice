@@ -63,14 +63,14 @@ pub fn make_settings_snapshot(
         kws_self_check_hits: profile.map(|p| p.kws_self_check_hits).unwrap_or(0),
         llm_loaded,
         wake_hotkey: cfg.wake_hotkey.clone(),
+        continuous_listen_sec: cfg.continuous_listen_sec,
     }
 }
 
 pub fn describe_cmd_receipt(kw: &str, sm: &VoiceStateMachine) -> (String, i32) {
     match kw {
-        "关闭" | "取消" | "退出" | "算了" | "关闭窗口" | "取消发送" | "取消操作" => {
-            ("已关闭".to_string(), -1)
-        }
+        "关闭" | "取消" | "退出" | "算了" | "关闭窗口" | "取消发送" | "取消操作"
+        | "退出小冰" | "退出小卡" => ("已关闭".to_string(), -1),
         "查看待处理" | "第零个" => ("查看待处理任务".to_string(), 0),
         "下一个" | "上一个" => {
             if !sm.needs_you_items.is_empty() {
@@ -444,7 +444,7 @@ pub fn handle_wetype_final(
                 pipeline.clear_fallback_buffer();
                 pipeline.reset_for_state_change(true);
             } else {
-                pipeline.arm_card_entry_guard(std::time::Instant::now());
+                pipeline.arm_entry_guard_for_state(sm.state, std::time::Instant::now());
             }
             ipc.broadcast_json(&sm.snapshot());
         }

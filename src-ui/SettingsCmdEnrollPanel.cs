@@ -7,7 +7,7 @@ using System.Windows.Media;
 
 namespace OrcaVoiceV5 {
     /// <summary>
-    /// v6.1.2 Modular 12-Command Personal DTW Voice Calibration section for SettingsWindow.
+    /// v6.2.0 Modular 11-Navigation-Command Personal DTW Calibration & Continuous Conversation section.
     /// Strictly isolated from wake-word enrollment; zero icons, zero emoji, zero dotted focus rings.
     /// </summary>
     internal sealed partial class SettingsWindow {
@@ -22,11 +22,14 @@ namespace OrcaVoiceV5 {
         private readonly Dictionary<string, Border> _cmdEnrollPills = new Dictionary<string, Border>();
         private readonly Dictionary<string, TextBlock> _cmdEnrollStateLabels = new Dictionary<string, TextBlock>();
 
+        private ComboBox _continuousCombo;
+        private TextBlock _continuousStatusBlock;
+
         private static readonly string[,] DefaultCmdItems = new string[,] {
             { "ord1", "第一个" }, { "ord2", "第二个" }, { "ord3", "第三个" },
             { "ord4", "第四个" }, { "ord5", "第五个" }, { "ord6", "第六个" },
             { "scroll_up", "上" }, { "scroll_down", "下" }, { "scroll_bottom", "到底部" },
-            { "switch_bot", "切换机器人" }, { "send", "发送" }, { "close", "关闭" }
+            { "switch_bot", "切换机器人" }, { "close", "关闭" }
         };
 
         private void BuildCmdEnrollSection(StackPanel parent) {
@@ -60,7 +63,7 @@ namespace OrcaVoiceV5 {
                 VerticalAlignment = VerticalAlignment.Center
             };
             _cmdEnrollCountText = new TextBlock {
-                Text = "已校准 0 / 12",
+                Text = "已校准 0 / 11",
                 FontSize = 11,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = GlassTheme.Blue
@@ -191,7 +194,7 @@ namespace OrcaVoiceV5 {
             if (dto == null) return;
             _cmdEnrollActive = dto.Active;
             _cmdEnrollActiveSlug = dto.CurrentSlug ?? "";
-            _cmdEnrollCountText.Text = string.Format("已校准 {0} / 12", dto.EnrolledCount);
+            _cmdEnrollCountText.Text = string.Format("已校准 {0} / 11", dto.EnrolledCount);
             if (dto.EnrolledCount > 0) {
                 _cmdEnrollCountBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(0x1E, 0x1A, 0x7A, 0x39));
                 _cmdEnrollCountText.Foreground = GlassTheme.AccentGreen;
@@ -274,6 +277,109 @@ namespace OrcaVoiceV5 {
             if (_ipc != null && IsVisible) {
                 _ipc.SendGetCmdEnrollStatus();
             }
+        }
+
+        private void BuildContinuousListenSection(StackPanel parent) {
+            var card = new Border {
+                Background = GlassTheme.BgCard,
+                BorderBrush = GlassTheme.BorderHairline,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(11),
+                Padding = new Thickness(14, 11, 14, 11),
+                Margin = new Thickness(0, 14, 0, 0)
+            };
+            var stack = new StackPanel { Orientation = Orientation.Vertical };
+            var head = new Grid { Margin = new Thickness(0, 0, 0, 6) };
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            head.Children.Add(new TextBlock {
+                Text = "连续对话（免重复唤醒）",
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = GlassTheme.TextPrimary,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            var hint = new TextBlock {
+                Text = "发完消息自动保持待命（不抢焦点、不拉语音）",
+                FontSize = 11,
+                Foreground = GlassTheme.TextTertiary,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(hint, 1);
+            head.Children.Add(hint);
+            stack.Children.Add(head);
+
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _continuousCombo = new ComboBox {
+                Height = 29,
+                FontFamily = GlassTheme.UiFont,
+                FontSize = 12.5,
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            _continuousCombo.Items.Add(new ComboItem("关闭（发完立即休眠）", "0"));
+            _continuousCombo.Items.Add(new ComboItem("10 秒", "10"));
+            _continuousCombo.Items.Add(new ComboItem("15 秒", "15"));
+            _continuousCombo.Items.Add(new ComboItem("30 秒（默认）", "30"));
+            _continuousCombo.SelectedIndex = 3;
+            Grid.SetColumn(_continuousCombo, 0);
+            row.Children.Add(_continuousCombo);
+
+            var btnApply = GlassTheme.CreatePrimaryPill("应用", 29, 12, 60);
+            btnApply.Margin = new Thickness(8, 0, 0, 0);
+            btnApply.Click += (s, e) => SaveContinuousListenSetting();
+            Grid.SetColumn(btnApply, 1);
+            row.Children.Add(btnApply);
+            stack.Children.Add(row);
+
+            _continuousStatusBlock = new TextBlock {
+                Text = "当前设置：30 秒（默认） · 说「关闭」可随时秒退",
+                FontSize = 11,
+                Foreground = GlassTheme.TextTertiary,
+                Margin = new Thickness(0, 6, 0, 0)
+            };
+            stack.Children.Add(_continuousStatusBlock);
+            card.Child = stack;
+            parent.Children.Add(card);
+        }
+
+        private void ApplyContinuousListenSetting(int sec) {
+            int norm = (sec == 0 || sec == 10 || sec == 15 || sec == 30) ? sec : 30;
+            _currentContinuousListenSec = norm;
+            if (_continuousCombo != null) {
+                SelectComboByVal(_continuousCombo, norm.ToString());
+            }
+            if (_continuousStatusBlock != null) {
+                _continuousStatusBlock.Foreground = GlassTheme.TextTertiary;
+                _continuousStatusBlock.Text = norm == 0
+                    ? "当前设置：已关闭 · 发完消息将立即休眠"
+                    : string.Format("当前设置：{0} 秒 · 无操作自动休眠，说「关闭」秒退", norm);
+            }
+        }
+
+        private void SaveContinuousListenSetting() {
+            string val = SelectedComboVal(_continuousCombo, "30");
+            int sec = 30;
+            int.TryParse(val, out sec);
+            _currentContinuousListenSec = (sec == 0 || sec == 10 || sec == 15 || sec == 30) ? sec : 30;
+            if (_ipc != null) {
+                string backend = _isCloudMode ? "cloud_api" : "local_qwen3_0.6b";
+                string wire = SelectedComboVal(_wireCombo, "responses");
+                string url = (_urlBox.Text ?? "").Trim();
+                string model = (_modelCombo.Text ?? "").Trim();
+                string effort = SelectedComboVal(_effortCombo, "none");
+                _ipc.SendUpdateSettings(backend, wire, url, model, effort, null, _currentWakeHotkey, _currentContinuousListenSec);
+            }
+            if (_continuousStatusBlock != null) {
+                _continuousStatusBlock.Foreground = GlassTheme.AccentGreen;
+                _continuousStatusBlock.Text = _currentContinuousListenSec == 0
+                    ? "已关闭连续对话 · 已保存配置"
+                    : string.Format("已设为 {0} 秒连续对话 · 已保存配置", _currentContinuousListenSec);
+            }
+            UiLogger.Info("Settings", "Applied continuous_listen_sec=" + _currentContinuousListenSec);
         }
     }
 }

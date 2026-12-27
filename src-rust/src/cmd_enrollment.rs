@@ -16,6 +16,8 @@ const SAMPLE_RATE: f32 = 16000.0;
 const NUM_MELS: usize = 32;
 pub const CMD_DTW_MIN_RMS: f32 = 0.0012;
 pub const CMD_DTW_MARGIN: f32 = 0.045;
+pub const SINGLE_CHAR_SCROLL_HIGH_ADVANTAGE_MAX_DIST: f32 = 0.58;
+pub const SINGLE_CHAR_SCROLL_HIGH_ADVANTAGE_MIN_MARGIN: f32 = 0.12;
 const MAX_TAKES_PER_CMD: usize = 2;
 
 #[derive(Debug, Clone, Copy)]
@@ -27,7 +29,8 @@ pub struct CmdEnrollSpec {
     pub single_char: bool,
 }
 
-/// Curated 12 high-frequency commands for optional personal DTW acoustic calibration (v6.1.2).
+/// Curated 11 reversible navigation commands for optional personal DTW acoustic calibration (v6.2.0).
+/// Irreversible `"发送"` is PERMANENTLY removed from DTW enrollment & matching!
 /// Stored strictly under `%LOCALAPPDATA%\OrcaVoice\enrollment\commands\` — NEVER touches wake enrollment!
 pub const CMD_ENROLL_SPECS: &[CmdEnrollSpec] = &[
     CmdEnrollSpec {
@@ -101,13 +104,6 @@ pub const CMD_ENROLL_SPECS: &[CmdEnrollSpec] = &[
         single_char: false,
     },
     CmdEnrollSpec {
-        slug: "send",
-        label: "发送",
-        canonical_cmd: "发送",
-        min_dur_sec: 0.18,
-        single_char: false,
-    },
-    CmdEnrollSpec {
         slug: "close",
         label: "关闭",
         canonical_cmd: "关闭",
@@ -132,6 +128,47 @@ pub fn effective_threshold_for_slug(slug: &str, saved_thr: f32) -> f32 {
         "scroll_up" | "scroll_down" => saved_thr.clamp(0.40, 0.42),
         _ => saved_thr.clamp(0.42, 0.44),
     }
+}
+
+/// v6.2.0 DTW acceptance decision with high-advantage rule for single-char scroll (`上`/`下`):
+/// - Standard rule: `best_dist <= best_thr` AND (`second_cmd.is_none()` OR `second_dist - best_dist >= 0.045`).
+/// - High-advantage single-char scroll rule: when `best_cmd` is `往上滚`/`往下滚`, `best_dist <= 0.58`,
+///   AND a competing enrolled command exists with `(second_dist - best_dist) >= 0.12`, accept!
+///
+/// Returns `(accepted, high_advantage_used, reject_reason)`.
+pub fn evaluate_dtw_decision(
+    best_cmd: &str,
+    best_dist: f32,
+    best_thr: f32,
+    second_cmd: Option<&str>,
+    second_dist: f32,
+) -> (bool, bool, String) {
+    let gap = second_dist - best_dist;
+    if best_dist <= best_thr {
+        if second_cmd.is_some() && gap < CMD_DTW_MARGIN {
+            return (
+                false,
+                false,
+                format!(
+                    "margin_too_small({:.3}-{:.3}<{:.3})",
+                    second_dist, best_dist, CMD_DTW_MARGIN
+                ),
+            );
+        }
+        return (true, false, String::new());
+    }
+    if matches!(best_cmd, "往上滚" | "往下滚")
+        && best_dist <= SINGLE_CHAR_SCROLL_HIGH_ADVANTAGE_MAX_DIST
+        && second_cmd.is_some()
+        && gap >= SINGLE_CHAR_SCROLL_HIGH_ADVANTAGE_MIN_MARGIN
+    {
+        return (true, true, String::new());
+    }
+    (
+        false,
+        false,
+        format!("dist_above_threshold({:.3}>{:.3})", best_dist, best_thr),
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,11 +239,16 @@ impl CommandEnrollmentProfile {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.commands.iter().all(|c| c.takes.is_empty())
+        self.commands
+            .iter()
+            .all(|c| find_spec_by_slug(&c.slug).is_none() || c.takes.is_empty())
     }
 
     pub fn enrolled_count(&self) -> usize {
-        self.commands.iter().filter(|c| !c.takes.is_empty()).count()
+        self.commands
+            .iter()
+            .filter(|c| find_spec_by_slug(&c.slug).is_some() && !c.takes.is_empty())
+            .count()
     }
 
     pub fn item_summaries(&self) -> Vec<CmdEnrollItemSummary> {
@@ -398,11 +440,19 @@ impl CommandEnrollmentProfile {
             if entry.takes.is_empty() {
                 continue;
             }
-            if !is_command_allowed_in_state(&entry.canonical_cmd, state_str) {
+            // v6.2.0: Permanently ignore legacy `"send"` (or any removed/irreversible send entry)
+            // while preserving the remaining 11 navigation commands from older cmd_profiles.json!
+            let Some(spec) = find_spec_by_slug(&entry.slug) else {
+                continue;
+            };
+            if matches!(
+                entry.canonical_cmd.as_str(),
+                "发送" | "发出去" | "确认发送"
+            ) {
                 continue;
             }
-            // High-risk production guard: NEVER let short personal DTW "发送" bypass "确认发送"!
-            if high_risk_confirm && entry.canonical_cmd == "发送" {
+            let _ = high_risk_confirm;
+            if !is_command_allowed_in_state(&entry.canonical_cmd, state_str) {
                 continue;
             }
             // P2-1 depth-defense guards:
@@ -415,10 +465,7 @@ impl CommandEnrollmentProfile {
                 continue;
             }
             // 3) Single-char scroll commands ("上"/"下") require short ASR (<= 2 chars, blocks "上面那条"/"下面再说")!
-            let is_single = find_spec_by_slug(&entry.slug)
-                .map(|s| s.single_char)
-                .unwrap_or(false);
-            if is_single && norm_len > 2 {
+            if spec.single_char && norm_len > 2 {
                 continue;
             }
 
@@ -454,18 +501,13 @@ impl CommandEnrollmentProfile {
             (None, 2.0)
         };
 
-        let mut accepted = true;
-        let mut reject_reason = String::new();
-        if best_dist > best_thr {
-            accepted = false;
-            reject_reason = format!("dist_above_threshold({:.3}>{:.3})", best_dist, best_thr);
-        } else if second_cmd.is_some() && (second_dist - best_dist) < CMD_DTW_MARGIN {
-            accepted = false;
-            reject_reason = format!(
-                "margin_too_small({:.3}-{:.3}<{:.3})",
-                second_dist, best_dist, CMD_DTW_MARGIN
-            );
-        }
+        let (accepted, high_advantage_scroll, reject_reason) = evaluate_dtw_decision(
+            &best_cmd,
+            best_dist,
+            best_thr,
+            second_cmd.as_deref(),
+            second_dist,
+        );
 
         logger::log_event(
             "cmd_dtw_eval",
@@ -478,6 +520,7 @@ impl CommandEnrollmentProfile {
                 "second_dist": second_dist,
                 "threshold": best_thr,
                 "margin": CMD_DTW_MARGIN,
+                "high_advantage_scroll": high_advantage_scroll,
                 "accepted": accepted,
                 "reject_reason": reject_reason,
             }),

@@ -27,6 +27,8 @@ mod state_machine_reading;
 mod tests_unit;
 #[cfg(test)]
 mod tests_v612;
+#[cfg(test)]
+mod tests_v62;
 
 use audio::{MicCapture, FRAME_SAMPLES};
 use audio_pipeline::{AudioAction, AudioPipeline, AudioPipelineContext};
@@ -63,7 +65,8 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
         cfg.dry_run = true;
     }
     logger::init();
-    let mut enroll_profile = EnrollmentProfile::load(&AppConfig::enrollment_dir());
+    let mut enroll_profile =
+        EnrollmentProfile::load_for_wake_word(&AppConfig::enrollment_dir(), &cfg.wake_word);
     logger::log_event(
         "core_boot",
         json!({
@@ -92,17 +95,32 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
         cfg.kws_threshold,
         1,
     )?;
+    let effective_cmd_kw = cfg.resolve_effective_cmd_keywords_path();
+    let effective_cmd_kw_str = effective_cmd_kw.to_string_lossy().to_string();
     let kws_cmd = KeywordSpotter::new(
         Arc::clone(&lib),
         &cfg.kws_encoder,
         &cfg.kws_decoder,
         &cfg.kws_joiner,
         &cfg.kws_tokens,
-        &cfg.kws_cmd_keywords,
+        &effective_cmd_kw_str,
         cfg.kws_score,
         cfg.kws_threshold,
         1,
-    )?;
+    )
+    .or_else(|_| {
+        KeywordSpotter::new(
+            Arc::clone(&lib),
+            &cfg.kws_encoder,
+            &cfg.kws_decoder,
+            &cfg.kws_joiner,
+            &cfg.kws_tokens,
+            &cfg.kws_cmd_keywords,
+            cfg.kws_score,
+            cfg.kws_threshold,
+            1,
+        )
+    })?;
     let asr_live = match StreamingAsr::new(
         Arc::clone(&lib),
         &cfg.asr_encoder,
@@ -242,16 +260,14 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                             pipeline.clear_fallback_buffer();
                             pipeline.reset_for_state_change(true);
                         } else {
-                            pipeline.arm_card_entry_guard(Instant::now());
+                            pipeline.arm_entry_guard_for_state(sm.state, Instant::now());
                         }
                         ipc.broadcast_json(&sm.snapshot());
                     }
                 }
                 BgEvent::SendFinished { epoch, result } => {
                     if sm.on_send_finished(epoch, result) {
-                        if sm.state == VoiceState::Toast {
-                            pipeline.arm_card_entry_guard(Instant::now());
-                        }
+                        pipeline.arm_entry_guard_for_state(sm.state, Instant::now());
                         ipc.broadcast_json(&sm.snapshot());
                     }
                 }
@@ -265,7 +281,7 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                 }
                 BgEvent::NeedsYouSendFinished { epoch, result } => {
                     if sm.on_needs_you_send_finished(epoch, result) {
-                        pipeline.reset_for_state_change(false);
+                        pipeline.arm_entry_guard_for_state(sm.state, Instant::now());
                         ipc.broadcast_json(&sm.snapshot());
                     }
                 }
@@ -458,15 +474,7 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                             break;
                         }
                         AudioAction::ListeningFastCommand { keyword } => {
-                            let will_bump = matches!(
-                                keyword.as_str(),
-                                "关闭窗口" | "取消发送" | "取消操作" | "切换机器人" | "查看待处理"
-                            );
-                            let candidate_ep = if will_bump {
-                                session_epoch.load(Ordering::SeqCst) + 1
-                            } else {
-                                sm.epoch
-                            };
+                            let candidate_ep = session_epoch.load(Ordering::SeqCst) + 1;
                             let old_ep = sm.epoch;
                             match sm.on_kws_listening_command(&keyword, candidate_ep) {
                                 ListeningFastAction::None => {}
@@ -480,73 +488,6 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                                         reason: "kws_fast_cancel".to_string(),
                                     });
                                     ipc.broadcast_json(&sm.snapshot());
-                                    break;
-                                }
-                                ListeningFastAction::CheckNeedsYou => {
-                                    pipeline.clear_fallback_buffer();
-                                    session_epoch.store(candidate_ep, Ordering::SeqCst);
-                                    pipeline.reset_for_state_change(false);
-                                    ipc.broadcast_json(&ReleaseWetypeEvent {
-                                        event: "release_wetype",
-                                        epoch: old_ep,
-                                        reason: "kws_fast_needs_you".to_string(),
-                                    });
-                                    ipc.broadcast_json(&sm.snapshot());
-                                    spawn_fetch_needs_you(
-                                        Arc::clone(&orca),
-                                        sm.bots.clone(),
-                                        candidate_ep,
-                                        Arc::clone(&session_epoch),
-                                        bg_tx.clone(),
-                                    );
-                                    break;
-                                }
-                                ListeningFastAction::EnterChoosingBot => {
-                                    pipeline.clear_fallback_buffer();
-                                    session_epoch.store(candidate_ep, Ordering::SeqCst);
-                                    pipeline.reset_for_state_change(false);
-                                    ipc.broadcast_json(&ReleaseWetypeEvent {
-                                        event: "release_wetype",
-                                        epoch: old_ep,
-                                        reason: "kws_fast_change_bot".to_string(),
-                                    });
-                                    ipc.broadcast_json(&sm.snapshot());
-                                    break;
-                                }
-                                ListeningFastAction::LockedBotStartListening => {
-                                    pipeline.clear_fallback_buffer();
-                                    session_epoch.store(candidate_ep, Ordering::SeqCst);
-                                    pipeline.reset_for_state_change(false);
-                                    ipc.broadcast_json(&ReleaseWetypeEvent {
-                                        event: "release_wetype",
-                                        epoch: old_ep,
-                                        reason: "kws_fast_select_bot".to_string(),
-                                    });
-                                    ipc.broadcast_json(&sm.snapshot());
-                                    break;
-                                }
-                                ListeningFastAction::FastFinishWetype => {
-                                    if sm.dictation_channel == "fallback_local_asr" {
-                                        let ep = sm.epoch;
-                                        dispatch_fallback_transcribe(
-                                            &mut sm,
-                                            &mut pipeline,
-                                            &sv_mgr,
-                                            &cfg,
-                                            &llama,
-                                            &orca,
-                                            &session_epoch,
-                                            &bg_tx,
-                                            &ipc,
-                                            ep,
-                                        );
-                                    } else {
-                                        ipc.broadcast_json(&ReleaseWetypeEvent {
-                                            event: "release_wetype",
-                                            epoch: sm.epoch,
-                                            reason: "kws_fast_finish".to_string(),
-                                        });
-                                    }
                                     break;
                                 }
                             }
@@ -596,7 +537,7 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                                 || (sm.state == VoiceState::ReviewingNeedsYou && keyword == "其他")
                                 || matches!(
                                     keyword.as_str(),
-                                    "关闭" | "取消" | "退出" | "算了" | "关闭窗口" | "取消发送" | "取消操作" | "重说"
+                                    "关闭" | "取消" | "退出" | "算了" | "关闭窗口" | "取消发送" | "取消操作" | "退出小冰" | "退出小卡" | "重说"
                                 ) {
                                 session_epoch.fetch_add(1, Ordering::SeqCst) + 1
                             } else {
@@ -655,7 +596,7 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                                     pipeline.reset_for_state_change(false);
                                     pipeline.arm_listening_kws_mute(now, Duration::from_millis(500));
                                 } else {
-                                    pipeline.reset_for_state_change(false);
+                                    pipeline.arm_entry_guard_for_state(sm.state, now);
                                 }
                                 ipc.broadcast_json(&sm.snapshot());
                             }
@@ -786,7 +727,7 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                             &cmd_enroll_profile,
                             &cmd_enroll_sess,
                             format!(
-                                "录入已超时自动停止（当前已校准 {}/12）",
+                                "录入已超时自动停止（当前已校准 {}/11）",
                                 cmd_enroll_profile.enrolled_count()
                             ),
                             true,
@@ -807,6 +748,8 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                             median_rms: 0.0,
                         });
                     }
+                } else {
+                    pipeline.arm_entry_guard_for_state(sm.state, Instant::now());
                 }
                 ipc.broadcast_json(&sm.snapshot());
             }

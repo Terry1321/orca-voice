@@ -245,7 +245,7 @@ pub fn make_cmd_enroll_status(
             sess.queue.len(),
         )
     } else {
-        (String::new(), String::new(), 0, 12)
+        (String::new(), String::new(), 0, crate::cmd_enrollment::CMD_ENROLL_SPECS.len())
     };
     CmdEnrollStatusEvent {
         event: "cmd_enroll_status",

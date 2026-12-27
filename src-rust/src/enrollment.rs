@@ -466,14 +466,33 @@ impl EnrollmentProfile {
     }
 
     pub fn load(enroll_dir: &Path) -> Option<Self> {
+        Self::load_for_wake_word(enroll_dir, crate::config::DEFAULT_WAKE_WORD)
+    }
+
+    /// v6.2.0 Smooth wake-word migration:
+    /// If an existing `profile.json` belongs to an older wake word (e.g. `"小卡同学"` != `"小冰小冰"`),
+    /// gracefully degrade to `None` (`wake_enrolled = false`) so KWS `"小冰小冰"` works out of the box
+    /// without deleting old files or touching `enrollment/commands/`.
+    pub fn load_for_wake_word(enroll_dir: &Path, expected_wake_word: &str) -> Option<Self> {
         let path = enroll_dir.join("profile.json");
         let text = fs::read_to_string(path).ok()?;
         let prof: Self = serde_json::from_str(&text).ok()?;
-        if prof.templates.len() >= 3 {
-            Some(prof)
-        } else {
-            None
+        if prof.templates.len() < 3 {
+            return None;
         }
+        let exp = expected_wake_word.trim();
+        if !exp.is_empty() && prof.wake_word.trim() != exp {
+            crate::logger::log_event(
+                "enrollment_legacy_wake_word_skipped",
+                serde_json::json!({
+                    "profile_wake_word": prof.wake_word,
+                    "expected_wake_word": exp,
+                    "action": "graceful_fallback_kws_only",
+                }),
+            );
+            return None;
+        }
+        Some(prof)
     }
 
     pub fn clear(enroll_dir: &Path) {

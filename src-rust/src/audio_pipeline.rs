@@ -29,6 +29,9 @@ pub const PREROLL_FRAMES: usize = 8;
 /// 320ms silence (10 frames) triggers 640ms (20 frames = 10240 zeros) deterministic tail flush!
 pub const CMD_SILENCE_FLUSH_FRAMES: u32 = 10;
 pub const CMD_TAIL_FLUSH_SAMPLES: usize = 20 * FRAME_SAMPLES; // 640ms
+/// Default card entry tail-bleed guard (250ms) and PreviewConfirm/ConfirmingNeedsYouReply guard (800ms, v6.2.0).
+pub const CARD_ENTRY_GUARD_MS: u64 = 250;
+pub const CONFIRM_ENTRY_GUARD_MS: u64 = 800;
 const FALLBACK_MAX_SAMPLES: usize = 16000 * 45;
 
 #[derive(Debug, Clone)]
@@ -236,13 +239,53 @@ impl AudioPipeline {
         self.listening_kws_muted_until = Some(now + dur);
     }
 
-    /// Arm 250ms interactive card entry guard (v6.0.1 Bug 2): clears `asr_live` + `preroll_ring` now
-    /// and once more after 250ms so previous-state tail syllables ("同学"/"第一个" -> "个") never bleed in!
-    pub fn arm_card_entry_guard(&mut self, now: Instant) {
+    /// Arm interactive card entry guard (`ms` ms): clears `asr_live` + `preroll_ring` now
+    /// and once more after `ms` so previous-state tail syllables never bleed into the next card!
+    pub fn arm_card_entry_guard_ms(&mut self, now: Instant, ms: u64) {
         self.reset_for_state_change(false);
-        self.card_audio_guard_until = Some(now + Duration::from_millis(250));
+        self.card_audio_guard_until = Some(now + Duration::from_millis(ms));
         self.card_guard_pending_reset = true;
     }
+
+    /// Arm standard 250ms interactive card entry guard.
+    pub fn arm_card_entry_guard(&mut self, now: Instant) {
+        self.arm_card_entry_guard_ms(now, CARD_ENTRY_GUARD_MS);
+    }
+
+    /// Arm 800ms confirmation entry guard for `PreviewConfirm` / `ConfirmingNeedsYouReply` (v6.2.0)
+    /// so trailing dictation audio NEVER bleeds into confirmation cards.
+    pub fn arm_confirm_entry_guard(&mut self, now: Instant) {
+        self.arm_card_entry_guard_ms(now, CONFIRM_ENTRY_GUARD_MS);
+    }
+
+    /// Choose 800ms guard for confirmation states or 250ms guard for other interactive cards.
+    pub fn arm_entry_guard_for_state(&mut self, state: VoiceState, now: Instant) {
+        self.arm_card_entry_guard_ms(now, card_entry_guard_ms_for_state(state));
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub fn is_card_guard_active(&self, now: Instant) -> bool {
+        self.card_audio_guard_until
+            .map(|until| now < until)
+            .unwrap_or(false)
+    }
+}
+
+/// Deterministic entry guard duration: 800ms for confirmation states (`PreviewConfirm` /
+/// `ConfirmingNeedsYouReply`), 250ms for other interactive cards.
+pub fn card_entry_guard_ms_for_state(state: VoiceState) -> u64 {
+    if matches!(
+        state,
+        VoiceState::PreviewConfirm | VoiceState::ConfirmingNeedsYouReply
+    ) {
+        CONFIRM_ENTRY_GUARD_MS
+    } else {
+        CARD_ENTRY_GUARD_MS
+    }
+}
+
+impl AudioPipeline {
 
     pub fn clear_fallback_buffer(&mut self) {
         self.fallback_buf.clear();
@@ -883,7 +926,7 @@ impl AudioPipeline {
                     arb = CardArbitrationOutcome::None;
                 }
             }
-            // v6.1.2 Personal 12-command DTW rescue when general ASR/KWS returned None or AmbiguousOrdinal!
+            // v6.2.0 Personal 11-navigation-command DTW rescue (NEVER triggers any send command!)
             if matches!(
                 arb,
                 CardArbitrationOutcome::None | CardArbitrationOutcome::AmbiguousOrdinal
@@ -898,7 +941,12 @@ impl AudioPipeline {
                         );
                         if ev.accepted {
                             if let Some(best_cmd) = ev.best_cmd {
-                                arb = CardArbitrationOutcome::Command(best_cmd, "cmd_dtw_personal");
+                                if !is_irreversible_send_cmd(&best_cmd) {
+                                    arb = CardArbitrationOutcome::Command(
+                                        best_cmd,
+                                        "cmd_dtw_personal",
+                                    );
+                                }
                             }
                         }
                     }

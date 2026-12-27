@@ -1,6 +1,6 @@
 {
   "config_version": 6,
-  "wake_word": "小卡同学",
+  "wake_word": "小冰小冰",
   "models_dir": "%LOCALAPPDATA%\\OrcaVoice\\models",
   "libs_dir": "%LOCALAPPDATA%\\OrcaVoice\\libs",
   "llama_dir": "%LOCALAPPDATA%\\OrcaVoice\\llama",
@@ -34,6 +34,7 @@
   "wetype_no_speech_timeout_sec": 12.0,
   "wetype_max_hold_sec": 45.0,
   "dedup_window_sec": 10,
+  "continuous_listen_sec": 30,
   "llm_idle_unload_sec": 60,
   "llm_threads": 6,
   "llm_ctx_size": 1536,

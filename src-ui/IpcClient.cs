@@ -66,6 +66,8 @@ namespace OrcaVoiceV5 {
         public string DictationChannel = "pending";
         public string DictationChannelNote = "";
         public bool RetryPromptOnly = false;
+        public bool ContinuousMode = false;
+        public int ContinuousTimeoutSec = 0;
     }
 
     internal sealed class ReleaseWetypeDto {
@@ -106,8 +108,8 @@ namespace OrcaVoiceV5 {
 
     internal sealed class SettingsSnapshotDto {
         public int ProtocolVersion = 6;
-        public string CoreVersion = "6.0.0";
-        public string WakeWord = "小卡同学";
+        public string CoreVersion = "6.2.0";
+        public string WakeWord = "小冰小冰";
         public string RouterBackend = "local_qwen3_0.6b";
         public string CloudWireApi = "responses";
         public string CloudBaseUrl = "";
@@ -120,6 +122,7 @@ namespace OrcaVoiceV5 {
         public int KwsSelfCheckHits = 0;
         public bool LlmLoaded = false;
         public string WakeHotkey = "ctrl_alt_space";
+        public int ContinuousListenSec = 30;
     }
 
     internal sealed class CloudModelsDto {
@@ -160,7 +163,7 @@ namespace OrcaVoiceV5 {
         public string CurrentSlug = "";
         public string CurrentLabel = "";
         public int Step = 0;
-        public int Total = 12;
+        public int Total = 11;
         public string Hint = "";
         public bool Ok = true;
         public int EnrolledCount = 0;
@@ -449,8 +452,8 @@ namespace OrcaVoiceV5 {
                 } else if (ev == "settings_snapshot") {
                     var dto = new SettingsSnapshotDto {
                         ProtocolVersion = (int)GetDouble(dict, "protocol_version"),
-                        CoreVersion = GetStr(dict, "core_version", "6.0.0"),
-                        WakeWord = GetStr(dict, "wake_word", "小卡同学"),
+                        CoreVersion = GetStr(dict, "core_version", "6.2.0"),
+                        WakeWord = GetStr(dict, "wake_word", "小冰小冰"),
                         RouterBackend = GetStr(dict, "router_backend", "local_qwen3_0.6b"),
                         CloudWireApi = GetStr(dict, "cloud_wire_api", "responses"),
                         CloudBaseUrl = GetStr(dict, "cloud_base_url", ""),
@@ -462,7 +465,8 @@ namespace OrcaVoiceV5 {
                         DtwThreshold = GetDouble(dict, "dtw_threshold"),
                         KwsSelfCheckHits = (int)GetDouble(dict, "kws_self_check_hits"),
                         LlmLoaded = GetBool(dict, "llm_loaded"),
-                        WakeHotkey = GetStr(dict, "wake_hotkey", "ctrl_alt_space")
+                        WakeHotkey = GetStr(dict, "wake_hotkey", "ctrl_alt_space"),
+                        ContinuousListenSec = dict.ContainsKey("continuous_listen_sec") ? (int)GetDouble(dict, "continuous_listen_sec") : 30
                     };
                     var h = SettingsSnapshotReceived;
                     if (h != null) h(dto);
@@ -545,7 +549,9 @@ namespace OrcaVoiceV5 {
                         NeedsYouReplyOptionIndex = (int)GetDouble(dict, "needs_you_reply_option_index"),
                         DictationChannel = GetStr(dict, "dictation_channel", "pending"),
                         DictationChannelNote = GetStr(dict, "dictation_channel_note", ""),
-                        RetryPromptOnly = GetBool(dict, "retry_prompt_only")
+                        RetryPromptOnly = GetBool(dict, "retry_prompt_only"),
+                        ContinuousMode = GetBool(dict, "continuous_mode"),
+                        ContinuousTimeoutSec = (int)GetDouble(dict, "continuous_timeout_sec")
                     };
                     if (dict.ContainsKey("selected_bot") && dict["selected_bot"] is Dictionary<string, object>) {
                         st.SelectedBot = ParseBot((Dictionary<string, object>)dict["selected_bot"]);
@@ -670,7 +676,7 @@ namespace OrcaVoiceV5 {
             SendRaw(_json.Serialize(new Dictionary<string, object> {
                 { "cmd", "hello" },
                 { "protocol_version", ExpectedProtocolVersion },
-                { "client", "OrcaVoice-UI-6.1.3" }
+                { "client", "OrcaVoice-UI-6.2.0" }
             }));
         }
 
@@ -828,7 +834,8 @@ namespace OrcaVoiceV5 {
             string model,
             string reasoningEffort,
             string apiKeyOrNull,
-            string wakeHotkeyOrNull = null) {
+            string wakeHotkeyOrNull = null,
+            int? continuousListenSec = null) {
             var d = new Dictionary<string, object> {
                 { "cmd", "update_settings" },
                 { "router_backend", routerBackend ?? "local_qwen3_0.6b" },
@@ -842,6 +849,9 @@ namespace OrcaVoiceV5 {
             }
             if (!string.IsNullOrWhiteSpace(wakeHotkeyOrNull)) {
                 d["wake_hotkey"] = wakeHotkeyOrNull;
+            }
+            if (continuousListenSec.HasValue) {
+                d["continuous_listen_sec"] = continuousListenSec.Value;
             }
             SendRaw(_json.Serialize(d));
         }

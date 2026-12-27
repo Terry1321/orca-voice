@@ -62,9 +62,13 @@ if (Test-Path $icoSrc) {
 # Copy example config & keyword templates without overwriting user customizations
 Copy-Item -Force (Join-Path $repoRoot "config\settings.example.json") (Join-Path $InstallDir "settings.example.json")
 
+$wakeSrc = Join-Path $repoRoot "config\keywords.txt"
+if (-not (Test-Path $wakeSrc)) {
+    $wakeSrc = Join-Path $repoRoot "config\keywords_wake.example.txt"
+}
 $wakeDst = Join-Path $InstallDir "models\kws-zipformer\keywords_wake.txt"
 if (-not (Test-Path $wakeDst)) {
-    Copy-Item (Join-Path $repoRoot "config\keywords_wake.example.txt") $wakeDst
+    Copy-Item $wakeSrc $wakeDst
     Write-Host "Installed default wake keywords -> $wakeDst"
 }
 $cmdDst = Join-Path $InstallDir "models\kws-zipformer\keywords_cmd.txt"
@@ -88,7 +92,7 @@ function New-ShortcutFile {
 $installedUi = Join-Path $InstallDir "OrcaVoice.exe"
 if ($CreateDesktopShortcut) {
     $desktop = [Environment]::GetFolderPath("Desktop")
-    $lnk = Join-Path $desktop "小卡同学.lnk"
+    $lnk = Join-Path $desktop "小冰小冰.lnk"
     New-ShortcutFile -ShortcutPath $lnk -TargetPath $installedUi -WorkingDir $InstallDir -IconPath $icoDst
     Write-Host "Created desktop shortcut -> $lnk" -ForegroundColor Green
 }
@@ -100,7 +104,7 @@ if ($EnableAutostart) {
     Write-Host "Created startup shortcut -> $lnk" -ForegroundColor Green
 }
 
-Write-Host "`nInstalled OrcaVoice v6.1.3 -> $InstallDir" -ForegroundColor Green
+Write-Host "`nInstalled OrcaVoice v6.2.0 -> $InstallDir" -ForegroundColor Green
 Write-Host "Next steps:" -ForegroundColor Yellow
 Write-Host "  1. Place sherpa-onnx DLLs in $InstallDir\libs\ and open-source models in $InstallDir\models\ (see README.md)."
 Write-Host "  2. Launch $installedUi (double-click tray icon to run 3-pass voice wake enrollment)."

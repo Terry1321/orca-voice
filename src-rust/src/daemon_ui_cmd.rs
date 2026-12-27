@@ -55,7 +55,7 @@ fn abort_active_enroll_sessions(ctx: &mut DaemonUiContext<'_>, hint: &str) {
             ctx.cmd_enroll_profile,
             ctx.cmd_enroll_sess,
             format!(
-                "{}（当前已校准 {}/12）",
+                "{}（当前已校准 {}/11）",
                 hint,
                 ctx.cmd_enroll_profile.enrolled_count()
             ),
@@ -102,7 +102,7 @@ pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
                 ctx.cmd_enroll_profile,
                 ctx.cmd_enroll_sess,
                 format!(
-                    "已校准 {}/12 个常用口令",
+                    "已校准 {}/11 个常用口令",
                     ctx.cmd_enroll_profile.enrolled_count()
                 ),
                 true,
@@ -138,6 +138,7 @@ pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
             cloud_reasoning_effort,
             api_key,
             wake_hotkey,
+            continuous_listen_sec,
         } => {
             ctx.cfg.router_backend = if router_backend == "cloud_api" {
                 "cloud_api".to_string()
@@ -160,6 +161,9 @@ pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
                     "alt_shift_space" | "f9" | "disabled" => hk.trim().to_string(),
                     _ => "ctrl_alt_space".to_string(),
                 };
+            }
+            if let Some(sec) = continuous_listen_sec {
+                ctx.cfg.continuous_listen_sec = crate::config::sanitize_continuous_listen_sec(sec);
             }
             if let Some(ref k) = api_key {
                 if !k.trim().is_empty() {
@@ -231,7 +235,7 @@ pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
                     ctx.cmd_enroll_profile,
                     ctx.cmd_enroll_sess,
                     format!(
-                        "已切换至唤醒词校准（当前已校准 {}/12）",
+                        "已切换至唤醒词校准（当前已校准 {}/11）",
                         ctx.cmd_enroll_profile.enrolled_count()
                     ),
                     true,
@@ -331,7 +335,7 @@ pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
                 ctx.cmd_enroll_profile,
                 ctx.cmd_enroll_sess,
                 format!(
-                    "已校准 {}/12 个常用口令",
+                    "已校准 {}/11 个常用口令",
                     ctx.cmd_enroll_profile.enrolled_count()
                 ),
                 true,
@@ -366,7 +370,7 @@ pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
             ctx.ipc.broadcast_json(&make_cmd_enroll_status(
                 ctx.cmd_enroll_profile,
                 ctx.cmd_enroll_sess,
-                format!("一键连续录入已开始 · 请说「{}」（1/12）", first.label),
+                format!("一键连续录入已开始 · 请说「{}」（1/11）", first.label),
                 true,
             ));
         }
@@ -377,7 +381,7 @@ pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
                 ctx.cmd_enroll_profile,
                 ctx.cmd_enroll_sess,
                 format!(
-                    "已清除该口令模板（当前 {}/12）",
+                    "已清除该口令模板（当前 {}/11）",
                     ctx.cmd_enroll_profile.enrolled_count()
                 ),
                 true,
@@ -413,7 +417,7 @@ pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
                     ctx.cmd_enroll_profile,
                     ctx.cmd_enroll_sess,
                     format!(
-                        "已停止录入（当前已校准 {}/12）",
+                        "已停止录入（当前已校准 {}/11）",
                         ctx.cmd_enroll_profile.enrolled_count()
                     ),
                     true,
@@ -550,7 +554,8 @@ pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
                     ctx.pipeline
                         .arm_listening_kws_mute(Instant::now(), Duration::from_millis(500));
                 } else {
-                    ctx.pipeline.arm_card_entry_guard(Instant::now());
+                    ctx.pipeline
+                        .arm_entry_guard_for_state(ctx.sm.state, Instant::now());
                 }
                 ctx.ipc.broadcast_json(&ctx.sm.snapshot());
             }
@@ -645,7 +650,8 @@ pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
                     ctx.pipeline
                         .arm_listening_kws_mute(Instant::now(), Duration::from_millis(500));
                 } else {
-                    ctx.pipeline.arm_card_entry_guard(Instant::now());
+                    ctx.pipeline
+                        .arm_entry_guard_for_state(ctx.sm.state, Instant::now());
                 }
                 ctx.ipc.broadcast_json(&ctx.sm.snapshot());
                 if is_palette_zero {

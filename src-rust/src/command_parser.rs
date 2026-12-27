@@ -131,6 +131,8 @@ fn is_builtin_non_bot_command(kw: &str) -> bool {
             | "关闭窗口"
             | "取消发送"
             | "取消操作"
+            | "退出小冰"
+            | "退出小卡"
             | "查看待处理"
             | "第零个"
             | "往下翻"
@@ -412,13 +414,13 @@ pub fn has_open_window_prefix(text: &str) -> bool {
     .any(|v| s.starts_with(v))
 }
 
-/// State-scoped command whitelist (P0-2 + v6.0.1 Bug 1 + v6.1 OpenBotWindow):
+/// State-scoped command whitelist (P0-2 + v6.2.0):
 /// - Ensures out-of-state keywords are strictly ignored BEFORE consuming cooldown or resetting streams.
-/// - In `listening` / `listening_needs_you_custom`, 2-char `取消 / 关闭 / 退出 / 算了` are STRICTLY
-///   FORBIDDEN to prevent 0.9s flash-exits on WeType chime or speech like "帮我取消会议"!
-///   Only unambiguous 4-char escape phrases (`关闭窗口 / 取消发送 / 取消操作 / 切换机器人`) are allowed.
+/// - In `listening` / `listening_needs_you_custom`, ONLY explicit 4-char emergency escape phrases
+///   (`取消操作 / 关闭窗口 / 退出小冰 / 退出小卡`) are allowed — ZERO mid-speech finish/switch/needs_you!
+/// - In `preview_confirm` / `confirming_needs_you_reply`, ONLY full 4-char `确认发送` is allowed for voice send!
 pub fn is_command_allowed_in_state(kw: &str, state: &str) -> bool {
-    if matches!(kw, "关闭窗口" | "取消发送" | "取消操作") {
+    if matches!(kw, "关闭窗口" | "取消操作" | "退出小冰" | "退出小卡") {
         return matches!(
             state,
             "command_palette"
@@ -430,9 +432,10 @@ pub fn is_command_allowed_in_state(kw: &str, state: &str) -> bool {
                 | "reviewing_needs_you"
                 | "confirming_needs_you_reply"
                 | "reading_orca_chat"
+                | "toast"
         );
     }
-    if matches!(kw, "关闭" | "取消" | "退出" | "算了") {
+    if matches!(kw, "取消发送" | "关闭" | "取消" | "退出" | "算了") {
         return matches!(
             state,
             "command_palette"
@@ -442,6 +445,7 @@ pub fn is_command_allowed_in_state(kw: &str, state: &str) -> bool {
                 | "reviewing_needs_you"
                 | "confirming_needs_you_reply"
                 | "reading_orca_chat"
+                | "toast"
         );
     }
     match state {
@@ -536,9 +540,9 @@ pub fn is_command_allowed_in_state(kw: &str, state: &str) -> bool {
         }
         "preview_confirm" => matches!(
             kw,
-            "查看待处理" | "第零个" | "发送" | "发出去" | "确认发送" | "换机器人" | "切换机器人" | "重选" | "重说" | "打开窗口"
+            "查看待处理" | "第零个" | "确认发送" | "换机器人" | "切换机器人" | "重选" | "重说" | "打开窗口"
         ),
-        "toast" => matches!(kw, "打开窗口" | "关闭" | "关闭窗口"),
+        "toast" => matches!(kw, "打开窗口" | "关闭" | "关闭窗口" | "退出小冰" | "退出小卡"),
         "reviewing_needs_you" => matches!(
             kw,
             "下一个"
@@ -571,17 +575,10 @@ pub fn is_command_allowed_in_state(kw: &str, state: &str) -> bool {
         ),
         "confirming_needs_you_reply" => matches!(
             kw,
-            "发送" | "发出去" | "确认发送" | "重选" | "上一个" | "换机器人" | "切换机器人" | "重说"
+            "确认发送" | "重选" | "上一个" | "换机器人" | "切换机器人" | "重说"
         ),
-        "listening" => matches!(
-            kw,
-            "查看待处理"
-                | "切换机器人"
-                | "发出去"
-                | "确认发送"
-                | "说完了"
-        ),
-        "listening_needs_you_custom" => matches!(kw, "发出去" | "确认发送" | "说完了"),
+        // v6.2.0: Listening & ListeningNeedsYouCustom ONLY allow the 4 explicit escape phrases handled above!
+        "listening" | "listening_needs_you_custom" => false,
         _ => false,
     }
 }
@@ -805,8 +802,9 @@ pub fn parse_spoken_card_command_with_bots(
 
     // 1) Close / Cancel / Exit (any interactive card)
     const CLOSE_EXACT: &[&str] = &[
-        "关闭", "关掉", "关了吧", "关掉吧", "关闭窗口", "退出", "退出来", "退出吧", "取消",
-        "取消操作", "算了", "不用了", "隐藏", "收起", "先关闭", "先取消", "先退出",
+        "关闭", "关掉", "关了吧", "关掉吧", "关闭窗口", "退出", "退出来", "退出吧", "退出小冰",
+        "退出小卡", "取消", "取消操作", "算了", "不用了", "隐藏", "收起", "先关闭", "先取消",
+        "先退出",
     ];
     if CLOSE_EXACT
         .iter()
@@ -871,7 +869,7 @@ pub fn parse_spoken_card_command_with_bots(
         }
     }
 
-    // 4) ConfirmingNeedsYouReply / PreviewConfirm actions (STRICT: bare "确认" NEVER sends!)
+    // 4) ConfirmingNeedsYouReply / PreviewConfirm actions (v6.2.0 STRICT: ALL bots require full 4-char 「确认发送」!)
     if matches!(state, "confirming_needs_you_reply" | "preview_confirm") {
         if !has_negation_or_edit_intent(&norm) && norm.chars().count() <= 8 {
             const CONFIRM_SEND_CORES: &[&str] = &[
@@ -880,12 +878,6 @@ pub fn parse_spoken_card_command_with_bots(
             if CONFIRM_SEND_CORES.iter().any(|c| norm.contains(c)) {
                 return Some("确认发送".to_string());
             }
-        }
-        if matches!(
-            norm.as_str(),
-            "发送" | "发出去" | "发吧" | "好的发吧" | "发送吧" | "直接发" | "回复吧"
-        ) {
-            return Some("发送".to_string());
         }
         if matches!(
             norm.as_str(),

@@ -279,12 +279,12 @@ fn ce_v612_3_personal_command_dtw_dual_gate_and_guards() {
     assert!(!ev_empty.accepted);
     assert_eq!(ev_empty.reject_reason, "no_enrolled_commands");
 
-    // 2) Record distinct templates
+    // 2) Record distinct templates (v6.2.0: "send" is permanently removed from DTW!)
     prof.record_take(&tmp_dir, "ord1", &sample_ord1).unwrap();
     prof.record_take(&tmp_dir, "ord2", &sample_ord2).unwrap();
-    prof.record_take(&tmp_dir, "send", &sample_send).unwrap();
+    assert!(prof.record_take(&tmp_dir, "send", &sample_send).is_err());
     prof.record_take(&tmp_dir, "scroll_up", &sample_up).unwrap();
-    assert_eq!(prof.enrolled_count(), 4);
+    assert_eq!(prof.enrolled_count(), 3);
 
     // 3) Distinct match for ord1 in command_palette succeeds
     let ev_ok = prof.match_utterance(&sample_ord1, "command_palette", "这个", false);
@@ -296,13 +296,11 @@ fn ce_v612_3_personal_command_dtw_dual_gate_and_guards() {
     assert!(!ev_neg.accepted);
     assert_eq!(ev_neg.reject_reason, "negation_or_edit_intent");
 
-    // 5) High-risk PreviewConfirm MUST reject bare DTW "发送"
+    // 5) PreviewConfirm MUST reject ANY DTW send (even for non-high-risk bots!)
     let ev_hr = prof.match_utterance(&sample_send, "preview_confirm", "", true);
-    assert!(!ev_hr.accepted, "high-risk confirm MUST reject bare DTW 发送!");
-    // Non-high-risk PreviewConfirm allows "发送"
+    assert!(!ev_hr.accepted);
     let ev_safe = prof.match_utterance(&sample_send, "preview_confirm", "", false);
-    assert!(ev_safe.accepted);
-    assert_eq!(ev_safe.best_cmd.as_deref(), Some("发送"));
+    assert!(!ev_safe.accepted);
 
     // 6) State whitelist respected: "上" (往上滚) accepted in reading_orca_chat, NOT in preview_confirm
     let ev_up_read = prof.match_utterance(&sample_up, "reading_orca_chat", "", false);
@@ -319,7 +317,7 @@ fn ce_v612_3_personal_command_dtw_dual_gate_and_guards() {
 
     // Cleanup
     prof.clear_command(&tmp_dir, "ord3");
-    assert_eq!(prof.enrolled_count(), 4);
+    assert_eq!(prof.enrolled_count(), 3);
     prof.clear_all(&tmp_dir);
     assert!(prof.is_empty());
     let _ = std::fs::remove_dir_all(&tmp_dir);

@@ -1,6 +1,7 @@
 use crate::logger;
 use crate::orca_cli::{DispatchResult, NeedsYouFetchResult, NeedsYouItem};
 use crate::state_machine::{VoiceState, VoiceStateMachine};
+use crate::state_machine_reading::PostToastAction;
 use serde_json::json;
 use std::time::{Duration, Instant};
 
@@ -197,9 +198,9 @@ impl VoiceStateMachine {
             .map(|it| self.cfg.is_high_risk(&it.bot_name))
             .unwrap_or(false);
         self.status_hint = if is_hr {
-            "生产环境 · 请说「确认发送 / 重选 / 关闭」或点击确认回复".to_string()
+            "生产环境 · 请说「确认发送 / 重选 / 关闭」或点击「确认发送」".to_string()
         } else {
-            "可说「发送 / 确认发送 / 重选 / 关闭」或点击确认回复".to_string()
+            "请说「确认发送 / 重选 / 关闭」或点击「确认发送」".to_string()
         };
         self.set_state(VoiceState::ConfirmingNeedsYouReply, reason);
     }
@@ -285,7 +286,12 @@ impl VoiceStateMachine {
         if self.needs_you_items.is_empty() {
             self.toast_ok = true;
             self.toast_text = res.message;
-            self.toast_until = Some(Instant::now() + Duration::from_millis(2200));
+            self.toast_until = Some(Instant::now() + Duration::from_millis(2000));
+            self.post_toast_action = if self.cfg.continuous_listen_sec > 0 {
+                PostToastAction::ContinuousPalette
+            } else {
+                PostToastAction::Standby
+            };
             self.set_state(VoiceState::Toast, "needs_you_all_forwarded");
             return true;
         }

@@ -30,7 +30,7 @@ namespace OrcaVoiceV5 {
         [STAThread]
         internal static int Main(string[] args) {
             GlassTheme.EnablePerMonitorV2Dpi();
-            UiLogger.Info("App", "OrcaVoice v6.1.3 starting args=" + string.Join(" ", args));
+            UiLogger.Info("App", "OrcaVoice v6.2.0 starting args=" + string.Join(" ", args));
 
             bool gate2Wetype = false;
             bool gate4UiMd = false;
@@ -166,7 +166,7 @@ namespace OrcaVoiceV5 {
                     settingsWin.AllowRealClose = true;
                     weType.ReleaseHold("app_exit");
                     if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
-                    UiLogger.Info("App", "OrcaVoice v6.0.0 exited cleanly");
+                    UiLogger.Info("App", "OrcaVoice v6.2.0 exited cleanly");
                 };
 
                 bool background = Array.Exists(args, a => string.Equals(a, "--background", StringComparison.OrdinalIgnoreCase));
@@ -197,7 +197,7 @@ namespace OrcaVoiceV5 {
             }
             _tray = new Forms.NotifyIcon {
                 Icon = trayIcon,
-                Text = "小卡同学 v6.1.3",
+                Text = "小冰小冰 v6.2.0",
                 Visible = true
             };
             var menu = new Forms.ContextMenuStrip();
@@ -391,7 +391,7 @@ namespace OrcaVoiceV5 {
                 HighRisk = false,
                 Number = 60,
                 EventId = "ev_v6_gate4",
-                Title = "小卡同学 v6.0 富文本与多决策联合验收",
+                Title = "小冰小冰 v6.2 富文本与多决策联合验收",
                 Context = complexMd,
                 Prompt = "是否允许进入最终封板验收？",
                 Multi = false,
@@ -670,7 +670,7 @@ namespace OrcaVoiceV5 {
                             HighRisk = false,
                             Number = 60,
                             EventId = "ev_v6_shot",
-                            Title = "小卡同学 v6.0 确定性正式版验收",
+                            Title = "小冰小冰 v6.2 确定性正式版验收",
                             Context = "##### 核心修复与实测摘要\n"
                                 + "已消除 **`18x` 过放大削波** 与 **`*.log` *斜体*** 解析缺陷，支持 ~~旧版假绿~~ 全链路真机探测与 [工程契约](https://example.com/docs/contract)。\n"
                                 + "- [x] 音频 12x 校准 + 6x 低增益 VAD 解耦\n"
@@ -717,7 +717,7 @@ namespace OrcaVoiceV5 {
                         // Shot 4: Clean SettingsWindow (non-TOOLWINDOW, hotkey status + 3-pass profile intact)
                         if (lastSnap == null) {
                             settingsWin.ApplySettingsSnapshot(new SettingsSnapshotDto {
-                                WakeWord = "小卡同学",
+                                WakeWord = "小冰小冰",
                                 Enrolled = true,
                                 EnrolledCount = 3,
                                 DtwThreshold = 0.63,
@@ -905,7 +905,7 @@ namespace OrcaVoiceV5 {
 
                     // Shot 3: SettingsWindow 12-command personal calibration grid
                     settingsWin.ApplySettingsSnapshot(new SettingsSnapshotDto {
-                        WakeWord = "小卡同学",
+                        WakeWord = "小冰小冰",
                         Enrolled = true,
                         EnrolledCount = 3,
                         DtwThreshold = 0.63,

@@ -1,8 +1,15 @@
 use crate::logger;
-use crate::orca_cli::BotEntry;
+use crate::orca_cli::{BotEntry, DispatchResult};
 use crate::state_machine::{VoiceState, VoiceStateMachine};
 use serde_json::json;
 use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone)]
+pub enum PostToastAction {
+    Standby,
+    ReturnReading(BotEntry),
+    ContinuousPalette,
+}
 
 impl VoiceStateMachine {
     /// v6.1.2: Enter numbered 1..6 bot picker for in-place viewing switch (NEVER launches WeType!).
@@ -47,6 +54,7 @@ impl VoiceStateMachine {
         self.fallback_asr_transcribing = false;
         self.toast_until = None;
         self.last_sent_bot = None;
+        self.return_to_reading_bot = None;
         self.reading_bot = bot.clone();
         self.selected_bot = bot.clone();
         self.status_hint = match &bot {
@@ -149,15 +157,152 @@ impl VoiceStateMachine {
     }
 
     /// Start speaking from ReadingOrcaChat ("回复 / 说话" or clicking `说话` pill).
+    /// Records `return_to_reading_bot` so post-send 2s Toast returns directly to `ReadingOrcaChat`!
     pub fn start_speak_from_reading(&mut self, new_epoch: u64, reason: &str) -> bool {
         if self.state != VoiceState::ReadingOrcaChat {
             return false;
         }
         if let Some(bot) = self.reading_bot.clone() {
+            self.return_to_reading_bot = Some(bot.clone());
             self.wake_with_preselected_bot(new_epoch, bot, reason);
         } else {
             self.wake_command_palette(new_epoch, false, reason);
         }
         true
+    }
+
+    /// v6.2.0: Decide post-Toast transition after a successful bot send.
+    pub(crate) fn compute_post_send_toast_action(&mut self) -> PostToastAction {
+        if let Some(rbot) = self.return_to_reading_bot.take() {
+            PostToastAction::ReturnReading(rbot)
+        } else if self.cfg.continuous_listen_sec > 0 {
+            PostToastAction::ContinuousPalette
+        } else {
+            PostToastAction::Standby
+        }
+    }
+
+    /// v6.2.0: Enter no-activate continuous conversation CommandPalette after Toast (NEVER launches WeType!).
+    pub fn enter_continuous_command_palette(&mut self, new_epoch: u64, reason: &str) {
+        self.epoch = new_epoch;
+        self.live_text.clear();
+        self.pending_prompt.clear();
+        self.selected_bot = None;
+        self.reading_bot = None;
+        self.return_to_reading_bot = None;
+        self.last_sent_bot = None;
+        self.toast_until = None;
+        self.wetype_active = false;
+        self.wake_via_hotkey = false;
+        self.listening_started_at = None;
+        self.speech_started_in_listening = false;
+        self.listening_speech_run_ms = 0;
+        self.last_speech_at = None;
+        self.last_tick_at = None;
+        self.wetype_release_requested = false;
+        self.wetype_release_requested_at = None;
+        self.fallback_asr_transcribing = false;
+        self.dictation_channel = "pending".to_string();
+        self.dictation_channel_note.clear();
+        self.continuous_mode = true;
+        let secs = self.cfg.continuous_listen_sec;
+        self.status_hint = format!("连续对话中（{}s 无操作自动休眠）· 直接说命令或「关闭」", secs);
+        self.set_state(VoiceState::CommandPalette, reason);
+    }
+
+    /// Validate & transition to `Sending` WITHOUT prematurely locking `last_sent` (P1 CE-4).
+    /// `last_sent` is committed ONLY on `res.ok == true` inside `on_send_finished`!
+    pub fn prepare_confirmed_send(
+        &mut self,
+        edited_text: &str,
+        epoch: u64,
+    ) -> Option<(u64, BotEntry, String)> {
+        if self.state != VoiceState::PreviewConfirm || epoch != self.epoch {
+            return None;
+        }
+        let body = edited_text.trim().to_string();
+        if body.is_empty() {
+            self.status_hint = "正文为空，请输入内容或点重说".to_string();
+            return None;
+        }
+        let bot = match self.selected_bot.clone() {
+            Some(b) => b,
+            None => {
+                self.pending_prompt = body;
+                self.enter_choosing_bot("confirm_without_bot");
+                return None;
+            }
+        };
+
+        let norm_body = crate::llama::strip_punct_and_space(&body);
+        if let Some((ref prev_bot, ref prev_body, prev_at)) = self.last_sent {
+            if prev_bot == &bot.name
+                && prev_body == &norm_body
+                && prev_at.elapsed() < Duration::from_secs(self.cfg.dedup_window_sec)
+            {
+                logger::log_event(
+                    "dedup_blocked",
+                    json!({
+                        "bot": bot.name,
+                        "body_preview": body.chars().take(32).collect::<String>(),
+                        "elapsed_ms": prev_at.elapsed().as_millis() as u64,
+                    }),
+                );
+                self.toast_ok = false;
+                self.toast_text = format!(
+                    "{}秒内已发过相同内容，已拦截防重发",
+                    self.cfg.dedup_window_sec
+                );
+                self.toast_until = Some(Instant::now() + Duration::from_millis(2200));
+                self.set_state(VoiceState::Toast, "dedup_blocked");
+                return None;
+            }
+        }
+
+        self.pending_prompt = body.clone();
+        self.status_hint = format!("正在发送给 {}...", bot.name);
+        self.pending_send_dedup = Some((bot.name.clone(), norm_body));
+        self.set_state(VoiceState::Sending, "user_confirmed_send");
+        Some((epoch, bot, body))
+    }
+
+    pub fn on_send_finished(&mut self, epoch: u64, res: DispatchResult) -> bool {
+        if epoch != self.epoch || self.state != VoiceState::Sending {
+            return false;
+        }
+        let pending_dedup = self.pending_send_dedup.take();
+        if res.ok {
+            if let Some((k, b)) = pending_dedup {
+                self.last_sent = Some((k, b, Instant::now()));
+            }
+            self.last_sent_bot = self.selected_bot.clone();
+            self.toast_ok = true;
+            self.toast_text = res.message;
+            self.toast_until = Some(Instant::now() + Duration::from_millis(2000));
+            self.post_toast_action = self.compute_post_send_toast_action();
+            self.set_state(VoiceState::Toast, "send_ok");
+        } else {
+            // Keep PreviewConfirm with text intact so user can retry immediately (0s lockout)!
+            self.status_hint = format!("{}（可直接点「确认发送」重试或关闭）", res.message);
+            self.set_state(VoiceState::PreviewConfirm, "send_failed_retryable");
+        }
+        true
+    }
+
+    /// v6.2.0: Execute deterministic post-Toast transition when 2s Toast finishes.
+    pub(crate) fn on_toast_expired(&mut self) {
+        let act = std::mem::replace(&mut self.post_toast_action, PostToastAction::Standby);
+        let next_ep = self.epoch + 1;
+        match act {
+            PostToastAction::ReturnReading(rbot) => {
+                self.enter_reading_orca_chat(next_ep, Some(rbot), "toast_return_reading_orca_chat");
+            }
+            PostToastAction::ContinuousPalette if self.cfg.continuous_listen_sec > 0 => {
+                self.enter_continuous_command_palette(next_ep, "toast_continuous_palette");
+            }
+            _ => {
+                self.cancel_to_standby(next_ep, "toast_auto_dismiss");
+            }
+        }
     }
 }

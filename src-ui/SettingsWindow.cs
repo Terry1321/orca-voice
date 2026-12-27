@@ -15,7 +15,7 @@ using System.Windows.Threading;
 namespace OrcaVoiceV5 {
     /// <summary>
     /// Unified macOS Acrylic frosted-glass Settings & Voice Enrollment window:
-    /// - Tab 1: 声音校准 (Siri-style 3-pass enrollment for 「小卡同学」)
+    /// - Tab 1: 声音校准 (Siri-style 3-pass enrollment for 「小冰小冰」)
     /// - Tab 2: 模型与云端 API (Local Qwen3-0.6B <-> OpenAI-Compatible Cloud API, DPAPI key, /models, reasoning effort)
     /// Zero icons, zero emoji, zero dotted focus rings, zero hardcoded secrets or URLs.
     /// </summary>
@@ -49,8 +49,11 @@ namespace OrcaVoiceV5 {
         private bool _isCloudMode = false;
         private bool _hasSavedKey = false;
         private bool _enrollingActive = false;
+        private string _currentWakeWord = "小冰小冰";
         private string _currentWakeHotkey = "ctrl_alt_space";
+        private int _currentContinuousListenSec = 30;
         private TextBlock _headerSubtitle;
+        private TextBlock _wakeWordTitleBlock;
         private ComboBox _hotkeyCombo;
         private TextBlock _hotkeyStatusBlock;
         private Button _btnApplyHotkey;
@@ -97,7 +100,7 @@ namespace OrcaVoiceV5 {
 
         internal SettingsWindow(CoreIpcClient ipc) {
             _ipc = ipc;
-            Title = "小卡同学";
+            Title = "小冰小冰";
             Width = 480;
             SizeToContent = SizeToContent.Height;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -145,13 +148,13 @@ namespace OrcaVoiceV5 {
 
             var titleStack = new StackPanel { Orientation = Orientation.Vertical };
             titleStack.Children.Add(new TextBlock {
-                Text = "小卡同学",
+                Text = "小冰小冰",
                 FontSize = 16,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = GlassTheme.TextPrimary
             });
             _headerSubtitle = new TextBlock {
-                Text = "「小卡同学」 · 快捷键 Ctrl+Alt+Space",
+                Text = "「小冰小冰」 · 快捷键 Ctrl+Alt+Space",
                 FontSize = 11.5,
                 Foreground = GlassTheme.TextTertiary,
                 TextTrimming = TextTrimming.CharacterEllipsis,
@@ -225,13 +228,14 @@ namespace OrcaVoiceV5 {
             statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            statusRow.Children.Add(new TextBlock {
-                Text = "唤醒词：小卡同学",
+            _wakeWordTitleBlock = new TextBlock {
+                Text = "唤醒词：小冰小冰",
                 FontSize = 13.5,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = GlassTheme.TextPrimary,
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            };
+            statusRow.Children.Add(_wakeWordTitleBlock);
 
             _enrollBadge = new Border {
                 Background = GlassTheme.BgBadgeBlue,
@@ -263,7 +267,7 @@ namespace OrcaVoiceV5 {
             var recStack = new StackPanel { Orientation = Orientation.Vertical };
 
             _enrollPromptBlock = new TextBlock {
-                Text = "像 Siri 一样录 3 遍「小卡同学」，建立专属声学匹配并自动校准麦克风",
+                Text = "可直接喊「小冰小冰」唤醒；录 3 遍「小冰小冰」可开启个人声线校准",
                 FontSize = 14,
                 FontWeight = FontWeights.Medium,
                 Foreground = GlassTheme.TextPrimary,
@@ -356,8 +360,9 @@ namespace OrcaVoiceV5 {
             enrollBtns.Children.Add(_btnClearEnroll);
             _enrollPanel.Children.Add(enrollBtns);
 
-            // v6.1.2: Curated 12-Command Personal DTW Calibration Grid (built in SettingsCmdEnrollPanel.cs)
+            // v6.2.0: Curated 11-Command Personal DTW Calibration + Continuous Listen section
             BuildCmdEnrollSection(_enrollPanel);
+            BuildContinuousListenSection(_enrollPanel);
 
             // Global Wake Hotkey card (v5.5: configurable or disabled for zero conflict!)
             var hotkeyCard = new Border {
@@ -753,9 +758,12 @@ namespace OrcaVoiceV5 {
             _urlBox.Text = dto.CloudBaseUrl ?? "";
             _modelCombo.Text = dto.CloudModel ?? "";
             SelectComboByVal(_effortCombo, dto.CloudReasoningEffort);
+            _currentWakeWord = string.IsNullOrWhiteSpace(dto.WakeWord) ? "小冰小冰" : dto.WakeWord;
+            if (_wakeWordTitleBlock != null) _wakeWordTitleBlock.Text = "唤醒词：" + _currentWakeWord;
             _currentWakeHotkey = string.IsNullOrWhiteSpace(dto.WakeHotkey) ? "ctrl_alt_space" : dto.WakeHotkey;
             SelectComboByVal(_hotkeyCombo, _currentWakeHotkey);
             UpdateHotkeySubtitle(_currentWakeHotkey);
+            ApplyContinuousListenSetting(dto.ContinuousListenSec);
             _keyBox.Clear();
             _keyStatusBlock.Text = dto.HasApiKey
                 ? "已安全加密保存（重新输入才会覆盖）"
@@ -775,8 +783,8 @@ namespace OrcaVoiceV5 {
                 } else {
                     _enrollBadge.Background = GlassTheme.BgBadgeBlue;
                     _enrollBadgeText.Foreground = GlassTheme.Blue;
-                    _enrollBadgeText.Text = "未校准 · 通用唤醒模式";
-                    _enrollPromptBlock.Text = "像 Siri 一样录 3 遍「" + dto.WakeWord + "」，建立专属声学匹配并自动校准麦克风";
+                    _enrollBadgeText.Text = "未校准 · 通用唤醒开箱即用";
+                    _enrollPromptBlock.Text = "可直接喊「" + _currentWakeWord + "」唤醒；录 3 遍「" + _currentWakeWord + "」可开启个人声线校准";
                     _enrollStepLabel.Text = "点击下方「开始录制」开始 3 遍声音校准";
                     _btnStartEnroll.Content = "开始录制";
                     _btnRetryPass.Visibility = Visibility.Collapsed;
@@ -788,7 +796,7 @@ namespace OrcaVoiceV5 {
         internal void ApplyEnrollStatus(EnrollStatusDto dto) {
             if (dto == null) return;
             _enrollingActive = dto.Active;
-            _enrollPromptBlock.Text = string.IsNullOrWhiteSpace(dto.Hint) ? "请自然说出「小卡同学」" : dto.Hint;
+            _enrollPromptBlock.Text = string.IsNullOrWhiteSpace(dto.Hint) ? ("请自然说出「" + _currentWakeWord + "」") : dto.Hint;
             if (dto.Active) {
                 if (!_animTimer.IsEnabled) _animTimer.Start();
                 _enrollBadge.Background = GlassTheme.BgBadgeBlue;
@@ -951,7 +959,7 @@ namespace OrcaVoiceV5 {
             string hotkey = SelectedComboVal(_hotkeyCombo, _currentWakeHotkey);
             _currentWakeHotkey = hotkey;
             if (_ipc != null) {
-                _ipc.SendUpdateSettings(backend, wire, url, model, effort, string.IsNullOrWhiteSpace(key) ? null : key, hotkey);
+                _ipc.SendUpdateSettings(backend, wire, url, model, effort, string.IsNullOrWhiteSpace(key) ? null : key, hotkey, _currentContinuousListenSec);
             }
             UpdateHotkeySubtitle(hotkey);
             ApplyHotkeyAndShowResult(hotkey);
@@ -1002,7 +1010,7 @@ namespace OrcaVoiceV5 {
                 string url = (_urlBox.Text ?? "").Trim();
                 string model = (_modelCombo.Text ?? "").Trim();
                 string effort = SelectedComboVal(_effortCombo, "none");
-                _ipc.SendUpdateSettings(backend, wire, url, model, effort, null, hotkey);
+                _ipc.SendUpdateSettings(backend, wire, url, model, effort, null, hotkey, _currentContinuousListenSec);
             }
             ApplyHotkeyAndShowResult(hotkey);
             UiLogger.Info("Settings", "Applied wake_hotkey=" + hotkey);
@@ -1018,7 +1026,7 @@ namespace OrcaVoiceV5 {
                         : (string.Equals(mode, "disabled", StringComparison.OrdinalIgnoreCase)
                             ? "仅语音唤醒"
                             : "Ctrl+Alt+Space"));
-                _headerSubtitle.Text = "「小卡同学」 · " + compact;
+                _headerSubtitle.Text = "「" + _currentWakeWord + "」 · " + compact;
             }
             if (_hotkeyStatusBlock != null) {
                 _hotkeyStatusBlock.Foreground = GlassTheme.TextTertiary;

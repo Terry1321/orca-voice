@@ -1,7 +1,8 @@
 use crate::config::AppConfig;
 use crate::llama::{LlamaServerManager, RouterDecision};
 use crate::logger;
-use crate::orca_cli::{BotEntry, DispatchResult, NeedsYouItem};
+use crate::orca_cli::{BotEntry, NeedsYouItem};
+use crate::state_machine_reading::PostToastAction;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
@@ -90,6 +91,8 @@ pub struct UiSnapshot {
     pub dictation_channel: String,
     pub dictation_channel_note: String,
     pub retry_prompt_only: bool,
+    pub continuous_mode: bool,
+    pub continuous_timeout_sec: u64,
 }
 
 pub struct VoiceStateMachine {
@@ -118,6 +121,9 @@ pub struct VoiceStateMachine {
     pub dictation_channel: String,
     pub dictation_channel_note: String,
     pub retry_prompt_only: bool,
+    pub continuous_mode: bool,
+    pub(crate) return_to_reading_bot: Option<BotEntry>,
+    pub(crate) post_toast_action: PostToastAction,
 
     pub state_entered_at: Instant,
     pub last_activity_at: Instant,
@@ -145,10 +151,6 @@ pub struct VoiceStateMachine {
 pub enum ListeningFastAction {
     None,
     CancelStandby,
-    EnterChoosingBot,
-    LockedBotStartListening,
-    FastFinishWetype,
-    CheckNeedsYou,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,6 +197,9 @@ impl VoiceStateMachine {
             dictation_channel: "pending".to_string(),
             dictation_channel_note: String::new(),
             retry_prompt_only: false,
+            continuous_mode: false,
+            return_to_reading_bot: None,
+            post_toast_action: PostToastAction::Standby,
             state_entered_at: now,
             last_activity_at: now,
             listening_started_at: None,
@@ -241,6 +246,12 @@ impl VoiceStateMachine {
             dictation_channel: self.dictation_channel.clone(),
             dictation_channel_note: self.dictation_channel_note.clone(),
             retry_prompt_only: self.retry_prompt_only,
+            continuous_mode: self.continuous_mode,
+            continuous_timeout_sec: if self.continuous_mode {
+                self.cfg.continuous_listen_sec
+            } else {
+                0
+            },
         }
     }
 
@@ -252,6 +263,12 @@ impl VoiceStateMachine {
         self.last_activity_at = now;
         if next != VoiceState::ChoosingBot {
             self.retry_prompt_only = false;
+        }
+        if next != VoiceState::CommandPalette {
+            self.continuous_mode = false;
+        }
+        if next != VoiceState::Toast {
+            self.post_toast_action = PostToastAction::Standby;
         }
         logger::log_event(
             "state_transition",
@@ -275,6 +292,8 @@ impl VoiceStateMachine {
         self.pending_prompt.clear();
         self.selected_bot = None;
         self.reading_bot = None;
+        self.return_to_reading_bot = None;
+        self.continuous_mode = false;
         self.last_sent_bot = None;
         self.toast_until = None;
         self.wetype_active = false;
@@ -372,6 +391,9 @@ impl VoiceStateMachine {
         self.pending_prompt.clear();
         self.selected_bot = None;
         self.reading_bot = None;
+        self.return_to_reading_bot = None;
+        self.continuous_mode = false;
+        self.post_toast_action = PostToastAction::Standby;
         self.last_sent_bot = None;
         self.toast_until = None;
         self.wetype_active = false;
@@ -771,11 +793,11 @@ impl VoiceStateMachine {
         self.selected_bot = Some(bot.clone());
         self.status_hint = if is_hr {
             format!(
-                "{} 涉及生产环境 · 可说「确认发送 / 打开窗口 / 换机器人 / 重说 / 关闭」",
+                "{} 涉及生产环境 · 请说「确认发送 / 打开窗口 / 换机器人 / 重说 / 关闭」",
                 bot.name
             )
         } else {
-            "可说「发送 / 打开窗口 / 换机器人 / 重说 / 关闭」或点击".to_string()
+            "请说「确认发送 / 打开窗口 / 换机器人 / 重说 / 关闭」或点击".to_string()
         };
         self.set_state(VoiceState::PreviewConfirm, "enter_preview_confirm");
     }
@@ -810,84 +832,6 @@ impl VoiceStateMachine {
             return true;
         }
         false
-    }
-
-    /// Validate & transition to `Sending` WITHOUT prematurely locking `last_sent` (P1 CE-4).
-    /// `last_sent` is committed ONLY on `res.ok == true` inside `on_send_finished`!
-    pub fn prepare_confirmed_send(
-        &mut self,
-        edited_text: &str,
-        epoch: u64,
-    ) -> Option<(u64, BotEntry, String)> {
-        if self.state != VoiceState::PreviewConfirm || epoch != self.epoch {
-            return None;
-        }
-        let body = edited_text.trim().to_string();
-        if body.is_empty() {
-            self.status_hint = "正文为空，请输入内容或点重说".to_string();
-            return None;
-        }
-        let bot = match self.selected_bot.clone() {
-            Some(b) => b,
-            None => {
-                self.pending_prompt = body;
-                self.enter_choosing_bot("confirm_without_bot");
-                return None;
-            }
-        };
-
-        let norm_body = crate::llama::strip_punct_and_space(&body);
-        if let Some((ref prev_bot, ref prev_body, prev_at)) = self.last_sent {
-            if prev_bot == &bot.name
-                && prev_body == &norm_body
-                && prev_at.elapsed() < Duration::from_secs(self.cfg.dedup_window_sec)
-            {
-                logger::log_event(
-                    "dedup_blocked",
-                    json!({
-                        "bot": bot.name,
-                        "body_preview": body.chars().take(32).collect::<String>(),
-                        "elapsed_ms": prev_at.elapsed().as_millis() as u64,
-                    }),
-                );
-                self.toast_ok = false;
-                self.toast_text = format!(
-                    "{}秒内已发过相同内容，已拦截防重发",
-                    self.cfg.dedup_window_sec
-                );
-                self.toast_until = Some(Instant::now() + Duration::from_millis(2200));
-                self.set_state(VoiceState::Toast, "dedup_blocked");
-                return None;
-            }
-        }
-
-        self.pending_prompt = body.clone();
-        self.status_hint = format!("正在发送给 {}...", bot.name);
-        self.pending_send_dedup = Some((bot.name.clone(), norm_body));
-        self.set_state(VoiceState::Sending, "user_confirmed_send");
-        Some((epoch, bot, body))
-    }
-
-    pub fn on_send_finished(&mut self, epoch: u64, res: DispatchResult) -> bool {
-        if epoch != self.epoch || self.state != VoiceState::Sending {
-            return false;
-        }
-        let pending_dedup = self.pending_send_dedup.take();
-        if res.ok {
-            if let Some((k, b)) = pending_dedup {
-                self.last_sent = Some((k, b, Instant::now()));
-            }
-            self.last_sent_bot = self.selected_bot.clone();
-            self.toast_ok = true;
-            self.toast_text = res.message;
-            self.toast_until = Some(Instant::now() + Duration::from_millis(3200));
-            self.set_state(VoiceState::Toast, "send_ok");
-        } else {
-            // Keep PreviewConfirm with text intact so user can retry immediately (0s lockout)!
-            self.status_hint = format!("{}（可直接点发送重试或关闭）", res.message);
-            self.set_state(VoiceState::PreviewConfirm, "send_failed_retryable");
-        }
-        true
     }
 
     pub fn tick(&mut self, vad_speech_only: bool) -> (bool, Option<String>) {
@@ -1016,7 +960,7 @@ impl VoiceStateMachine {
                             VoiceState::ReviewingNeedsYou,
                             "needs_you_custom_12s_timeout",
                         );
-                        return (true, Some("kws_fast_needs_you_timeout".to_string()));
+                        return (true, Some("needs_you_custom_12s_timeout".to_string()));
                     }
                     if self.selected_bot.is_some() {
                         self.retry_prompt_only = true;
@@ -1026,7 +970,7 @@ impl VoiceStateMachine {
                         return (true, Some("no_speech_12s_timeout".to_string()));
                     }
                     self.toast_ok = false;
-                    self.toast_text = "未录到内容，请重新呼出「小卡同学」".to_string();
+                    self.toast_text = "未录到内容，请重新呼出「小冰小冰」".to_string();
                     self.toast_until = Some(now + Duration::from_millis(2000));
                     self.set_state(VoiceState::Toast, "no_speech_12s_toast");
                     return (true, Some("no_speech_12s_timeout".to_string()));
@@ -1052,10 +996,20 @@ impl VoiceStateMachine {
                 }
             }
             VoiceState::CommandPalette => {
+                let limit_secs = if self.continuous_mode && self.cfg.continuous_listen_sec > 0 {
+                    self.cfg.continuous_listen_sec
+                } else {
+                    COMMAND_PALETTE_IDLE_SECS
+                };
                 if vad_speech_only {
                     self.last_activity_at = now;
-                } else if idle_age >= Duration::from_secs(COMMAND_PALETTE_IDLE_SECS) {
-                    self.cancel_to_standby(self.epoch + 1, "command_palette_60s_idle");
+                } else if idle_age >= Duration::from_secs(limit_secs) {
+                    let reason = if self.continuous_mode {
+                        "continuous_palette_idle"
+                    } else {
+                        "command_palette_60s_idle"
+                    };
+                    self.cancel_to_standby(self.epoch + 1, reason);
                     return (true, None);
                 }
             }
@@ -1152,7 +1106,7 @@ impl VoiceStateMachine {
                         "watchdog_sending_12s_retryable_ny",
                     );
                 } else {
-                    self.status_hint = "发送超时（12s），已保留正文，可直接点发送重试或关闭".to_string();
+                    self.status_hint = "发送超时（12s），已保留正文，可直接点「确认发送」重试或关闭".to_string();
                     self.set_state(VoiceState::PreviewConfirm, "watchdog_sending_12s_retryable");
                 }
                 return (true, None);
@@ -1160,7 +1114,7 @@ impl VoiceStateMachine {
             VoiceState::Toast => {
                 if let Some(until) = self.toast_until {
                     if now >= until {
-                        self.cancel_to_standby(self.epoch + 1, "toast_auto_dismiss");
+                        self.on_toast_expired();
                         changed = true;
                     }
                 }

@@ -1,7 +1,7 @@
-<#
+﻿<#
 .SYNOPSIS
     Verify SHA-256 checksums and hot-update an installed OrcaVoice instance while 100% preserving
-    settings.json, enrollment\ (wake + 12-command DTW templates), api_key.dpapi, icons, and models.
+    settings.json, enrollment\ (wake + 11-command DTW templates), keywords_custom.txt, api_key.dpapi, icons, and models.
 .DESCRIPTION
     Workflow:
       1. Strictly verify every entry in SHA256SUMS.txt before touching any installed file.
@@ -119,13 +119,36 @@ while ((Get-Date) -lt $waitDeadline) {
     Start-Sleep -Milliseconds 200
 }
 
-# 4) Replace binaries while strictly preserving settings.json, enrollment\, models\, and icons
+# 4) Replace binaries while strictly preserving settings.json, enrollment\, keywords_custom.txt, models\, and icons
 Write-Host "[4/5] Applying updated binaries to $InstallDir ..." -ForegroundColor Cyan
 Copy-Item -LiteralPath $verified["orcavoice-core.exe"] -Destination (Join-Path $InstallDir "orcavoice-core.exe") -Force
 Copy-Item -LiteralPath $verified["OrcaVoice.exe"] -Destination (Join-Path $InstallDir "OrcaVoice.exe") -Force
 
+$kwsDir = Join-Path $InstallDir "models\kws-zipformer"
+if ($verified.ContainsKey("keywords.txt")) {
+    $wakeDst = Join-Path $kwsDir "keywords_wake.txt"
+    New-Item -ItemType Directory -Force -Path $kwsDir | Out-Null
+    $shouldUpdateWake = $false
+    if (-not (Test-Path -LiteralPath $wakeDst)) {
+        Copy-Item -LiteralPath $verified["keywords.txt"] -Destination $wakeDst -Force
+        Write-Host "  Installed wake keywords -> $wakeDst" -ForegroundColor Green
+    } else {
+        $existingWake = Get-Content -LiteralPath $wakeDst -Raw -ErrorAction SilentlyContinue
+        if ($UpdateKeywords -or ([string]::IsNullOrEmpty($existingWake)) -or ($existingWake -notmatch '@小冰小冰')) {
+            $shouldUpdateWake = $true
+        }
+        if ($shouldUpdateWake) {
+            New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
+            Copy-Item -LiteralPath $wakeDst -Destination (Join-Path $backupDir "keywords_wake.txt") -Force
+            Copy-Item -LiteralPath $verified["keywords.txt"] -Destination $wakeDst -Force
+            Write-Host "  Updated wake keywords_wake.txt to v6.2.0 (previous copy backed up -> $backupDir)" -ForegroundColor Yellow
+        } else {
+            Write-Host "  Preserved existing custom v6.2.0 keywords_wake.txt (pass -UpdateKeywords to overwrite)."
+        }
+    }
+}
+
 if ($verified.ContainsKey("keywords_cmd.txt")) {
-    $kwsDir = Join-Path $InstallDir "models\kws-zipformer"
     $kwsDst = Join-Path $kwsDir "keywords_cmd.txt"
     New-Item -ItemType Directory -Force -Path $kwsDir | Out-Null
     if (-not (Test-Path -LiteralPath $kwsDst)) {
@@ -137,10 +160,10 @@ if ($verified.ContainsKey("keywords_cmd.txt")) {
         Copy-Item -LiteralPath $verified["keywords_cmd.txt"] -Destination $kwsDst -Force
         Write-Host "  Updated keywords_cmd.txt (previous copy backed up -> $backupDir)" -ForegroundColor Yellow
     } else {
-        Write-Host "  Preserved existing custom keywords_cmd.txt (pass -UpdateKeywords to overwrite)."
+        Write-Host "  Preserved existing keywords_cmd.txt (personal aliases belong in keywords_custom.txt; pass -UpdateKeywords to refresh base)."
     }
 }
-Write-Host "  Preserved settings.json, enrollment\ (wake + commands), api_key.dpapi, and app icon." -ForegroundColor Green
+Write-Host "  Preserved settings.json, enrollment\ (wake + commands), keywords_custom.txt, api_key.dpapi, and app icon." -ForegroundColor Green
 
 # 5) Detached single-instance cold launch via explorer.exe
 if (-not $NoLaunch) {

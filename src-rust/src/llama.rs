@@ -644,34 +644,6 @@ pub fn strip_trailing_send_word(text: &str) -> (String, bool) {
     (trimmed.to_string(), false)
 }
 
-/// Strip trailing switching-bot control phrases that WeType might have partially committed.
-pub fn strip_trailing_switch_control(text: &str) -> String {
-    let mut s = trim_edge_punct(text).to_string();
-    const CTRL_TAILS: &[&str] = &[
-        "切换机器人",
-        "换机器人",
-        "选机器人",
-        "换个机器人",
-        "重新选",
-        "换一个",
-        "切换",
-    ];
-    for _ in 0..2 {
-        let mut stripped = false;
-        for tail in CTRL_TAILS {
-            if let Some(prefix) = s.strip_suffix(tail) {
-                s = trim_edge_punct(prefix).to_string();
-                stripped = true;
-                break;
-            }
-        }
-        if !stripped {
-            break;
-        }
-    }
-    s
-}
-
 /// Deterministic fallback message extractor when LLM is skipped or violates grounding.
 pub fn deterministic_clean_message(utterance: &str, bot_name: Option<&str>) -> String {
     let (mut s, _) = strip_trailing_send_word(utterance);

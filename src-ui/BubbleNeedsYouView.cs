@@ -303,9 +303,9 @@ namespace OrcaVoiceV5 {
             _nyConfirmPanel.Children.Add(nycEditBorder);
 
             var nycBtnRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-            _nyConfSendBtn = GlassTheme.CreatePrimaryPill("确认回复", 28, 12.5, 72);
+            _nyConfSendBtn = GlassTheme.CreatePrimaryPill("确认发送", 28, 12.5, 72);
             _nyConfSendBtn.Click += (s, e) => TriggerConfirmNeedsYouReply();
-            _nyConfSendAmberBtn = GlassTheme.CreateAmberPill("确认回复", 28, 12.5, 76);
+            _nyConfSendAmberBtn = GlassTheme.CreateAmberPill("确认发送", 28, 12.5, 76);
             _nyConfSendAmberBtn.Visibility = Visibility.Collapsed;
             _nyConfSendAmberBtn.Click += (s, e) => TriggerConfirmNeedsYouReply();
 
@@ -323,7 +323,7 @@ namespace OrcaVoiceV5 {
             nycBtnRow.Children.Add(nycCloseBtn);
             _nyConfirmPanel.Children.Add(nycBtnRow);
 
-            _nyConfCaptionBar = BubbleUiHelpers.BuildVoiceCaptionBar("可说「发送 / 确认发送 / 重选 / 关闭」或点击");
+            _nyConfCaptionBar = BubbleUiHelpers.BuildVoiceCaptionBar("请说「确认发送 / 重选 / 关闭」或点击");
             _nyConfirmPanel.Children.Add(_nyConfCaptionBar.Root);
             _contentStack.Children.Add(_nyConfirmPanel);
         }
@@ -597,7 +597,7 @@ namespace OrcaVoiceV5 {
                 ? st.StatusHint
                 : (item.HighRisk
                     ? "生产环境 · 请说「确认发送 / 重选 / 关闭」或点击"
-                    : "可说「发送 / 确认发送 / 重选 / 关闭」或点击"));
+                    : "请说「确认发送 / 重选 / 关闭」或点击"));
         }
     }
 }

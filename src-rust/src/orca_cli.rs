@@ -288,7 +288,7 @@ impl OrcaCli {
         let cleaned = body.trim().replace('\n', " ");
         let short: String = cleaned.chars().take(24).collect();
         if short.is_empty() {
-            format!("来自小卡同学的指令 -> {}", bot_name)
+            format!("来自小冰小冰的指令 -> {}", bot_name)
         } else {
             short
         }
@@ -942,7 +942,7 @@ impl OrcaCli {
 
     pub fn format_needs_you_reply_body(item: &NeedsYouItem, reply_text: &str) -> String {
         format!(
-            "【小卡同学语音批复】\n待处理事项：#{} {}\n提问：{}\n主人回复：{}\n\n请按主人的上述批复记录到该事项并继续推进。",
+            "【小冰小冰语音批复】\n待处理事项：#{} {}\n提问：{}\n主人回复：{}\n\n请按主人的上述批复记录到该事项并继续推进。",
             item.number,
             item.title.trim(),
             item.prompt.trim(),

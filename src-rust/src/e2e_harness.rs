@@ -65,13 +65,15 @@ fn build_production_pipeline(cfg: &AppConfig) -> Result<(Arc<SherpaLib>, AudioPi
         cfg.kws_threshold,
         1,
     )?;
+    let effective_cmd_kw = cfg.resolve_effective_cmd_keywords_path();
+    let effective_cmd_kw_str = effective_cmd_kw.to_string_lossy().to_string();
     let kws_cmd = KeywordSpotter::new(
         Arc::clone(&lib),
         &cfg.kws_encoder,
         &cfg.kws_decoder,
         &cfg.kws_joiner,
         &cfg.kws_tokens,
-        &cfg.kws_cmd_keywords,
+        &effective_cmd_kw_str,
         cfg.kws_score,
         cfg.kws_threshold,
         1,
@@ -108,7 +110,7 @@ pub fn run_gate1_audio(cfg: &AppConfig) -> Result<(), String> {
     println!("=== GATE 1: 100% Production Audio Pipeline (CE-1 + CE-2 + SenseVoice) ===");
     let (lib, mut pipe) = build_production_pipeline(cfg)?;
     let enroll_dir = AppConfig::enrollment_dir();
-    let profile = EnrollmentProfile::load(&enroll_dir);
+    let profile = EnrollmentProfile::load_for_wake_word(&enroll_dir, &cfg.wake_word);
     println!(
         "Enrollment profile loaded: {}",
         profile.is_some()
@@ -307,7 +309,7 @@ pub fn run_gate1_audio(cfg: &AppConfig) -> Result<(), String> {
         ("cmd_exit_guanbi.wav", VoiceState::CommandPalette, &["关闭"]),
         ("cmd_exit_quxiao.wav", VoiceState::CommandPalette, &["取消", "关闭"]),
         ("cmd_exit_tuichu.wav", VoiceState::CommandPalette, &["退出", "关闭"]),
-        ("cmd_send_fasong.wav", VoiceState::PreviewConfirm, &["发送", "发出去", "确认发送"]),
+        ("cmd_send_querenfasong.wav", VoiceState::PreviewConfirm, &["确认发送"]),
         ("ctrl_4_cancel.wav", VoiceState::PreviewConfirm, &["取消", "关闭"]),
         ("ctrl_5_suanle.wav", VoiceState::PreviewConfirm, &["算了", "关闭"]),
         ("ctrl_6_chongshuo.wav", VoiceState::PreviewConfirm, &["重说"]),
@@ -375,11 +377,12 @@ pub fn run_gate1_audio(cfg: &AppConfig) -> Result<(), String> {
         return Err(format!("CE-2 FAIL: strict_short_cmd_hits={}/8 < 7/8", cmd_hits));
     }
 
-    // 1C-2) P1-2 & P1-3: Anti-premature-send through 100% production `process_audio_frame`!
-    // "确认一下" and "发送之前我想再改一下" in PreviewConfirm MUST produce ZERO outbound sends!
+    // 1C-2) P1-2, P1-3 & v6.2.0 P0-2: Anti-premature-send through 100% production `process_audio_frame`!
+    // "确认一下", "发送之前我想再改一下", and bare 2-char "发送" in PreviewConfirm MUST produce ZERO outbound sends!
     let anti_send_files = [
         "anti_premature_queren_yixia.wav",
         "anti_premature_fasong_zhiqian.wav",
+        "cmd_send_fasong.wav",
     ];
     for af in &anti_send_files {
         let p = test_dir.join(af);
@@ -432,6 +435,43 @@ pub fn run_gate1_audio(cfg: &AppConfig) -> Result<(), String> {
                 "P1-3 FAIL: {} prematurely fired '{}' via {}",
                 af, kw, src
             ));
+        }
+    }
+
+    // 1C-2b) v6.2.0 P0-2: 800ms PreviewConfirm entry guard swallows tail audio within 0..800ms!
+    {
+        let p = test_dir.join("cmd_send_querenfasong.wav");
+        if p.exists() {
+            let mut samples = load_wav_16k(&p.to_string_lossy())?;
+            samples.truncate(16000 * 7 / 10); // 700ms audio strictly inside 800ms guard
+            samples.extend(deterministic_room_noise(12800, 0.00015, 707));
+            pipe.arm_confirm_entry_guard(sim_now);
+            let ctx = AudioPipelineContext {
+                state: VoiceState::PreviewConfirm,
+                settings_visible: false,
+                fallback_asr_recording: false,
+                enroll_profile: None,
+                cmd_enroll_profile: None,
+                high_risk_confirm: false,
+                bots: &[],
+            };
+            let mut leaked = false;
+            for chunk in samples.chunks(FRAME_SAMPLES) {
+                let mut f = chunk.to_vec();
+                if f.len() < FRAME_SAMPLES {
+                    f.resize(FRAME_SAMPLES, 0.0);
+                }
+                sim_now += Duration::from_millis(32);
+                let out = pipe.process_audio_frame(&f, sim_now, &ctx);
+                if matches!(out.action, AudioAction::CardCommand { .. }) {
+                    leaked = true;
+                    break;
+                }
+            }
+            println!("  [v6.2.0 800ms Confirm Guard] leaked_inside_800ms={}", leaked);
+            if leaked {
+                return Err("v6.2.0 FAIL: audio inside 800ms confirm entry guard fired!".to_string());
+            }
         }
     }
 
@@ -654,9 +694,14 @@ pub fn run_gate3_chaos(cfg: &AppConfig) -> Result<(), String> {
         sm.pending_prompt = "旧草稿".to_string();
         sm.enter_preview_confirm(bots[0].clone());
         assert!(sm.update_draft_text("修改后的新正文", sm.epoch));
-        let (changed, act) = sm.on_kws_command("发送", sm.epoch + 1);
+        // v6.2.0: Bare 2-char "发送" MUST be rejected for ALL bots; full "确认发送" dispatches!
+        let (_, bare_act) = sm.on_kws_command("发送", sm.epoch + 1);
+        if !matches!(bare_act, KwsDispatchAction::None) {
+            return Err("CE-4 FAIL: bare 2-char 发送 must be blocked in v6.2.0!".to_string());
+        }
+        let (changed, act) = sm.on_kws_command("确认发送", sm.epoch + 1);
         if !changed {
-            return Err("CE-4 FAIL: voice 发送 did not trigger".to_string());
+            return Err("CE-4 FAIL: voice 确认发送 did not trigger".to_string());
         }
         match act {
             KwsDispatchAction::SendBot(ep, _bot, body) => {
@@ -840,10 +885,14 @@ pub fn run_gate3_chaos(cfg: &AppConfig) -> Result<(), String> {
         sm.wake_with_preselected_bot(21, bots[0].clone(), "p02_fast_finish");
         assert!(sm.on_wetype_probe_result(21, "fallback_local_asr", "sim"));
         sm.speech_started_in_listening = true;
-        // live_text is empty in fallback_local_asr, yet "说完了" MUST trigger FastFinishWetype!
+        // v6.2.0: Mid-speech "说完了" / "查看待处理" MUST NEVER interrupt Listening!
         let act = sm.on_kws_listening_command("说完了", 21);
-        if act != ListeningFastAction::FastFinishWetype {
-            return Err(format!("P0-2 FAIL: fallback fast-finish returned {:?}", act));
+        if act != ListeningFastAction::None {
+            return Err(format!("v6.2.0 FAIL: mid-speech 说完了 returned {:?}", act));
+        }
+        let act_ny = sm.on_kws_listening_command("查看待处理", 22);
+        if act_ny != ListeningFastAction::None {
+            return Err(format!("v6.2.0 FAIL: mid-speech 查看待处理 returned {:?}", act_ny));
         }
         // Fallback ASR failure must report failed channel honestly and exit Listening cleanly
         assert!(sm.on_fallback_asr_failed(21, "mock_onnx_fail"));

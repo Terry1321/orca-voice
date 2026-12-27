@@ -310,12 +310,23 @@ pub fn arbitrate_card_final_command_v613_with_bots(
         }
     }
 
+    // v6.2.0 STRICT unified 4-char 「确认发送」 gate for ALL bots:
+    // - ONLY `确认发送` is accepted (bare 2-char `发送`/`发出去` NEVER sends!).
+    // - Empty ASR (`norm_len == 0`) is STRICTLY FORBIDDEN from triggering send!
+    // - Requires non-empty >=4 char ASR corroborating confirm+send without negation/edit intent!
     if let Some(send_kw) = pending_send_kws {
-        let norm_len = crate::llama::strip_punct_and_space(asr_text)
-            .chars()
-            .count();
-        let clean_send =
-            !has_negation_or_edit_intent(asr_text) && (norm_len == 0 || norm_len <= 6);
+        let norm = crate::llama::strip_punct_and_space(asr_text);
+        let norm_len = norm.chars().count();
+        let has_confirm_part = norm.contains("确认") || norm.contains("确定");
+        let has_send_part = norm.contains('发')
+            || norm.contains('送')
+            || norm.contains("回复")
+            || norm.contains("提交");
+        let clean_send = send_kw == "确认发送"
+            && (4..=8).contains(&norm_len)
+            && !has_negation_or_edit_intent(asr_text)
+            && has_confirm_part
+            && has_send_part;
         if clean_send && is_command_allowed_in_state(send_kw, state_str) {
             return CardArbitrationOutcome::Command(send_kw.to_string(), "kws_cmd_tail_verified");
         }

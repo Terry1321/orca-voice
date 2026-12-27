@@ -48,21 +48,19 @@ fn ce1_agc_respects_config_12x_and_vad_6x() {
 
 #[test]
 fn ce2_queren_never_sends_and_state_whitelist_blocks_invalid() {
-    assert_ne!(
-        parse_spoken_card_command("确认", "preview_confirm").as_deref(),
-        Some("发送")
-    );
-    assert_ne!(
-        parse_spoken_card_command("确认一下", "preview_confirm").as_deref(),
-        Some("发送")
-    );
+    assert_eq!(parse_spoken_card_command("确认", "preview_confirm"), None);
+    assert_eq!(parse_spoken_card_command("确认一下", "preview_confirm"), None);
+    // v6.2.0: Bare 2-char "发送" is rejected for ALL bots; full 4-char "确认发送" is required!
+    assert_eq!(parse_spoken_card_command("发送", "preview_confirm"), None);
     assert_eq!(
-        parse_spoken_card_command("发送", "preview_confirm").as_deref(),
-        Some("发送")
+        parse_spoken_card_command("确认发送", "preview_confirm").as_deref(),
+        Some("确认发送")
     );
     assert!(!is_command_allowed_in_state("说完了", "preview_confirm"));
     assert!(!is_command_allowed_in_state("说完了", "reviewing_needs_you"));
-    assert!(is_command_allowed_in_state("说完了", "listening"));
+    assert!(!is_command_allowed_in_state("说完了", "listening"));
+    assert!(!is_command_allowed_in_state("发送", "preview_confirm"));
+    assert!(is_command_allowed_in_state("确认发送", "preview_confirm"));
 }
 
 #[test]
@@ -88,7 +86,7 @@ fn ce4_draft_sync_and_retry_after_failure() {
     sm.pending_prompt = "旧草稿".to_string();
     sm.enter_preview_confirm(bots[0].clone());
     assert!(sm.update_draft_text("修改后的新正文", sm.epoch));
-    let (_, act) = sm.on_kws_command("发送", sm.epoch + 1);
+    let (_, act) = sm.on_kws_command("确认发送", sm.epoch + 1);
     if let KwsDispatchAction::SendBot(ep, _, body) = act {
         assert_eq!(body, "修改后的新正文");
         sm.on_send_finished(
@@ -177,9 +175,10 @@ fn p0_1_and_p0_2_fallback_15s_watchdog_and_fast_finish() {
     assert!(sm.on_wetype_probe_result(5, "fallback_local_asr", "sim"));
     assert!(sm.should_record_fallback());
     sm.speech_started_in_listening = true;
+    // v6.2.0: "说完了" NEVER interrupts Listening mid-sentence!
     assert_eq!(
         sm.on_kws_listening_command("说完了", 5),
-        ListeningFastAction::FastFinishWetype
+        ListeningFastAction::None
     );
     let t0 = Instant::now();
     sm.begin_fallback_transcribe(t0);
@@ -213,7 +212,7 @@ fn v601_t1_listening_blocks_2char_cancel_and_allows_4char_escape() {
         assert_eq!(sm.state, VoiceState::Listening);
     }
 
-    for good in &["关闭窗口", "取消发送", "取消操作"] {
+    for good in &["取消操作", "关闭窗口", "退出小冰", "退出小卡"] {
         assert!(is_command_allowed_in_state(good, "listening"));
         assert!(is_command_allowed_in_state(
             good,
@@ -228,7 +227,7 @@ fn v601_t1_listening_blocks_2char_cancel_and_allows_4char_escape() {
 
     sm.wake_with_preselected_bot(13, bots[0].clone(), "t1_b");
     assert_eq!(
-        sm.on_kws_listening_command("取消发送", 14),
+        sm.on_kws_listening_command("退出小冰", 14),
         ListeningFastAction::CancelStandby
     );
     assert_eq!(sm.state, VoiceState::Standby);

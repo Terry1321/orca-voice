@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 pub const PROTOCOL_VERSION: u32 = 6;
-pub const CORE_VERSION: &str = "6.1.3";
+pub const CORE_VERSION: &str = "6.2.0";
 const CLIENT_QUEUE_CAPACITY: usize = 64;
 const LEVELS_WATERMARK: usize = 48;
 const CONTROL_HARD_LIMIT: usize = 128;
@@ -102,6 +102,8 @@ pub enum UiCommand {
         api_key: Option<String>,
         #[serde(default)]
         wake_hotkey: Option<String>,
+        #[serde(default)]
+        continuous_listen_sec: Option<u64>,
     },
     FetchCloudModels {
         base_url: String,
@@ -249,6 +251,7 @@ pub struct SettingsSnapshotEvent {
     pub kws_self_check_hits: usize,
     pub llm_loaded: bool,
     pub wake_hotkey: String,
+    pub continuous_listen_sec: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]

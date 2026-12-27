@@ -305,7 +305,7 @@ namespace OrcaVoiceV5 {
                 Orientation = Orientation.Horizontal,
                 HorizontalAlignment = HorizontalAlignment.Right
             };
-            _previewSendBtn = GlassTheme.CreatePrimaryPill("发送", 28, 12.5, 48);
+            _previewSendBtn = GlassTheme.CreatePrimaryPill("确认发送", 28, 12.5, 68);
             _previewSendBtn.Click += (s, e) => TriggerConfirmSend();
 
             _previewSendAmberBtn = GlassTheme.CreateAmberPill("确认发送", 28, 12, 72);
@@ -336,7 +336,7 @@ namespace OrcaVoiceV5 {
             prevBtnRow.Children.Add(btnPrevClose);
             prevStack.Children.Add(prevBtnRow);
 
-            _previewCaptionBar = BubbleUiHelpers.BuildVoiceCaptionBar("可说「发送 / 打开窗口 / 换机器人 / 重说 / 关闭」或点击");
+            _previewCaptionBar = BubbleUiHelpers.BuildVoiceCaptionBar("请说「确认发送 / 打开窗口 / 换机器人 / 重说 / 关闭」或点击");
             prevStack.Children.Add(_previewCaptionBar.Root);
 
             _previewCardBorder.Child = prevStack;
@@ -461,15 +461,15 @@ namespace OrcaVoiceV5 {
             palHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             palHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            var palTitle = new TextBlock {
-                Text = "小卡同学 · 请直接说要做什么",
+            _palTitle = new TextBlock {
+                Text = "小冰小冰 · 请直接说要做什么",
                 FontSize = 14.5,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = GlassTheme.TextPrimary,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            Grid.SetColumn(palTitle, 0);
-            palHeader.Children.Add(palTitle);
+            Grid.SetColumn(_palTitle, 0);
+            palHeader.Children.Add(_palTitle);
 
             var palHeaderBtns = new StackPanel {
                 Orientation = Orientation.Horizontal,
