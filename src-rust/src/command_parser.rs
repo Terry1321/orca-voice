@@ -10,7 +10,8 @@ pub fn has_negation_or_edit_intent(text: &str) -> bool {
         "重说", "换一个", "再改", "再看", "还是", "或者", "别选", "不选", "别打", "不开",
         "别开", "别看", "别切", "不打", "不看", "不切", "不用开", "不用打", "别进", "不进",
         "别查", "不查", "别跳", "不跳", "别往", "别向", "别翻", "别滚", "不往", "不向",
-        "不翻", "不滚", "别回", "不回", "不用回",
+        "不翻", "不滚", "别回", "不回", "不用回", "不上", "不下", "别上", "别下", "不要上",
+        "不要下", "不到", "别到", "不用滚", "别换", "不换", "不用换", "不用切",
     ];
     BLOCKERS.iter().any(|w| norm.contains(w))
 }
@@ -132,6 +133,8 @@ fn is_builtin_non_bot_command(kw: &str) -> bool {
             | "往上翻"
             | "往下滚"
             | "往上滚"
+            | "滚到底部"
+            | "滚到顶部"
             | "回复"
             | "下一个"
             | "上一个"
@@ -169,7 +172,10 @@ fn is_builtin_non_bot_command(kw: &str) -> bool {
 /// True for v6.1.1 page-scroll keywords (deferred to tail_flushed in CommandPalette / ReadingOrcaChat
 /// so negated phrases like `"别往下滚"` / `"不要往上滚"` NEVER misfire mid-sentence!).
 pub fn is_scroll_command(kw: &str) -> bool {
-    matches!(kw, "往下滚" | "往上滚" | "往下翻" | "往上翻")
+    matches!(
+        kw,
+        "往下滚" | "往上滚" | "往下翻" | "往上翻" | "滚到底部" | "滚到顶部"
+    )
 }
 
 /// True for direct bot-name selection keywords (deferred to tail_flushed in CommandPalette
@@ -300,17 +306,19 @@ pub fn parse_open_bot_command_with_bots(norm: &str, bots: &[BotEntry]) -> Option
     if norm.is_empty() || norm.chars().count() > 24 || has_negation_or_edit_intent(norm) {
         return None;
     }
-    // Strip optional polite leading filler ("帮我", "请", "给我", "我要", "我想", "去")
+    // Strip optional polite leading filler ("帮我", "请", "给我", "我要", "我想", "去", "我")
     let mut s = norm;
-    for filler in &["帮我", "给我", "我要", "我想", "请你", "请", "去"] {
+    for filler in &["帮我", "给我", "我要", "我想", "请你", "请", "去", "我"] {
         if let Some(rest) = s.strip_prefix(filler) {
             s = rest;
             break;
         }
     }
-    // Require explicit open/view/switch action verb prefix
+    // Require explicit open/view/switch action verb prefix (v6.1.2 adds 换到/换成/切换道)
     let mut after_verb: Option<&str> = None;
-    for verb in &["切换到", "跳转到", "打开", "查看", "切到", "跳到", "看看", "进入"] {
+    for verb in &[
+        "切换到", "切换道", "跳转到", "打开", "查看", "切到", "跳到", "换到", "换成", "看看", "进入",
+    ] {
         if let Some(rest) = s.strip_prefix(verb) {
             after_verb = Some(rest);
             break;
@@ -387,15 +395,17 @@ pub fn has_open_window_prefix(text: &str) -> bool {
         return false;
     }
     let mut s = norm.as_str();
-    for filler in &["帮我", "给我", "我要", "我想", "请你", "请", "去"] {
+    for filler in &["帮我", "给我", "我要", "我想", "请你", "请", "去", "我"] {
         if let Some(rest) = s.strip_prefix(filler) {
             s = rest;
             break;
         }
     }
-    ["切换到", "跳转到", "打开", "查看", "切到", "跳到", "看看", "进入"]
-        .iter()
-        .any(|v| s.starts_with(v))
+    [
+        "切换到", "切换道", "跳转到", "打开", "查看", "切到", "跳到", "换到", "换成", "看看", "进入",
+    ]
+    .iter()
+    .any(|v| s.starts_with(v))
 }
 
 /// State-scoped command whitelist (P0-2 + v6.0.1 Bug 1 + v6.1 OpenBotWindow):
@@ -411,6 +421,7 @@ pub fn is_command_allowed_in_state(kw: &str, state: &str) -> bool {
                 | "listening"
                 | "listening_needs_you_custom"
                 | "choosing_bot"
+                | "choosing_bot_to_open"
                 | "preview_confirm"
                 | "reviewing_needs_you"
                 | "confirming_needs_you_reply"
@@ -422,6 +433,7 @@ pub fn is_command_allowed_in_state(kw: &str, state: &str) -> bool {
             state,
             "command_palette"
                 | "choosing_bot"
+                | "choosing_bot_to_open"
                 | "preview_confirm"
                 | "reviewing_needs_you"
                 | "confirming_needs_you_reply"
@@ -438,6 +450,8 @@ pub fn is_command_allowed_in_state(kw: &str, state: &str) -> bool {
                     "查看待处理"
                         | "第零个"
                         | "其他"
+                        | "切换机器人"
+                        | "换机器人"
                         | "第一"
                         | "第一个"
                         | "选一"
@@ -459,7 +473,34 @@ pub fn is_command_allowed_in_state(kw: &str, state: &str) -> bool {
                 )
         }
         "reading_orca_chat" => {
-            is_open_bot_command(kw) || is_scroll_command(kw) || kw == "回复"
+            is_open_bot_command(kw)
+                || is_scroll_command(kw)
+                || matches!(kw, "回复" | "切换机器人" | "换机器人")
+        }
+        "choosing_bot_to_open" => {
+            is_open_bot_command(kw)
+                || is_bot_name_command(kw)
+                || matches!(
+                    kw,
+                    "第一"
+                        | "第一个"
+                        | "选一"
+                        | "第二"
+                        | "第二个"
+                        | "选二"
+                        | "第三"
+                        | "第三个"
+                        | "选三"
+                        | "第四"
+                        | "第四个"
+                        | "选四"
+                        | "第五"
+                        | "第五个"
+                        | "选五"
+                        | "第六"
+                        | "第六个"
+                        | "选六"
+                )
         }
         "choosing_bot" => {
             is_bot_name_command(kw)
@@ -500,6 +541,10 @@ pub fn is_command_allowed_in_state(kw: &str, state: &str) -> bool {
                 | "上一个"
                 | "往下翻"
                 | "往上翻"
+                | "往下滚"
+                | "往上滚"
+                | "滚到底部"
+                | "滚到顶部"
                 | "其他"
                 | "第一"
                 | "第一个"
@@ -559,13 +604,95 @@ pub fn parse_spoken_card_command_with_bots(
         return None;
     }
 
-    // 0) Open-bot-window & in-place scroll intent (v6.1 / v6.1.1):
-    // - Check Needs-You intent FIRST so "查看待处理 / 看看需要我的" never collides with open-bot!
-    // - In CommandPalette / ReadingOrcaChat:
-    //   * "往下滚/往上滚/下一页/上一页/往下翻/往上翻" -> in-place page scroll (strictly rejects negation!)
-    //   * "打开/查看/切到/看看 + <bot|ordinal>" -> in-place switch bot (NEVER start WeType!)
-    // - In ReadingOrcaChat: "回复/说话/发消息" -> start speaking to current bot!
-    if matches!(state, "command_palette" | "reading_orca_chat") {
+    // 0) Open-bot-window, two-step switch picker, minimal 上/下 & top/bottom scroll (v6.1.2):
+    // - Single-char "上" / "下" strictly scoped to `reading_orca_chat` and `reviewing_needs_you` ONLY!
+    // - "上一个" / "下一个" in `reviewing_needs_you` preserved intact for task navigation.
+    if matches!(state, "reading_orca_chat" | "reviewing_needs_you")
+        && !has_negation_or_edit_intent(&norm)
+    {
+        if norm.chars().count() <= 5 {
+            if matches!(
+                norm.as_str(),
+                "到底部" | "滚到底部" | "回底部" | "最底部" | "最下面" | "到底"
+            ) {
+                return Some("滚到底部".to_string());
+            }
+            if matches!(
+                norm.as_str(),
+                "到顶部" | "滚到顶部" | "回顶部" | "最顶部" | "最上面" | "到顶"
+            ) {
+                return Some("滚到顶部".to_string());
+            }
+        }
+        if matches!(
+            norm.as_str(),
+            "下" | "下页"
+                | "向下"
+                | "往下"
+                | "下翻"
+                | "下滚"
+                | "往下滚"
+                | "向下滚"
+                | "往下滚动"
+                | "向下滚动"
+                | "往下翻"
+                | "向下翻"
+                | "下一页"
+                | "翻页"
+                | "往下看"
+                | "往下滑"
+                | "向下滑"
+        ) {
+            return Some("往下滚".to_string());
+        }
+        if matches!(
+            norm.as_str(),
+            "上" | "上页"
+                | "向上"
+                | "往上"
+                | "上翻"
+                | "上滚"
+                | "往上滚"
+                | "向上滚"
+                | "网上滚"
+                | "往上滚动"
+                | "向上滚动"
+                | "往上翻"
+                | "向上翻"
+                | "网上翻"
+                | "上一页"
+                | "往上看"
+                | "往上滑"
+                | "向上滑"
+        ) {
+            return Some("往上滚".to_string());
+        }
+    }
+
+    if matches!(
+        state,
+        "command_palette" | "reading_orca_chat" | "choosing_bot_to_open"
+    ) {
+        // Two-step switch-bot picker entry (CommandPalette / ReadingOrcaChat)
+        if state == "reading_orca_chat" && norm == "换一个" {
+            return Some("切换机器人".to_string());
+        }
+        if matches!(state, "command_palette" | "reading_orca_chat")
+            && !has_negation_or_edit_intent(&norm)
+            && matches!(
+                norm.as_str(),
+                "切换机器人"
+                    | "换机器人"
+                    | "切机器人"
+                    | "切换页面"
+                    | "切换聊天页"
+                    | "换聊天页"
+                    | "看聊天"
+                    | "切聊天"
+            )
+        {
+            return Some("切换机器人".to_string());
+        }
         if has_negation_or_edit_intent(&norm)
             && (norm.contains("滚")
                 || norm.contains("翻")
@@ -575,13 +702,14 @@ pub fn parse_spoken_card_command_with_bots(
                 || norm.contains("查看")
                 || norm.contains("切到")
                 || norm.contains("切换到")
+                || norm.contains("换到")
                 || norm.contains("跳到")
                 || norm.contains("跳转到")
                 || norm.contains("进入"))
         {
             return None;
         }
-        if !has_negation_or_edit_intent(&norm) {
+        if state == "command_palette" && !has_negation_or_edit_intent(&norm) {
             if matches!(
                 norm.as_str(),
                 "往下滚"
@@ -593,6 +721,10 @@ pub fn parse_spoken_card_command_with_bots(
                     | "下一页"
                     | "下翻"
                     | "翻页"
+                    | "往下"
+                    | "向下"
+                    | "下页"
+                    | "下滚"
                     | "往下看"
                     | "往下滑"
                     | "向下滑"
@@ -603,26 +735,41 @@ pub fn parse_spoken_card_command_with_bots(
                 norm.as_str(),
                 "往上滚"
                     | "向上滚"
+                    | "网上滚"
                     | "往上滚动"
                     | "向上滚动"
                     | "往上翻"
                     | "向上翻"
+                    | "网上翻"
                     | "上一页"
                     | "上翻"
+                    | "往上"
+                    | "向上"
+                    | "上页"
+                    | "上滚"
                     | "往上看"
                     | "往上滑"
                     | "向上滑"
             ) {
                 return Some("往上滚".to_string());
             }
-            if state == "reading_orca_chat"
-                && matches!(
-                    norm.as_str(),
-                    "回复" | "说话" | "发消息" | "开始说话" | "给他发消息" | "发语音"
-                )
-            {
-                return Some("回复".to_string());
+            if norm.chars().count() <= 5 {
+                if matches!(norm.as_str(), "到底部" | "滚到底部" | "回底部") {
+                    return Some("滚到底部".to_string());
+                }
+                if matches!(norm.as_str(), "到顶部" | "滚到顶部" | "回顶部") {
+                    return Some("滚到顶部".to_string());
+                }
             }
+        }
+        if state == "reading_orca_chat"
+            && !has_negation_or_edit_intent(&norm)
+            && matches!(
+                norm.as_str(),
+                "回复" | "说话" | "发消息" | "开始说话" | "给他发消息" | "发语音"
+            )
+        {
+            return Some("回复".to_string());
         }
         if !is_check_needs_you_intent(&norm) {
             if has_open_window_prefix(&norm) {
@@ -750,17 +897,19 @@ pub fn parse_spoken_card_command_with_bots(
         }
     }
 
-    // 5) Option / Bot index selection (CommandPalette / ChoosingBot / ReviewingNeedsYou)
+    // 5) Option / Bot index selection (CommandPalette / ChoosingBot / ChoosingBotToOpen / ReviewingNeedsYou)
     // Tolerant against 1-2 leading/trailing noise chars (e.g. "个第一个", "其第一个", "嗯第一个", "啊第二个")
     // while strictly rejecting dual-number conflicts ("第一个还是第二个") and negation ("别选第一个").
     if matches!(
         state,
-        "command_palette" | "choosing_bot" | "reviewing_needs_you"
+        "command_palette" | "choosing_bot" | "choosing_bot_to_open" | "reviewing_needs_you"
     ) {
-        if matches!(
-            norm.as_str(),
-            "其他" | "其它" | "选其他" | "自己说" | "手动输入" | "自定义"
-        ) {
+        if state != "choosing_bot_to_open"
+            && matches!(
+                norm.as_str(),
+                "其他" | "其它" | "选其他" | "自己说" | "手动输入" | "自定义"
+            )
+        {
             return Some("其他".to_string());
         }
         if let Some(idx) = extract_unique_ordinal(&norm) {
@@ -788,8 +937,11 @@ pub fn parse_spoken_card_command_with_bots(
         }
     }
 
-    // 6) Direct bot name selection in CommandPalette / ChoosingBot (P1-2: strict negation & dual-bot conflict guard)
-    if matches!(state, "command_palette" | "choosing_bot") {
+    // 6) Direct bot name selection in CommandPalette / ChoosingBot / ChoosingBotToOpen (P1-2: strict negation & dual-bot conflict guard)
+    if matches!(
+        state,
+        "command_palette" | "choosing_bot" | "choosing_bot_to_open"
+    ) {
         if matches!(norm.as_str(), "重说" | "重新说" | "重录") && state == "choosing_bot" {
             return Some("重说".to_string());
         }

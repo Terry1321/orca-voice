@@ -1,0 +1,279 @@
+using System;
+using System.Collections.Generic;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+
+namespace OrcaVoiceV5 {
+    /// <summary>
+    /// v6.1.2 Modular 12-Command Personal DTW Voice Calibration section for SettingsWindow.
+    /// Strictly isolated from wake-word enrollment; zero icons, zero emoji, zero dotted focus rings.
+    /// </summary>
+    internal sealed partial class SettingsWindow {
+        private bool _cmdEnrollActive = false;
+        private string _cmdEnrollActiveSlug = "";
+        private List<CmdEnrollItemDto> _lastCmdEnrollItems = new List<CmdEnrollItemDto>();
+        private Border _cmdEnrollCountBadge;
+        private TextBlock _cmdEnrollCountText;
+        private TextBlock _cmdEnrollStatusText;
+        private Button _btnCmdEnrollAll;
+        private Button _btnCmdEnrollClear;
+        private readonly Dictionary<string, Border> _cmdEnrollPills = new Dictionary<string, Border>();
+        private readonly Dictionary<string, TextBlock> _cmdEnrollStateLabels = new Dictionary<string, TextBlock>();
+
+        private static readonly string[,] DefaultCmdItems = new string[,] {
+            { "ord1", "第一个" }, { "ord2", "第二个" }, { "ord3", "第三个" },
+            { "ord4", "第四个" }, { "ord5", "第五个" }, { "ord6", "第六个" },
+            { "scroll_up", "上" }, { "scroll_down", "下" }, { "scroll_bottom", "到底部" },
+            { "switch_bot", "切换机器人" }, { "send", "发送" }, { "close", "关闭" }
+        };
+
+        private void BuildCmdEnrollSection(StackPanel parent) {
+            var card = new Border {
+                Background = GlassTheme.BgCard,
+                BorderBrush = GlassTheme.BorderHairline,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(11),
+                Padding = new Thickness(14, 12, 14, 12),
+                Margin = new Thickness(0, 14, 0, 0)
+            };
+            var stack = new StackPanel { Orientation = Orientation.Vertical };
+
+            // Header: title + enrolled count badge
+            var head = new Grid { Margin = new Thickness(0, 0, 0, 4) };
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            head.Children.Add(new TextBlock {
+                Text = "常用口令个人语音校准",
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = GlassTheme.TextPrimary,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            _cmdEnrollCountBadge = new Border {
+                Background = GlassTheme.BgBadgeBlue,
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(9, 2.5, 9, 2.5),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _cmdEnrollCountText = new TextBlock {
+                Text = "已校准 0 / 12",
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = GlassTheme.Blue
+            };
+            _cmdEnrollCountBadge.Child = _cmdEnrollCountText;
+            Grid.SetColumn(_cmdEnrollCountBadge, 1);
+            head.Children.Add(_cmdEnrollCountBadge);
+            stack.Children.Add(head);
+
+            stack.Children.Add(new TextBlock {
+                Text = "录一遍自己的真声，显著提升第一个/第二个与上/下识别率（左键单条录制/重录 · 右键清除）",
+                FontSize = 11,
+                Foreground = GlassTheme.TextTertiary,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 9)
+            });
+
+            // Action row + status banner
+            var actGrid = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            actGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            actGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _cmdEnrollStatusText = new TextBlock {
+                Text = "仅保存在本机 enrollment/commands，不影响唤醒词校准",
+                FontSize = 11.5,
+                Foreground = GlassTheme.TextSecondary,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 0)
+            };
+            Grid.SetColumn(_cmdEnrollStatusText, 0);
+            actGrid.Children.Add(_cmdEnrollStatusText);
+
+            var actBtns = new StackPanel {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _btnCmdEnrollAll = GlassTheme.CreatePrimaryPill("一键连续录入", 27, 11.5, 88);
+            _btnCmdEnrollAll.Click += (s, e) => {
+                if (_ipc == null) return;
+                if (_cmdEnrollActive) {
+                    _ipc.SendCancelCmdEnroll();
+                } else {
+                    _ipc.SendStartCmdEnrollAll();
+                }
+            };
+            _btnCmdEnrollClear = GlassTheme.CreateSecondaryPill("清空口令", 27, 11.5, 66);
+            _btnCmdEnrollClear.Margin = new Thickness(6, 0, 0, 0);
+            _btnCmdEnrollClear.Click += (s, e) => {
+                if (_ipc != null) _ipc.SendClearAllCmdEnroll();
+            };
+            actBtns.Children.Add(_btnCmdEnrollAll);
+            actBtns.Children.Add(_btnCmdEnrollClear);
+            Grid.SetColumn(actBtns, 1);
+            actGrid.Children.Add(actBtns);
+            stack.Children.Add(actGrid);
+
+            // 3-column x 4-row minimalist capsule grid
+            var grid = new Grid();
+            for (int c = 0; c < 3; c++) {
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            }
+            for (int r = 0; r < 4; r++) {
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            }
+
+            int total = DefaultCmdItems.GetLength(0);
+            for (int i = 0; i < total; i++) {
+                string slug = DefaultCmdItems[i, 0];
+                string label = DefaultCmdItems[i, 1];
+                int r = i / 3;
+                int c = i % 3;
+
+                var pill = new Border {
+                    Background = GlassTheme.BgCard,
+                    BorderBrush = GlassTheme.BorderHairline,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(9),
+                    Padding = new Thickness(10, 6, 10, 6),
+                    Margin = new Thickness(c == 0 ? 0 : 6, r == 0 ? 0 : 6, 0, 0),
+                    Cursor = Cursors.Hand
+                };
+                var row = new Grid();
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var lbl = new TextBlock {
+                    Text = label,
+                    FontSize = 12,
+                    FontWeight = FontWeights.Medium,
+                    Foreground = GlassTheme.TextPrimary,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                var stLbl = new TextBlock {
+                    Text = "未录",
+                    FontSize = 10.5,
+                    Foreground = GlassTheme.TextTertiary,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(4, 0, 0, 0)
+                };
+                Grid.SetColumn(lbl, 0);
+                Grid.SetColumn(stLbl, 1);
+                row.Children.Add(lbl);
+                row.Children.Add(stLbl);
+                pill.Child = row;
+
+                string capturedSlug = slug;
+                pill.MouseLeftButtonUp += (s, e) => {
+                    if (_ipc != null) _ipc.SendStartCmdEnroll(capturedSlug);
+                };
+                pill.MouseRightButtonUp += (s, e) => {
+                    if (_ipc != null) _ipc.SendClearCmdEnroll(capturedSlug);
+                };
+
+                _cmdEnrollPills[slug] = pill;
+                _cmdEnrollStateLabels[slug] = stLbl;
+                Grid.SetRow(pill, r);
+                Grid.SetColumn(pill, c);
+                grid.Children.Add(pill);
+            }
+
+            stack.Children.Add(grid);
+            card.Child = stack;
+            parent.Children.Add(card);
+        }
+
+        internal void ApplyCmdEnrollStatus(CmdEnrollStatusDto dto) {
+            if (dto == null) return;
+            _cmdEnrollActive = dto.Active;
+            _cmdEnrollActiveSlug = dto.CurrentSlug ?? "";
+            _cmdEnrollCountText.Text = string.Format("已校准 {0} / 12", dto.EnrolledCount);
+            if (dto.EnrolledCount > 0) {
+                _cmdEnrollCountBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(0x1E, 0x1A, 0x7A, 0x39));
+                _cmdEnrollCountText.Foreground = GlassTheme.AccentGreen;
+            } else {
+                _cmdEnrollCountBadge.Background = GlassTheme.BgBadgeBlue;
+                _cmdEnrollCountText.Foreground = GlassTheme.Blue;
+            }
+
+            _btnCmdEnrollAll.Content = _cmdEnrollActive ? "停止录入" : "一键连续录入";
+            _btnCmdEnrollClear.IsEnabled = !_cmdEnrollActive;
+
+            if (!string.IsNullOrWhiteSpace(dto.Hint)) {
+                _cmdEnrollStatusText.Text = dto.Hint;
+                _cmdEnrollStatusText.Foreground = _cmdEnrollActive
+                    ? GlassTheme.Blue
+                    : (dto.Ok ? GlassTheme.AccentGreen : GlassTheme.AccentAmber);
+                _cmdEnrollStatusText.FontWeight = _cmdEnrollActive ? FontWeights.SemiBold : FontWeights.Normal;
+            }
+
+            if (dto.Items != null) {
+                _lastCmdEnrollItems = dto.Items;
+                RenderCmdEnrollItemPills(dto.Items);
+            }
+        }
+
+        private void RenderCmdEnrollItemPills(List<CmdEnrollItemDto> items) {
+            if (items == null) return;
+            foreach (var it in items) {
+                if (!_cmdEnrollPills.ContainsKey(it.Slug)) continue;
+                var pill = _cmdEnrollPills[it.Slug];
+                var stLbl = _cmdEnrollStateLabels[it.Slug];
+                bool isRecording = _cmdEnrollActive && string.Equals(_cmdEnrollActiveSlug, it.Slug, StringComparison.Ordinal);
+
+                if (isRecording) {
+                    pill.Background = GlassTheme.BgBadgeBlue;
+                    pill.BorderBrush = GlassTheme.Blue;
+                    stLbl.Text = "录音中";
+                    stLbl.Foreground = GlassTheme.Blue;
+                    stLbl.FontWeight = FontWeights.SemiBold;
+                } else if (it.Enrolled) {
+                    pill.Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(0x14, 0x1A, 0x7A, 0x39));
+                    pill.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(0x55, 0x1A, 0x7A, 0x39));
+                    stLbl.Text = it.Takes > 1 ? ("已录×" + it.Takes) : "已录 ✓";
+                    stLbl.Foreground = GlassTheme.AccentGreen;
+                    stLbl.FontWeight = FontWeights.SemiBold;
+                } else {
+                    pill.Background = GlassTheme.BgCard;
+                    pill.BorderBrush = GlassTheme.BorderHairline;
+                    stLbl.Text = "未录";
+                    stLbl.Foreground = GlassTheme.TextTertiary;
+                    stLbl.FontWeight = FontWeights.Normal;
+                }
+            }
+        }
+
+        /// <summary>
+        /// P1-1: Completely reset button labels & clear ALL active blue-border "录音中" capsules
+        /// whenever Core transitions out of Enrolling (watchdog / hotkey / manual close).
+        /// </summary>
+        internal void ResetCmdEnrollVisualState() {
+            _cmdEnrollActive = false;
+            _cmdEnrollActiveSlug = "";
+            if (_btnCmdEnrollAll != null) _btnCmdEnrollAll.Content = "一键连续录入";
+            if (_btnCmdEnrollClear != null) _btnCmdEnrollClear.IsEnabled = true;
+            if (_lastCmdEnrollItems != null && _lastCmdEnrollItems.Count > 0) {
+                RenderCmdEnrollItemPills(_lastCmdEnrollItems);
+            } else {
+                foreach (var kv in _cmdEnrollPills) {
+                    kv.Value.Background = GlassTheme.BgCard;
+                    kv.Value.BorderBrush = GlassTheme.BorderHairline;
+                }
+                foreach (var kv in _cmdEnrollStateLabels) {
+                    if (kv.Value.Text == "录音中") {
+                        kv.Value.Text = "未录";
+                        kv.Value.Foreground = GlassTheme.TextTertiary;
+                        kv.Value.FontWeight = FontWeights.Normal;
+                    }
+                }
+            }
+            if (_ipc != null && IsVisible) {
+                _ipc.SendGetCmdEnrollStatus();
+            }
+        }
+    }
+}

@@ -107,8 +107,14 @@ namespace OrcaVoiceV5 {
         private const uint KEYEVENTF_KEYUP = 0x0002;
         private const ushort VK_PRIOR = 0x21; // Page Up
         private const ushort VK_NEXT = 0x22;  // Page Down
+        private const ushort VK_END = 0x23;
+        private const ushort VK_HOME = 0x24;
+        private const ushort VK_LCONTROL = 0xA2;
         private const ushort SCAN_PGUP = 0x49;
         private const ushort SCAN_PGDN = 0x51;
+        private const ushort SCAN_HOME = 0x47;
+        private const ushort SCAN_END = 0x4F;
+        private const ushort SCAN_LCTRL = 0x1D;
 
         // P1-3: Serial mutual-exclusion gate + strict 5000ms total hard timeout across all bridge ops!
         private static readonly SemaphoreSlim _opLock = new SemaphoreSlim(1, 1);
@@ -514,21 +520,43 @@ namespace OrcaVoiceV5 {
             SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
         }
 
-        /// <summary>
-        /// Scroll the active Orca Main Window chat page by 1 full page up or down, serialized via `_opLock`
-        /// with strict 5000ms total hard timeout.
-        /// Primary: native UIA `ScrollPattern.Scroll(NoAmount, LargeDecrement/LargeIncrement)` (works even
-        /// when cursor is inside the input box, zero mouse movement!). Fallback: hardware `PageUp`/`PageDown`
-        /// ONLY after confirming focus is NOT trapped in a `ControlType.Edit` input box (P2-1).
-        /// </summary>
-        internal static OrcaBridgeResult ScrollChatPage(string direction) {
-            bool up = string.Equals(direction, "up", StringComparison.OrdinalIgnoreCase);
-            string action = up ? "scroll_up" : "scroll_down";
-            return ExecuteSerializedWithTimeout(action, "", sw => ScrollChatPageCore(direction, up, action, sw));
+        private static void SendHardwareEdgeKey(bool top) {
+            ushort vk = top ? VK_HOME : VK_END;
+            ushort scan = top ? SCAN_HOME : SCAN_END;
+            var inputs = new INPUT[4];
+            inputs[0].type = INPUT_KEYBOARD;
+            inputs[0].U.ki = new KEYBDINPUT { wVk = VK_LCONTROL, wScan = SCAN_LCTRL, dwFlags = 0 };
+            inputs[1].type = INPUT_KEYBOARD;
+            inputs[1].U.ki = new KEYBDINPUT { wVk = vk, wScan = scan, dwFlags = KEYEVENTF_EXTENDEDKEY };
+            inputs[2].type = INPUT_KEYBOARD;
+            inputs[2].U.ki = new KEYBDINPUT { wVk = vk, wScan = scan, dwFlags = KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP };
+            inputs[3].type = INPUT_KEYBOARD;
+            inputs[3].U.ki = new KEYBDINPUT { wVk = VK_LCONTROL, wScan = SCAN_LCTRL, dwFlags = KEYEVENTF_KEYUP };
+            SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
         }
 
-        private static OrcaBridgeResult ScrollChatPageCore(string direction, bool up, string action, Stopwatch sw) {
+        /// <summary>
+        /// Scroll the active Orca Main Window chat page ("up" | "down" | "top" | "bottom"),
+        /// serialized via `_opLock` with strict 5000ms total hard timeout.
+        /// Primary: native UIA `ScrollPattern` (`LargeDecrement`/`LargeIncrement`/`SetScrollPercent`),
+        /// working even when cursor is inside the input box, zero mouse movement!
+        /// Fallback: hardware `PageUp`/`PageDown`/`Ctrl+Home`/`Ctrl+End` ONLY after verifying focus
+        /// is NOT trapped inside `ControlType.Edit` (P2-1).
+        /// </summary>
+        internal static OrcaBridgeResult ScrollChatPage(string direction) {
+            string normDir = (direction ?? "down").Trim().ToLowerInvariant();
+            if (normDir != "up" && normDir != "down" && normDir != "top" && normDir != "bottom") {
+                normDir = "down";
+            }
+            string action = "scroll_" + normDir;
+            return ExecuteSerializedWithTimeout(action, "", sw => ScrollChatPageCore(normDir, action, sw));
+        }
+
+        private static OrcaBridgeResult ScrollChatPageCore(string direction, string action, Stopwatch sw) {
             var res = new OrcaBridgeResult { Action = action };
+            bool isUp = (direction == "up");
+            bool isTop = (direction == "top");
+            bool isBottom = (direction == "bottom");
 
             IntPtr hwnd;
             if (!FocusMainWindow(sw, out hwnd)) {
@@ -548,14 +576,14 @@ namespace OrcaVoiceV5 {
                     double before = sp.Current.VerticalScrollPercent;
                     res.ScrollBeforePct = Math.Round(before, 2);
 
-                    if (up && before <= 0.1) {
+                    if ((isUp || isTop) && before <= 0.1) {
                         res.Ok = true;
                         res.Status = "at_boundary";
                         res.ScrollAfterPct = res.ScrollBeforePct;
                         res.Detail = "已到顶部";
                         return res;
                     }
-                    if (!up && before >= 99.9) {
+                    if ((!isUp && !isTop) && before >= 99.9) {
                         res.Ok = true;
                         res.Status = "at_boundary";
                         res.ScrollAfterPct = res.ScrollBeforePct;
@@ -563,21 +591,34 @@ namespace OrcaVoiceV5 {
                         return res;
                     }
 
-                    sp.Scroll(ScrollAmount.NoAmount, up ? ScrollAmount.LargeDecrement : ScrollAmount.LargeIncrement);
+                    if (isTop) {
+                        sp.SetScrollPercent(ScrollPattern.NoScroll, 0.0);
+                    } else if (isBottom) {
+                        sp.SetScrollPercent(ScrollPattern.NoScroll, 100.0);
+                    } else {
+                        sp.Scroll(ScrollAmount.NoAmount, isUp ? ScrollAmount.LargeDecrement : ScrollAmount.LargeIncrement);
+                    }
                     Thread.Sleep(140);
                     double after = sp.Current.VerticalScrollPercent;
                     res.ScrollAfterPct = Math.Round(after, 2);
                     res.Ok = true;
-                    res.Status = Math.Abs(after - before) < 0.05 ? "at_boundary" : "scrolled";
-                    res.Detail = res.Status == "at_boundary"
-                        ? (up ? "已到顶部" : "已到底部")
-                        : (up ? "已向上翻页" : "已向下翻页");
+                    bool moved = Math.Abs(after - before) >= 0.05;
+                    res.Status = moved ? "scrolled" : "at_boundary";
+                    if (!moved) {
+                        res.Detail = (isUp || isTop) ? "已到顶部" : "已到底部";
+                    } else if (isTop) {
+                        res.Detail = "已回顶部";
+                    } else if (isBottom) {
+                        res.Detail = "已滚到底部";
+                    } else {
+                        res.Detail = isUp ? "已向上翻页" : "已向下翻页";
+                    }
                     UiLogger.Info("OrcaBridge", string.Format("ScrollChatPage UIA dir={0} pct={1:0.0}->{2:0.0} status={3} elapsed={4}ms",
                         direction, before, after, res.Status, sw.ElapsedMilliseconds));
                     return res;
                 }
 
-                // P2-1: Before hardware PageUp/PageDown fallback, verify focus is NOT inside a ControlType.Edit input box!
+                // P2-1: Before hardware fallback, verify focus is NOT inside a ControlType.Edit input box!
                 try {
                     var focused = AutomationElement.FocusedElement;
                     if (focused != null && focused.Current.ControlType == ControlType.Edit) {
@@ -598,11 +639,16 @@ namespace OrcaVoiceV5 {
                     }
                 } catch { }
 
-                // Fallback for non-chat views: hardware PageUp / PageDown
-                SendHardwarePageKey(up);
+                // Fallback for non-chat views: hardware PageUp / PageDown / Ctrl+Home / Ctrl+End
+                if (isTop || isBottom) {
+                    SendHardwareEdgeKey(isTop);
+                    res.Detail = isTop ? "已回顶部（Ctrl+Home）" : "已滚到底部（Ctrl+End）";
+                } else {
+                    SendHardwarePageKey(isUp);
+                    res.Detail = isUp ? "已向上翻页（PageUp）" : "已向下翻页（PageDown）";
+                }
                 res.Ok = true;
                 res.Status = "scrolled";
-                res.Detail = up ? "已向上翻页（PageUp）" : "已向下翻页（PageDown）";
                 UiLogger.Info("OrcaBridge", "ScrollChatPage fallback hardware key dir=" + direction);
                 return res;
             } catch (Exception ex) {

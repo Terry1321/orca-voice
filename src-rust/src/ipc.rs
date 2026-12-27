@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 pub const PROTOCOL_VERSION: u32 = 6;
-pub const CORE_VERSION: &str = "6.1.1";
+pub const CORE_VERSION: &str = "6.1.2";
 const CLIENT_QUEUE_CAPACITY: usize = 64;
 const LEVELS_WATERMARK: usize = 48;
 const CONTROL_HARD_LIMIT: usize = 128;
@@ -63,10 +63,12 @@ pub enum UiCommand {
     },
     /// v6.1: Open active PreviewConfirm or just-sent Toast bot's Home Chat window
     OpenActiveBotWindow,
-    /// v6.1.1: Scroll active Orca Main Window chat page ("up" | "down")
+    /// v6.1.1: Scroll active Orca Main Window chat page ("up" | "down" | "top" | "bottom")
     ScrollOrcaPage {
         direction: String,
     },
+    /// v6.1.2: Enter ChoosingBotToOpen (numbered 1..6 picker for in-place switch, NEVER Listening)
+    EnterSwitchBotPicker,
     /// v6.1.1: Start speaking to the currently read bot (from ReadingOrcaChat "说话" pill)
     ReadingStartSpeak,
     /// v6.1.1: Three-state result reported back by UI OrcaMainWindowBridge (never blocks UI thread)
@@ -118,6 +120,17 @@ pub enum UiCommand {
     EnrollRetryStep,
     EnrollClear,
     EnrollCancel,
+    /// v6.1.2: 12-command personal DTW enrollment (isolated under enrollment/commands/)
+    GetCmdEnrollStatus,
+    StartCmdEnroll {
+        slug: String,
+    },
+    StartCmdEnrollAll,
+    ClearCmdEnroll {
+        slug: String,
+    },
+    ClearAllCmdEnroll,
+    CancelCmdEnroll,
 
     CheckNeedsYou,
     NeedsYouNext,
@@ -267,6 +280,20 @@ pub struct EnrollStatusEvent {
     pub kws_hits: usize,
     pub threshold: f32,
     pub median_rms: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CmdEnrollStatusEvent {
+    pub event: &'static str,
+    pub active: bool,
+    pub current_slug: String,
+    pub current_label: String,
+    pub step: usize,
+    pub total: usize,
+    pub hint: String,
+    pub ok: bool,
+    pub enrolled_count: usize,
+    pub items: Vec<crate::cmd_enrollment::CmdEnrollItemSummary>,
 }
 
 struct ClientQueueState {

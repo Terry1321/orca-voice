@@ -143,6 +143,8 @@ pub fn run_gate1_audio(cfg: &AppConfig) -> Result<(), String> {
                 settings_visible: false,
                 fallback_asr_recording: false,
                 enroll_profile: profile.as_ref(),
+                cmd_enroll_profile: None,
+                high_risk_confirm: false,
                 bots: &[],
             };
             for chunk in stream.chunks(FRAME_SAMPLES) {
@@ -233,6 +235,8 @@ pub fn run_gate1_audio(cfg: &AppConfig) -> Result<(), String> {
         settings_visible: false,
         fallback_asr_recording: false,
         enroll_profile: profile.as_ref(),
+        cmd_enroll_profile: None,
+        high_risk_confirm: false,
         bots: &[],
     };
     for nf in &neg_files {
@@ -272,6 +276,8 @@ pub fn run_gate1_audio(cfg: &AppConfig) -> Result<(), String> {
         settings_visible: false,
         fallback_asr_recording: false,
         enroll_profile: None,
+        cmd_enroll_profile: None,
+        high_risk_confirm: false,
         bots: &[],
     };
     let mut noise_false_cmds = 0usize;
@@ -324,6 +330,8 @@ pub fn run_gate1_audio(cfg: &AppConfig) -> Result<(), String> {
             settings_visible: false,
             fallback_asr_recording: false,
             enroll_profile: None,
+            cmd_enroll_profile: None,
+            high_risk_confirm: false,
             bots: &[],
         };
         let mut captions: Vec<String> = Vec::new();
@@ -387,6 +395,8 @@ pub fn run_gate1_audio(cfg: &AppConfig) -> Result<(), String> {
             settings_visible: false,
             fallback_asr_recording: false,
             enroll_profile: None,
+            cmd_enroll_profile: None,
+            high_risk_confirm: false,
             bots: &[],
         };
         let mut captions: Vec<String> = Vec::new();
@@ -472,6 +482,8 @@ pub fn run_gate1_audio(cfg: &AppConfig) -> Result<(), String> {
                 settings_visible: false,
                 fallback_asr_recording: sm.should_record_fallback(),
                 enroll_profile: None,
+                cmd_enroll_profile: None,
+                high_risk_confirm: false,
                 bots: &sm.bots,
             };
             let out = pipe.process_audio_frame(&f, sim_now, &ctx);
@@ -559,6 +571,8 @@ pub fn run_gate1_mic_silence(cfg: &AppConfig, seconds: u64) -> Result<(), String
             settings_visible: false,
             fallback_asr_recording: false,
             enroll_profile: profile.as_ref(),
+            cmd_enroll_profile: None,
+            high_risk_confirm: false,
             bots: &[],
         };
         if let Ok((samples, _, _)) = rx.recv_timeout(Duration::from_millis(80)) {

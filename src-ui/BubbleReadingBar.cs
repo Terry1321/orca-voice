@@ -5,10 +5,10 @@ using System.Windows.Media;
 
 namespace OrcaVoiceV5 {
     /// <summary>
-    /// v6.1.1 Compact no-activate bottom-right Reading Bar (`VoiceState::ReadingOrcaChat`):
+    /// v6.1.2 Compact no-activate bottom-right Reading Bar (`VoiceState::ReadingOrcaChat`):
     /// - Strictly `WS_EX_NOACTIVATE` (never steals Orca focus or blocks chat messages / bottom input).
     /// - Shows `正在看：<bot>` (or `Orca 页面滚动`), 5-bar micro-waveform, live caption receipt,
-    ///   and 4 icon-free text-only capsules (`上页`, `下页`, `说话`, `关闭`).
+    ///   and 6 icon-free text-only pills (`上页`, `下页`, `到底`, `切机器人`, `说话`, `关闭`).
     /// </summary>
     internal sealed partial class BubbleWindow {
         private StackPanel _readingPanel;
@@ -16,6 +16,8 @@ namespace OrcaVoiceV5 {
         private TextBlock _readingBotTitle;
         private Button _readingUpBtn;
         private Button _readingDownBtn;
+        private Button _readingBottomBtn;
+        private Button _readingSwitchBtn;
         private Button _readingSpeakBtn;
         private Button _readingCloseBtn;
         private VoiceCaptionBar _readingCaptionBar;
@@ -33,13 +35,13 @@ namespace OrcaVoiceV5 {
             _readingBotBadge = new Border {
                 Background = GlassTheme.BgBadgeBlue,
                 CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(10, 3, 10, 3),
+                Padding = new Thickness(9, 3, 9, 3),
                 VerticalAlignment = VerticalAlignment.Center,
                 HorizontalAlignment = HorizontalAlignment.Left
             };
             _readingBotTitle = new TextBlock {
                 Text = "Orca 页面滚动",
-                FontSize = 12.5,
+                FontSize = 12,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = GlassTheme.Blue,
                 TextTrimming = TextTrimming.CharacterEllipsis
@@ -51,26 +53,36 @@ namespace OrcaVoiceV5 {
             var btnRow = new StackPanel {
                 Orientation = Orientation.Horizontal,
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(8, 0, 0, 0)
+                Margin = new Thickness(6, 0, 0, 0)
             };
 
-            _readingUpBtn = GlassTheme.CreateSecondaryPill("上页", 26, 12, 44);
+            _readingUpBtn = GlassTheme.CreateSecondaryPill("上页", 25, 11.5, 40);
             _readingUpBtn.Click += (s, e) => { if (_ipc != null) _ipc.SendScrollOrcaPage("up"); };
 
-            _readingDownBtn = GlassTheme.CreateSecondaryPill("下页", 26, 12, 44);
-            _readingDownBtn.Margin = new Thickness(5, 0, 0, 0);
+            _readingDownBtn = GlassTheme.CreateSecondaryPill("下页", 25, 11.5, 40);
+            _readingDownBtn.Margin = new Thickness(4, 0, 0, 0);
             _readingDownBtn.Click += (s, e) => { if (_ipc != null) _ipc.SendScrollOrcaPage("down"); };
 
-            _readingSpeakBtn = GlassTheme.CreatePrimaryPill("说话", 26, 12, 46);
-            _readingSpeakBtn.Margin = new Thickness(5, 0, 0, 0);
+            _readingBottomBtn = GlassTheme.CreateSecondaryPill("到底", 25, 11.5, 40);
+            _readingBottomBtn.Margin = new Thickness(4, 0, 0, 0);
+            _readingBottomBtn.Click += (s, e) => { if (_ipc != null) _ipc.SendScrollOrcaPage("bottom"); };
+
+            _readingSwitchBtn = GlassTheme.CreateSecondaryPill("切机器人", 25, 11.5, 60);
+            _readingSwitchBtn.Margin = new Thickness(4, 0, 0, 0);
+            _readingSwitchBtn.Click += (s, e) => { if (_ipc != null) _ipc.SendCommand("enter_switch_bot_picker"); };
+
+            _readingSpeakBtn = GlassTheme.CreatePrimaryPill("说话", 25, 11.5, 42);
+            _readingSpeakBtn.Margin = new Thickness(4, 0, 0, 0);
             _readingSpeakBtn.Click += (s, e) => { if (_ipc != null) _ipc.SendCommand("reading_start_speak"); };
 
-            _readingCloseBtn = GlassTheme.CreateSecondaryPill("关闭", 26, 12, 44);
-            _readingCloseBtn.Margin = new Thickness(5, 0, 0, 0);
+            _readingCloseBtn = GlassTheme.CreateSecondaryPill("关闭", 25, 11.5, 40);
+            _readingCloseBtn.Margin = new Thickness(4, 0, 0, 0);
             _readingCloseBtn.Click += (s, e) => OnCloseClicked("btn_close_reading");
 
             btnRow.Children.Add(_readingUpBtn);
             btnRow.Children.Add(_readingDownBtn);
+            btnRow.Children.Add(_readingBottomBtn);
+            btnRow.Children.Add(_readingSwitchBtn);
             btnRow.Children.Add(_readingSpeakBtn);
             btnRow.Children.Add(_readingCloseBtn);
             Grid.SetColumn(btnRow, 1);
@@ -78,9 +90,8 @@ namespace OrcaVoiceV5 {
 
             _readingPanel.Children.Add(topRow);
 
-            _readingCaptionBar = BubbleUiHelpers.BuildVoiceCaptionBar("说「往上滚 / 往下滚 / 切到+机器人名 / 回复 / 关闭」");
+            _readingCaptionBar = BubbleUiHelpers.BuildVoiceCaptionBar("说「上 / 下 / 到底部 / 切机器人 / 说话 / 关闭」或点击");
             _readingCaptionBar.Root.Margin = new Thickness(0, 7, 0, 0);
-            // Keep compact 5-bar micro-waveform in Reading Bar (hide outer 2 bars cleanly)
             if (_readingCaptionBar.Bars.Length >= 7) {
                 _readingCaptionBar.Bars[5].Visibility = Visibility.Collapsed;
                 _readingCaptionBar.Bars[6].Visibility = Visibility.Collapsed;
@@ -98,14 +109,14 @@ namespace OrcaVoiceV5 {
                 _readingBotTitle.Text = "正在看：" + st.ReadingBot.Name;
                 BubbleUiHelpers.SetCaptionBarDefault(
                     _readingCaptionBar,
-                    "说「往上滚 / 往下滚 / 回复 / 切到+机器人名 / 关闭」");
+                    "说「上 / 下 / 到底部 / 切机器人 / 说话 / 关闭」或点击");
             } else {
                 _readingBotBadge.Background = GlassTheme.BgBadgeBlue;
                 _readingBotTitle.Foreground = GlassTheme.Blue;
                 _readingBotTitle.Text = "Orca 页面滚动";
                 BubbleUiHelpers.SetCaptionBarDefault(
                     _readingCaptionBar,
-                    "说「往上滚 / 往下滚 / 切到+机器人名 / 关闭」");
+                    "说「上 / 下 / 到底部 / 切机器人 / 关闭」或点击");
             }
         }
     }

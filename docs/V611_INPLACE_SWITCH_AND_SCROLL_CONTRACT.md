@@ -44,3 +44,27 @@
 
 - `ce_v611_1_scroll_and_reading_commands_with_negation_guard`：验证 `CommandPalette` / `ReadingOrcaChat` 全部滚屏/回复/切换/关闭正负用例、否定词拒判与 `ReadingOrcaChat` 完整状态机生命周期（含 35s 空闲看门狗）；
 - `ce_v611_gate_a_r1_p1_reply_and_reading_hybrid_open_guards`：验证 `reading_orca_chat` 下延后 `@回复` 否定与语境句拒判、高优 ASR 口令覆盖、以及混合前缀打开仲裁与裸序数/裸机器人名屏蔽。
+
+---
+
+## 四、v6.1.2 极简滚屏、两步编号切页与 12 口令个人声学校准增量
+
+1. **双阅读页极简「上 / 下」与「到底部 / 到顶部」**：
+   - `ReadingOrcaChat`（6 胶囊小条：`上页 | 下页 | 到底 | 切机器人 | 说话 | 关闭`）与 `ReviewingNeedsYou`（Needs-You 富文本阅读卡）均支持极简单字「上 / 下」、两字「上页 / 下页 / 往上 / 往下 / 上滚 / 下滚」（含常见同音「网上滚」）以及一键跳转「到底部 / 滚到底部 / 回底部 / 到顶部 / 滚到顶部 / 回顶部」；
+   - `CommandPalette` 严格禁止裸单字「上 / 下」，`ReviewingNeedsYou` 完整保留「上一个 / 下一个 / 上一条 / 下一条」用于待办队列切换，所有单字指令叠加 `peak_rms >= 0.0012` 环境底噪门限与否定词拒判；
+   - `OrcaMainWindowBridge.ScrollChatPage` 扩展支持 `"up" | "down" | "top" | "bottom"`，优先经 UIA `ScrollPattern.SetScrollPercent(NoScroll, 0/100)` 一步到位，必要时降级硬件 `Ctrl+Home` / `Ctrl+End`（前置非输入框焦点校验）；`BubbleWindow.OnScrollNeedsYou` 支持 `80%` 视口整页滚屏、置顶/置底及实时字幕回执。
+2. **两步编号原地切页（`VoiceState::ChoosingBotToOpen`）**：
+   - 在 `CommandPalette` 或 `ReadingOrcaChat` 说 **「切换机器人 / 切机器人 / 换机器人 / 切换页面」**（或阅读小条说「换一个」、点击「切机器人」胶囊），进入 `ChoosingBotToOpen`（60s 无操作自动收起）；
+   - 在 `ChoosingBotToOpen` 内说 **「第一个~第六个 / 一号~六号」** 或动态机器人名，直接触发原地 `OpeningBot` 切页，**绝不进入 `Listening` 或拉起 WeType**；
+   - `@切换机器人 / @换机器人` KWS 延后至 `tail_flushed` 统一仲裁，严格拦截否定词、日常长句及 `CommandPalette` 下的「换一个」。
+3. **12 高频口令个人 Log-Mel + DTW 声学校准（`cmd_enrollment.rs` + `SettingsCmdEnrollPanel.cs`）**：
+   - 精选 12 项高频短口令（`第一个`~`第六个`、`上`、`下`、`到底部`、`切换机器人`、`发送`、`关闭`），独立存储于 `%LOCALAPPDATA%\OrcaVoice\enrollment\commands\`（每项最多保留 2 遍并轮换槽位 1↔2 零孤儿 WAV），**100% 隔离且绝不触碰唤醒词校准**；
+   - 仅当通用 `StreamingAsr` + KWS 仲裁返回 `None` 或 `AmbiguousOrdinal` 时触发补救，严格受状态白名单、高危生产禁裸「发送」、否定词/打开前缀/多数字冲突/长句（`> 6` 字）/单字限长（`≤ 2` 字）、距离阈值与 `0.045` 次优间隔多重门禁保护；
+   - `Enrolling` 看门狗追踪 `idle_age`（连续活跃说话期间绝不中断 12 项批量录入，60s 真正静音后自动退出并清理会话状态与 UI 胶囊高亮）。
+4. **v6.1.2 新增自动化单测（`tests_v612.rs`，全仓共 25 项单测）**：
+   - `ce_v612_1_minimal_scroll_and_top_bottom_with_needs_you_disambiguation`
+   - `ce_v612_2_choosing_bot_to_open_two_step_never_launches_listening`
+   - `ce_v612_3_personal_command_dtw_dual_gate_and_guards`
+   - `ce_v612_gate_a_r1_p1_enrolling_idle_watchdog_allows_12_item_batch`
+   - `ce_v612_gate_a_r1_p1_deferred_switch_kws_and_huanyige_guard`
+   - `ce_v612_gate_a_r1_p2_dtw_depth_guards_and_wav_slot_rotation`

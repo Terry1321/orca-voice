@@ -5,6 +5,20 @@ use serde_json::json;
 use std::time::{Duration, Instant};
 
 impl VoiceStateMachine {
+    /// v6.1.2: Enter numbered 1..6 bot picker for in-place viewing switch (NEVER launches WeType!).
+    pub fn enter_choosing_bot_to_open(&mut self, new_epoch: u64, reason: &str) {
+        self.epoch = new_epoch;
+        self.wetype_active = false;
+        self.wetype_release_requested = false;
+        self.wetype_release_requested_at = None;
+        self.fallback_asr_transcribing = false;
+        self.toast_until = None;
+        self.last_sent_bot = None;
+        self.status_hint =
+            "选择要切换查看的机器人 · 说「第一个~第六个 / 一号~六号 / 关闭」".to_string();
+        self.set_state(VoiceState::ChoosingBotToOpen, reason);
+    }
+
     /// v6.1.1: Enter OpeningBot state (in-place main window switch via UI bridge, 6s watchdog).
     pub fn enter_opening_bot(&mut self, new_epoch: u64, bot: BotEntry, reason: &str) {
         self.epoch = new_epoch;
@@ -37,10 +51,10 @@ impl VoiceStateMachine {
         self.selected_bot = bot.clone();
         self.status_hint = match &bot {
             Some(b) => format!(
-                "正在看：{} · 说「往上滚 / 往下滚 / 回复 / 切到+机器人名 / 关闭」",
+                "正在看：{} · 说「上 / 下 / 到底部 / 切机器人 / 说话 / 关闭」",
                 b.name
             ),
-            None => "Orca 页面滚动 · 说「往上滚 / 往下滚 / 切到+机器人名 / 关闭」".to_string(),
+            None => "Orca 页面滚动 · 说「上 / 下 / 到底部 / 切机器人 / 关闭」".to_string(),
         };
         self.set_state(VoiceState::ReadingOrcaChat, reason);
     }
@@ -104,15 +118,20 @@ impl VoiceStateMachine {
             return (true, String::new(), true);
         }
 
-        if action == "scroll_up" || action == "scroll_down" {
+        if matches!(
+            action,
+            "scroll_up" | "scroll_down" | "scroll_top" | "scroll_bottom"
+        ) {
             if epoch != self.epoch || self.state != VoiceState::ReadingOrcaChat {
                 return (false, String::new(), false);
             }
             self.last_activity_at = Instant::now();
             if ok {
                 let receipt = match (action, status) {
-                    ("scroll_up", "at_boundary") => "已到顶部".to_string(),
-                    ("scroll_down", "at_boundary") => "已到底部".to_string(),
+                    ("scroll_up" | "scroll_top", "at_boundary") => "已到顶部".to_string(),
+                    ("scroll_down" | "scroll_bottom", "at_boundary") => "已到底部".to_string(),
+                    ("scroll_top", _) => "已回顶部".to_string(),
+                    ("scroll_bottom", _) => "已滚到底部".to_string(),
                     ("scroll_up", _) => "已向上翻页".to_string(),
                     _ => "已向下翻页".to_string(),
                 };

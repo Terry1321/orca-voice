@@ -147,6 +147,26 @@ namespace OrcaVoiceV5 {
         public double MedianRms = 0;
     }
 
+    internal sealed class CmdEnrollItemDto {
+        public string Slug = "";
+        public string Label = "";
+        public string CanonicalCmd = "";
+        public int Takes = 0;
+        public bool Enrolled = false;
+    }
+
+    internal sealed class CmdEnrollStatusDto {
+        public bool Active = false;
+        public string CurrentSlug = "";
+        public string CurrentLabel = "";
+        public int Step = 0;
+        public int Total = 12;
+        public string Hint = "";
+        public bool Ok = true;
+        public int EnrolledCount = 0;
+        public List<CmdEnrollItemDto> Items = new List<CmdEnrollItemDto>();
+    }
+
     /// <summary>
     /// v6.0 Resilient IPC client (P1):
     /// - Protocol version 6 handshake (`hello` / `hello_ack`)
@@ -190,6 +210,7 @@ namespace OrcaVoiceV5 {
         public event Action<CloudModelsDto> CloudModelsReceived;
         public event Action<CloudTestDto> CloudTestReceived;
         public event Action<EnrollStatusDto> EnrollStatusReceived;
+        public event Action<CmdEnrollStatusDto> CmdEnrollStatusReceived;
         public event Action<bool> ConnectionStateChanged;
 
         public CoreIpcClient(string coreExePath, int port = 18742, bool dryRun = false) {
@@ -480,6 +501,33 @@ namespace OrcaVoiceV5 {
                     };
                     var h = EnrollStatusReceived;
                     if (h != null) h(dto);
+                } else if (ev == "cmd_enroll_status") {
+                    var dto = new CmdEnrollStatusDto {
+                        Active = GetBool(dict, "active"),
+                        CurrentSlug = GetStr(dict, "current_slug", ""),
+                        CurrentLabel = GetStr(dict, "current_label", ""),
+                        Step = (int)GetDouble(dict, "step"),
+                        Total = (int)GetDouble(dict, "total"),
+                        Hint = GetStr(dict, "hint", ""),
+                        Ok = GetBool(dict, "ok"),
+                        EnrolledCount = (int)GetDouble(dict, "enrolled_count")
+                    };
+                    if (dict.ContainsKey("items") && dict["items"] is System.Collections.ArrayList) {
+                        foreach (var raw in (System.Collections.ArrayList)dict["items"]) {
+                            var id = raw as Dictionary<string, object>;
+                            if (id != null) {
+                                dto.Items.Add(new CmdEnrollItemDto {
+                                    Slug = GetStr(id, "slug", ""),
+                                    Label = GetStr(id, "label", ""),
+                                    CanonicalCmd = GetStr(id, "canonical_cmd", ""),
+                                    Takes = (int)GetDouble(id, "takes"),
+                                    Enrolled = GetBool(id, "enrolled")
+                                });
+                            }
+                        }
+                    }
+                    var h = CmdEnrollStatusReceived;
+                    if (h != null) h(dto);
                 } else if (ev == "state") {
                     var st = new StateDto {
                         State = GetStr(dict, "state", "standby"),
@@ -622,7 +670,26 @@ namespace OrcaVoiceV5 {
             SendRaw(_json.Serialize(new Dictionary<string, object> {
                 { "cmd", "hello" },
                 { "protocol_version", ExpectedProtocolVersion },
-                { "client", "OrcaVoice-UI-6.1.1" }
+                { "client", "OrcaVoice-UI-6.1.2" }
+            }));
+        }
+
+        public void SendGetCmdEnrollStatus() { SendCommand("get_cmd_enroll_status"); }
+        public void SendStartCmdEnrollAll() { SendCommand("start_cmd_enroll_all"); }
+        public void SendClearAllCmdEnroll() { SendCommand("clear_all_cmd_enroll"); }
+        public void SendCancelCmdEnroll() { SendCommand("cancel_cmd_enroll"); }
+
+        public void SendStartCmdEnroll(string slug) {
+            SendRaw(_json.Serialize(new Dictionary<string, object> {
+                { "cmd", "start_cmd_enroll" },
+                { "slug", slug ?? "" }
+            }));
+        }
+
+        public void SendClearCmdEnroll(string slug) {
+            SendRaw(_json.Serialize(new Dictionary<string, object> {
+                { "cmd", "clear_cmd_enroll" },
+                { "slug", slug ?? "" }
             }));
         }
 

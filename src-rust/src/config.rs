@@ -248,6 +248,11 @@ impl AppConfig {
         Self::app_data_dir().join("enrollment")
     }
 
+    /// v6.1.2: Isolated personal command DTW templates directory (NEVER touches wake enrollment!).
+    pub fn cmd_enrollment_dir() -> PathBuf {
+        Self::enrollment_dir().join("commands")
+    }
+
     pub fn dpapi_key_path() -> PathBuf {
         Self::app_data_dir().join("api_key.dpapi")
     }

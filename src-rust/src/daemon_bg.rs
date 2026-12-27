@@ -88,6 +88,8 @@ pub fn describe_cmd_receipt(kw: &str, sm: &VoiceStateMachine) -> (String, i32) {
         }
         "往下翻" | "往下滚" => ("向下翻页".to_string(), -1),
         "往上翻" | "往上滚" => ("向上翻页".to_string(), -1),
+        "滚到底部" => ("滚到底部".to_string(), -1),
+        "滚到顶部" => ("滚到顶部".to_string(), -1),
         "回复" => ("开始说话".to_string(), -1),
         "第一" | "第一个" | "选一" => ("已选中 1".to_string(), 1),
         "第二" | "第二个" | "选二" => ("已选中 2".to_string(), 2),

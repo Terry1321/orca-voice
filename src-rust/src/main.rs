@@ -1,6 +1,8 @@
 mod audio;
 mod audio_pipeline;
+mod card_arbitration;
 mod cloud_api;
+mod cmd_enrollment;
 mod command_parser;
 mod config;
 mod daemon_bg;
@@ -23,16 +25,22 @@ mod state_machine_needs_you;
 mod state_machine_reading;
 #[cfg(test)]
 mod tests_unit;
+#[cfg(test)]
+mod tests_v612;
 
 use audio::{MicCapture, FRAME_SAMPLES};
 use audio_pipeline::{AudioAction, AudioPipeline, AudioPipelineContext};
+use cmd_enrollment::{CmdEnrollSession, CommandEnrollmentProfile};
 use config::AppConfig;
 use daemon_bg::{
     describe_cmd_receipt, dispatch_fallback_transcribe, handle_wetype_final,
     resolve_bot_for_keyword, spawn_async_send, spawn_fetch_needs_you, spawn_refresh_bots,
     spawn_send_needs_you_reply, sync_session_epoch, BgEvent,
 };
-use daemon_enroll::{process_enrollment_frame, EnrollmentSession};
+use daemon_enroll::{
+    make_cmd_enroll_status, process_cmd_enrollment_frame, process_enrollment_frame,
+    EnrollmentSession,
+};
 use daemon_ui_cmd::{handle_ui_command, DaemonUiContext};
 use enrollment::EnrollmentProfile;
 use ipc::{
@@ -168,6 +176,8 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
     let mut last_logged_dropped = 0u64;
     let mut vad_speech_active = false;
     let mut enroll_sess = EnrollmentSession::new();
+    let mut cmd_enroll_profile = CommandEnrollmentProfile::load(&AppConfig::cmd_enrollment_dir());
+    let mut cmd_enroll_sess = CmdEnrollSession::new();
     let mut settings_visible = false;
     let mut should_exit_daemon = false;
     let mut pending_palette_listen: Option<(Instant, BotEntry, u64, String)> = None;
@@ -185,6 +195,8 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                 pipeline: &mut pipeline,
                 enroll_profile: &mut enroll_profile,
                 enroll_sess: &mut enroll_sess,
+                cmd_enroll_profile: &mut cmd_enroll_profile,
+                cmd_enroll_sess: &mut cmd_enroll_sess,
                 pending_samples: &mut pending_samples,
                 pending_palette_listen: &mut pending_palette_listen,
                 settings_visible: &mut settings_visible,
@@ -297,26 +309,54 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                     let now = Instant::now();
 
                     if sm.state == VoiceState::Enrolling {
-                        process_enrollment_frame(
-                            &frame,
-                            &mut pipeline,
-                            &mut cfg,
-                            &mut sm,
-                            &mut enroll_profile,
-                            &mut enroll_sess,
-                            &mut last_level_push,
-                            &session_epoch,
-                            &llama,
-                            &ipc,
-                        );
+                        if cmd_enroll_sess.active {
+                            process_cmd_enrollment_frame(
+                                &frame,
+                                &mut pipeline,
+                                &mut sm,
+                                &mut cmd_enroll_profile,
+                                &mut cmd_enroll_sess,
+                                &mut last_level_push,
+                                &session_epoch,
+                                &ipc,
+                            );
+                        } else {
+                            process_enrollment_frame(
+                                &frame,
+                                &mut pipeline,
+                                &mut cfg,
+                                &mut sm,
+                                &mut enroll_profile,
+                                &mut enroll_sess,
+                                &mut last_level_push,
+                                &session_epoch,
+                                &llama,
+                                &ipc,
+                            );
+                        }
                         continue;
                     }
 
+                    let high_risk_confirm = match sm.state {
+                        VoiceState::PreviewConfirm => sm
+                            .selected_bot
+                            .as_ref()
+                            .map(|b| cfg.is_high_risk(&b.name))
+                            .unwrap_or(false),
+                        VoiceState::ConfirmingNeedsYouReply => sm
+                            .needs_you_items
+                            .get(sm.needs_you_index)
+                            .map(|it| cfg.is_high_risk(&it.bot_name))
+                            .unwrap_or(false),
+                        _ => false,
+                    };
                     let ctx = AudioPipelineContext {
                         state: sm.state,
                         settings_visible,
                         fallback_asr_recording: sm.should_record_fallback(),
                         enroll_profile: enroll_profile.as_ref(),
+                        cmd_enroll_profile: Some(&cmd_enroll_profile),
+                        high_risk_confirm,
                         bots: &sm.bots,
                     };
                     let out = pipeline.process_audio_frame(&frame, now, &ctx);
@@ -540,9 +580,16 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                                     ));
                             let enters_reading_scroll = sm.state == VoiceState::CommandPalette
                                 && command_parser::is_scroll_command(&keyword);
+                            let enters_switch_picker = matches!(
+                                sm.state,
+                                VoiceState::CommandPalette | VoiceState::ReadingOrcaChat
+                            ) && matches!(keyword.as_str(), "切换机器人" | "换机器人");
+                            let selects_switch_picker = sm.state == VoiceState::ChoosingBotToOpen;
                             let next_ep = if selects_palette_bot
                                 || is_open_cmd
                                 || enters_reading_scroll
+                                || enters_switch_picker
+                                || selects_switch_picker
                                 || (sm.state == VoiceState::ReadingOrcaChat && keyword == "回复")
                                 || matches!(keyword.as_str(), "查看待处理" | "第零个")
                                 || (sm.state == VoiceState::CommandPalette && keyword == "其他")
@@ -732,6 +779,34 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                     pipeline.clear_fallback_buffer();
                     pipeline.reset_for_state_change(true);
                     vad_speech_active = false;
+                    // P1-1: Never leave cmd_enroll_sess or wake enroll_sess orphaned when watchdog exits Enrolling!
+                    if cmd_enroll_sess.active {
+                        cmd_enroll_sess.stop();
+                        ipc.broadcast_json(&make_cmd_enroll_status(
+                            &cmd_enroll_profile,
+                            &cmd_enroll_sess,
+                            format!(
+                                "录入已超时自动停止（当前已校准 {}/12）",
+                                cmd_enroll_profile.enrolled_count()
+                            ),
+                            true,
+                        ));
+                    }
+                    if !enroll_sess.recordings.is_empty() || enroll_sess.in_speech {
+                        enroll_sess.reset_all();
+                        ipc.broadcast_json(&ipc::EnrollStatusEvent {
+                            event: "enroll_status",
+                            active: false,
+                            step: 0,
+                            total: 3,
+                            hint: "声音校准超时已自动退出".to_string(),
+                            completed: false,
+                            ok: true,
+                            kws_hits: 0,
+                            threshold: 0.0,
+                            median_rms: 0.0,
+                        });
+                    }
                 }
                 ipc.broadcast_json(&sm.snapshot());
             }

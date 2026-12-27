@@ -19,7 +19,7 @@ namespace OrcaVoiceV5 {
     /// - Tab 2: 模型与云端 API (Local Qwen3-0.6B <-> OpenAI-Compatible Cloud API, DPAPI key, /models, reasoning effort)
     /// Zero icons, zero emoji, zero dotted focus rings, zero hardcoded secrets or URLs.
     /// </summary>
-    internal sealed class SettingsWindow : Window {
+    internal sealed partial class SettingsWindow : Window {
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr hWnd);
 
@@ -58,6 +58,7 @@ namespace OrcaVoiceV5 {
         // Top segmented tabs
         private readonly Button _tabEnrollBtn;
         private readonly Button _tabCloudBtn;
+        private readonly ScrollViewer _enrollScrollViewer;
         private readonly StackPanel _enrollPanel;
         private readonly StackPanel _cloudPanel;
 
@@ -355,6 +356,9 @@ namespace OrcaVoiceV5 {
             enrollBtns.Children.Add(_btnClearEnroll);
             _enrollPanel.Children.Add(enrollBtns);
 
+            // v6.1.2: Curated 12-Command Personal DTW Calibration Grid (built in SettingsCmdEnrollPanel.cs)
+            BuildCmdEnrollSection(_enrollPanel);
+
             // Global Wake Hotkey card (v5.5: configurable or disabled for zero conflict!)
             var hotkeyCard = new Border {
                 Background = GlassTheme.BgCard,
@@ -421,7 +425,13 @@ namespace OrcaVoiceV5 {
             hotkeyCard.Child = hkStack;
             _enrollPanel.Children.Add(hotkeyCard);
 
-            root.Children.Add(_enrollPanel);
+            _enrollScrollViewer = new ScrollViewer {
+                Content = _enrollPanel,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                MaxHeight = Math.Max(460, SystemParameters.WorkArea.Height * 0.78)
+            };
+            root.Children.Add(_enrollScrollViewer);
 
             // =====================================================================
             // TAB 2: 模型与云端 API
@@ -720,7 +730,7 @@ namespace OrcaVoiceV5 {
             bool isCloud = string.Equals(tab, "cloud", StringComparison.OrdinalIgnoreCase);
             StyleSegment(_tabEnrollBtn, !isCloud);
             StyleSegment(_tabCloudBtn, isCloud);
-            _enrollPanel.Visibility = isCloud ? Visibility.Collapsed : Visibility.Visible;
+            _enrollScrollViewer.Visibility = isCloud ? Visibility.Collapsed : Visibility.Visible;
             _cloudPanel.Visibility = isCloud ? Visibility.Visible : Visibility.Collapsed;
             if (!isCloud && !_animTimer.IsEnabled) _animTimer.Start();
             UpdateLayout();
@@ -977,6 +987,9 @@ namespace OrcaVoiceV5 {
                 _btnStartEnroll.Content = "开始录制";
                 _btnRetryPass.Visibility = Visibility.Collapsed;
             }
+            if (_cmdEnrollActive && !string.Equals(coreState, "enrolling", StringComparison.OrdinalIgnoreCase)) {
+                ResetCmdEnrollVisualState();
+            }
         }
 
         private void SaveHotkeySetting() {
@@ -1025,12 +1038,16 @@ namespace OrcaVoiceV5 {
                 _ipc.SendCommand("enroll_cancel");
                 _enrollingActive = false;
             }
+            if (_cmdEnrollActive && _ipc != null) {
+                _ipc.SendCancelCmdEnroll();
+                _cmdEnrollActive = false;
+            }
             Hide();
             if (_ipc != null) _ipc.SendSettingsVisibility(false);
         }
 
         internal void HideFromVoice() {
-            if (!_enrollingActive && IsVisible) {
+            if (!_enrollingActive && !_cmdEnrollActive && IsVisible) {
                 CloseWindowCleanly();
                 UiLogger.Info("Settings", "SettingsWindow hidden by voice command");
             }
@@ -1081,6 +1098,15 @@ namespace OrcaVoiceV5 {
             if (_ipc != null) {
                 _ipc.SendSettingsVisibility(true);
                 _ipc.SendCommand("get_settings");
+                _ipc.SendGetCmdEnrollStatus();
+            }
+        }
+
+        internal void ScrollEnrollToCmdSectionForShot() {
+            if (_enrollScrollViewer != null) {
+                UpdateLayout();
+                _enrollScrollViewer.ScrollToVerticalOffset(220.0);
+                UpdateLayout();
             }
         }
 

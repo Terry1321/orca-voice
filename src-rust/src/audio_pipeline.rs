@@ -1,8 +1,17 @@
 use crate::audio::{AudioChunkStats, SmoothHoldAgc, FRAME_SAMPLES};
+use crate::card_arbitration::{
+    arbitrate_card_final_command_v612_with_bots, is_confirm_state, is_irreversible_send_cmd,
+    is_ordinal_selection_cmd,
+};
+#[cfg(test)]
+pub use crate::card_arbitration::{
+    arbitrate_card_final_command, arbitrate_card_final_command_full,
+    arbitrate_card_final_command_v611, arbitrate_card_final_command_v612,
+};
+pub use crate::card_arbitration::CardArbitrationOutcome;
+use crate::cmd_enrollment::{CommandEnrollmentProfile, CMD_DTW_MIN_RMS};
 use crate::command_parser::{
-    asr_supports_ordinal_index, extract_mentioned_digits, has_negation_or_edit_intent,
-    has_open_window_prefix, is_bot_name_command, is_command_allowed_in_state, is_scroll_command,
-    ordinal_keyword_index, parse_spoken_card_command_with_bots,
+    is_bot_name_command, is_command_allowed_in_state, is_scroll_command,
 };
 use crate::config::AppConfig;
 use crate::enrollment::EnrollmentProfile;
@@ -27,6 +36,8 @@ pub struct AudioPipelineContext<'a> {
     pub settings_visible: bool,
     pub fallback_asr_recording: bool,
     pub enroll_profile: Option<&'a EnrollmentProfile>,
+    pub cmd_enroll_profile: Option<&'a CommandEnrollmentProfile>,
+    pub high_risk_confirm: bool,
     pub bots: &'a [BotEntry],
 }
 
@@ -117,6 +128,9 @@ pub struct AudioPipeline {
     pending_bot_kws: Vec<String>,
     pending_scroll_kws: Option<String>,
     pending_reply_kws: Option<String>,
+    pending_switch_kws: Option<String>,
+    cmd_utterance_buf: Vec<f32>,
+    cmd_speech_peak_rms: f32,
     listening_kws_muted_until: Option<Instant>,
     card_audio_guard_until: Option<Instant>,
     card_guard_pending_reset: bool,
@@ -124,312 +138,6 @@ pub struct AudioPipeline {
     // Fallback SenseVoiceSmall recording buffer (pre-recorded from 0ms of Listening until WeType confirmed active)
     fallback_buf: Vec<f32>,
     fallback_primed: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CardArbitrationOutcome {
-    Command(String, &'static str),
-    AmbiguousOrdinal,
-    None,
-}
-
-fn is_irreversible_send_cmd(kw: &str) -> bool {
-    matches!(kw, "发送" | "发出去" | "确认发送")
-}
-
-fn is_confirm_state(state_str: &str) -> bool {
-    matches!(state_str, "preview_confirm" | "confirming_needs_you_reply")
-}
-
-fn is_ordinal_selection_cmd(kw: &str) -> bool {
-    ordinal_keyword_index(kw).is_some()
-}
-
-/// Deterministic ASR-first arbitration for finalized card utterances (v6.0.2 + Bug 3 + P1-3):
-/// 1) `StreamingAsr` via `parse_spoken_card_command` ALWAYS takes priority when it parses a valid command.
-/// 2) Multi-candidate KWS ordinals NEVER blindly take "last wins": if both `#1` and `#2` appear without
-///    explicit `#2` phonetic support in ASR, `#2` is strictly forbidden.
-/// 3) When `StreamingAsr` produced non-empty text (e.g. `"这个"`, `"那个"`, `"分手怎么了"`), a KWS
-///    ordinal fallback is ONLY accepted if ASR text contains corroborating digit/phonetic support
-///    (`asr_supports_ordinal_index`) and no contradicting digit; otherwise returns `AmbiguousOrdinal`
-///    instead of misrouting to the wrong (potentially high-risk) bot!
-/// 4) Emits structured `ordinal_arbitration` JSONL audit event on every ordinal arbitration.
-#[cfg(test)]
-pub fn arbitrate_card_final_command(
-    asr_text: &str,
-    pending_ordinal_kws: &[String],
-    pending_send_kws: Option<&str>,
-    state_str: &str,
-) -> CardArbitrationOutcome {
-    arbitrate_card_final_command_full(asr_text, pending_ordinal_kws, &[], pending_send_kws, state_str)
-}
-
-#[cfg(test)]
-pub fn arbitrate_card_final_command_full(
-    asr_text: &str,
-    pending_ordinal_kws: &[String],
-    pending_bot_kws: &[String],
-    pending_send_kws: Option<&str>,
-    state_str: &str,
-) -> CardArbitrationOutcome {
-    arbitrate_card_final_command_v611_with_bots(
-        asr_text,
-        pending_ordinal_kws,
-        pending_bot_kws,
-        pending_send_kws,
-        None,
-        None,
-        state_str,
-        &[],
-    )
-}
-
-#[cfg(test)]
-pub fn arbitrate_card_final_command_v611(
-    asr_text: &str,
-    pending_ordinal_kws: &[String],
-    pending_bot_kws: &[String],
-    pending_send_kws: Option<&str>,
-    pending_scroll_kws: Option<&str>,
-    pending_reply_kws: Option<&str>,
-    state_str: &str,
-) -> CardArbitrationOutcome {
-    arbitrate_card_final_command_v611_with_bots(
-        asr_text,
-        pending_ordinal_kws,
-        pending_bot_kws,
-        pending_send_kws,
-        pending_scroll_kws,
-        pending_reply_kws,
-        state_str,
-        &[],
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn arbitrate_card_final_command_v611_with_bots(
-    asr_text: &str,
-    pending_ordinal_kws: &[String],
-    pending_bot_kws: &[String],
-    pending_send_kws: Option<&str>,
-    pending_scroll_kws: Option<&str>,
-    pending_reply_kws: Option<&str>,
-    state_str: &str,
-    bots: &[BotEntry],
-) -> CardArbitrationOutcome {
-    if !asr_text.is_empty() {
-        if let Some(cmd) = parse_spoken_card_command_with_bots(asr_text, state_str, bots) {
-            if is_command_allowed_in_state(&cmd, state_str)
-                && (!is_irreversible_send_cmd(&cmd) || !has_negation_or_edit_intent(asr_text))
-            {
-                if is_ordinal_selection_cmd(&cmd) || !pending_ordinal_kws.is_empty() {
-                    logger::log_event(
-                        "ordinal_arbitration",
-                        json!({
-                            "state": state_str,
-                            "asr_text": asr_text,
-                            "kws_candidates": pending_ordinal_kws,
-                            "decision": cmd,
-                            "reason": "streaming_asr_priority",
-                        }),
-                    );
-                }
-                return CardArbitrationOutcome::Command(cmd, "streaming_asr");
-            }
-        }
-    }
-
-    if !pending_ordinal_kws.is_empty() {
-        let norm = crate::llama::strip_punct_and_space(asr_text);
-        let norm_len = norm.chars().count();
-        let digits = extract_mentioned_digits(&norm);
-
-        // Deduplicate candidates by canonical index, preferring 3-char hits (e.g. "第一个") over 2-char
-        let mut by_idx: Vec<(usize, String)> = Vec::new();
-        for kw in pending_ordinal_kws {
-            if let Some(idx) = ordinal_keyword_index(kw) {
-                if let Some(existing) = by_idx.iter_mut().find(|(i, _)| *i == idx) {
-                    if kw.chars().count() > existing.1.chars().count() {
-                        existing.1 = kw.clone();
-                    }
-                } else {
-                    by_idx.push((idx, kw.clone()));
-                }
-            }
-        }
-
-        // If #1 and #2 both fired in KWS without explicit #2 phonetic support in ASR, drop #2!
-        let has_1 = by_idx.iter().any(|(i, _)| *i == 1);
-        let has_2 = by_idx.iter().any(|(i, _)| *i == 2);
-        if has_1 && has_2 && !asr_supports_ordinal_index(&norm, 2) {
-            by_idx.retain(|(i, _)| *i != 2);
-        }
-
-        if by_idx.len() > 1 {
-            logger::log_event(
-                "ordinal_arbitration",
-                json!({
-                    "state": state_str,
-                    "asr_text": asr_text,
-                    "kws_candidates": pending_ordinal_kws,
-                    "decision": "ambiguous_hint",
-                    "reason": "multiple_conflicting_kws_ordinals",
-                }),
-            );
-            return CardArbitrationOutcome::AmbiguousOrdinal;
-        }
-
-        if let Some((target_idx, ord_kw)) = by_idx.into_iter().next() {
-            let contradicts = digits.iter().any(|&d| d != target_idx);
-            let negation = has_negation_or_edit_intent(&norm);
-            let has_open_prefix = matches!(state_str, "command_palette" | "reading_orca_chat")
-                && has_open_window_prefix(asr_text);
-            // P1-2: In reading_orca_chat, bare ordinals WITHOUT an open/switch prefix are NEVER allowed
-            // (neither as bot selection nor as ambiguous ordinal hints).
-            if state_str == "reading_orca_chat" && !has_open_prefix {
-                return CardArbitrationOutcome::None;
-            }
-            let max_corrob_len = if has_open_prefix { 8 } else { 6 };
-            let asr_corroborates = norm_len == 0
-                || (norm_len <= max_corrob_len && asr_supports_ordinal_index(&norm, target_idx));
-            if asr_corroborates && !contradicts && !negation {
-                if has_open_prefix {
-                    if (1..=6).contains(&target_idx) {
-                        let open_cmd = format!("打开:{}", target_idx);
-                        if is_command_allowed_in_state(&open_cmd, state_str) {
-                            logger::log_event(
-                                "ordinal_arbitration",
-                                json!({
-                                    "state": state_str,
-                                    "asr_text": asr_text,
-                                    "kws_candidates": pending_ordinal_kws,
-                                    "decision": open_cmd,
-                                    "reason": "asr_prefix_plus_kws_ordinal",
-                                }),
-                            );
-                            return CardArbitrationOutcome::Command(
-                                open_cmd,
-                                "asr_prefix_plus_kws_ordinal",
-                            );
-                        }
-                    }
-                    // P1-1: Never fall back to selecting bot / launching WeType when open-window prefix was spoken!
-                    return CardArbitrationOutcome::None;
-                }
-                if is_command_allowed_in_state(&ord_kw, state_str) {
-                    logger::log_event(
-                        "ordinal_arbitration",
-                        json!({
-                            "state": state_str,
-                            "asr_text": asr_text,
-                            "kws_candidates": pending_ordinal_kws,
-                            "decision": ord_kw,
-                            "reason": if norm_len == 0 { "kws_empty_asr_fallback" } else { "kws_corroborated_by_asr" },
-                        }),
-                    );
-                    return CardArbitrationOutcome::Command(ord_kw, "kws_ordinal_tail_verified");
-                }
-            }
-            if has_open_prefix {
-                return CardArbitrationOutcome::None;
-            }
-            logger::log_event(
-                "ordinal_arbitration",
-                json!({
-                    "state": state_str,
-                    "asr_text": asr_text,
-                    "kws_candidates": pending_ordinal_kws,
-                    "decision": "rejected_ambiguous",
-                    "reason": if contradicts {
-                        "asr_digit_contradicts_kws"
-                    } else if negation {
-                        "negation_or_edit_intent"
-                    } else {
-                        "asr_text_lacks_ordinal_phonetic_support"
-                    },
-                }),
-            );
-            // If short ambiguous utterance like "这个" triggered an unsupported KWS ordinal,
-            // give gentle retry hint rather than misrouting or staying silently broken.
-            if !contradicts && !negation && norm_len <= 4 {
-                return CardArbitrationOutcome::AmbiguousOrdinal;
-            }
-        }
-    }
-
-    if !pending_bot_kws.is_empty() && !has_negation_or_edit_intent(asr_text) {
-        let mut uniq_bots: Vec<&str> = Vec::new();
-        for kw in pending_bot_kws {
-            let s = kw.as_str();
-            if !uniq_bots.contains(&s) {
-                uniq_bots.push(s);
-            }
-        }
-        if uniq_bots.len() == 1 {
-            let bkw = uniq_bots[0];
-            if matches!(state_str, "command_palette" | "reading_orca_chat")
-                && has_open_window_prefix(asr_text)
-            {
-                let target = bkw.strip_prefix("机器人:").unwrap_or(bkw).trim();
-                if !target.is_empty() {
-                    let okw = format!("打开:{}", target);
-                    if is_command_allowed_in_state(&okw, state_str) {
-                        return CardArbitrationOutcome::Command(
-                            okw,
-                            "asr_prefix_plus_kws_bot",
-                        );
-                    }
-                }
-            } else if !has_open_window_prefix(asr_text) && is_command_allowed_in_state(bkw, state_str)
-            {
-                return CardArbitrationOutcome::Command(
-                    bkw.to_string(),
-                    "kws_bot_tail_verified",
-                );
-            }
-        }
-    }
-
-    if let Some(send_kw) = pending_send_kws {
-        let norm_len = crate::llama::strip_punct_and_space(asr_text).chars().count();
-        let clean_send =
-            !has_negation_or_edit_intent(asr_text) && (norm_len == 0 || norm_len <= 6);
-        if clean_send && is_command_allowed_in_state(send_kw, state_str) {
-            return CardArbitrationOutcome::Command(send_kw.to_string(), "kws_cmd_tail_verified");
-        }
-        logger::log_event(
-            "confirm_send_blocked_mid_sentence",
-            json!({
-                "state": state_str,
-                "deferred_kw": send_kw,
-                "full_utterance": asr_text,
-            }),
-        );
-    }
-
-    if let Some(skw) = pending_scroll_kws {
-        let norm_len = crate::llama::strip_punct_and_space(asr_text).chars().count();
-        if !has_negation_or_edit_intent(asr_text)
-            && (norm_len == 0 || norm_len <= 6)
-            && is_command_allowed_in_state(skw, state_str)
-        {
-            return CardArbitrationOutcome::Command(skw.to_string(), "kws_scroll_tail_verified");
-        }
-    }
-
-    if let Some(rkw) = pending_reply_kws {
-        let norm_len = crate::llama::strip_punct_and_space(asr_text).chars().count();
-        if state_str == "reading_orca_chat"
-            && !has_negation_or_edit_intent(asr_text)
-            && !has_open_window_prefix(asr_text)
-            && (norm_len == 0 || norm_len <= 4)
-            && is_command_allowed_in_state(rkw, state_str)
-        {
-            return CardArbitrationOutcome::Command(rkw.to_string(), "kws_reply_tail_verified");
-        }
-    }
-
-    CardArbitrationOutcome::None
 }
 
 impl AudioPipeline {
@@ -468,12 +176,27 @@ impl AudioPipeline {
             pending_bot_kws: Vec::new(),
             pending_scroll_kws: None,
             pending_reply_kws: None,
+            pending_switch_kws: None,
+            cmd_utterance_buf: Vec::with_capacity(16000 * 3),
+            cmd_speech_peak_rms: 0.0,
             listening_kws_muted_until: None,
             card_audio_guard_until: None,
             card_guard_pending_reset: false,
             fallback_buf: Vec::new(),
             fallback_primed: false,
         }
+    }
+
+    fn clear_pending_card_state(&mut self) {
+        self.last_caption_text.clear();
+        self.pending_confirm_send_kws = None;
+        self.pending_ordinal_kws.clear();
+        self.pending_bot_kws.clear();
+        self.pending_scroll_kws = None;
+        self.pending_reply_kws = None;
+        self.pending_switch_kws = None;
+        self.cmd_utterance_buf.clear();
+        self.cmd_speech_peak_rms = 0.0;
     }
 
     pub fn reset_for_state_change(&mut self, reset_agc: bool) {
@@ -489,12 +212,7 @@ impl AudioPipeline {
         self.cmd_in_speech = false;
         self.cmd_silence_frames = 0;
         self.cmd_flushed_idle = true;
-        self.last_caption_text.clear();
-        self.pending_confirm_send_kws = None;
-        self.pending_ordinal_kws.clear();
-        self.pending_bot_kws.clear();
-        self.pending_scroll_kws = None;
-        self.pending_reply_kws = None;
+        self.clear_pending_card_state();
         self.cmd_agc_preroll.clear();
         self.standby_raw_preroll.clear();
         self.standby_in_speech = false;
@@ -580,18 +298,13 @@ impl AudioPipeline {
             VoiceState::CommandPalette
             | VoiceState::PreviewConfirm
             | VoiceState::ChoosingBot
+            | VoiceState::ChoosingBotToOpen
             | VoiceState::ReviewingNeedsYou
             | VoiceState::ConfirmingNeedsYouReply
             | VoiceState::ReadingOrcaChat
             | VoiceState::Toast => {
-                let (act, cap) = self.process_card_state(
-                    &agc_frame,
-                    &stats,
-                    vad_sp,
-                    now,
-                    ctx.state.as_str(),
-                    ctx.bots,
-                );
+                let (act, cap) =
+                    self.process_card_state(frame, &agc_frame, &stats, vad_sp, now, ctx);
                 action = act;
                 caption = cap;
             }
@@ -897,6 +610,12 @@ impl AudioPipeline {
         } else if state_str == "reading_orca_chat" && h == "回复" {
             self.pending_reply_kws = Some(h);
             None
+        } else if matches!(state_str, "command_palette" | "reading_orca_chat")
+            && matches!(h.as_str(), "切换机器人" | "换机器人")
+        {
+            // P1-2: Defer switch-bot KWS to tail_flushed so negation & CommandPalette "换一个" NEVER misfire!
+            self.pending_switch_kws = Some(h);
+            None
         } else {
             Some(h)
         }
@@ -909,13 +628,14 @@ impl AudioPipeline {
     /// - State-scoped whitelist BEFORE consuming cooldown!
     fn process_card_state(
         &mut self,
+        raw_frame: &[f32],
         agc_frame: &[f32],
         stats: &AudioChunkStats,
         vad_sp: bool,
         now: Instant,
-        state_str: &str,
-        bots: &[BotEntry],
+        ctx: &AudioPipelineContext<'_>,
     ) -> (AudioAction, Option<CaptionUpdate>) {
+        let state_str = ctx.state.as_str();
         // v6.0.1 Bug 2: 250ms card-entry protection window swallows previous-state tail syllables
         // (e.g. "同学"/"第一个" trailing into next state as "个"), then resets ASR + preroll cleanly.
         if let Some(until) = self.card_audio_guard_until {
@@ -930,14 +650,10 @@ impl AudioPipeline {
                     asr.reset();
                 }
                 self.cmd_agc_preroll.clear();
+                self.standby_raw_preroll.clear();
                 self.cmd_in_speech = false;
                 self.cmd_silence_frames = 0;
-                self.last_caption_text.clear();
-                self.pending_confirm_send_kws = None;
-                self.pending_ordinal_kws.clear();
-                self.pending_bot_kws.clear();
-                self.pending_scroll_kws = None;
-                self.pending_reply_kws = None;
+                self.clear_pending_card_state();
             }
         }
 
@@ -953,19 +669,21 @@ impl AudioPipeline {
         let confirm_mode = is_confirm_state(state_str);
         let defer_bot_kws = matches!(
             state_str,
-            "command_palette" | "choosing_bot" | "reading_orca_chat"
+            "command_palette" | "choosing_bot" | "choosing_bot_to_open" | "reading_orca_chat"
         );
-        let defer_scroll_kws = matches!(state_str, "command_palette" | "reading_orca_chat");
+        let defer_scroll_kws = matches!(
+            state_str,
+            "command_palette" | "reading_orca_chat" | "reviewing_needs_you"
+        );
 
         if real_voice {
             if !self.cmd_in_speech {
                 self.cmd_in_speech = true;
                 self.cmd_flushed_idle = false;
-                self.pending_confirm_send_kws = None;
-                self.pending_ordinal_kws.clear();
-                self.pending_bot_kws.clear();
-                self.pending_scroll_kws = None;
-                self.pending_reply_kws = None;
+                self.clear_pending_card_state();
+                for rf in &self.standby_raw_preroll {
+                    self.cmd_utterance_buf.extend_from_slice(rf);
+                }
                 // Feed 256ms preroll ring FIRST so Zipformer never loses initial consonants!
                 let preroll: Vec<Vec<f32>> = self.cmd_agc_preroll.iter().cloned().collect();
                 for pf in &preroll {
@@ -992,6 +710,10 @@ impl AudioPipeline {
                 }
             }
             self.cmd_silence_frames = 0;
+            self.cmd_speech_peak_rms = self.cmd_speech_peak_rms.max(stats.raw_rms);
+            if self.cmd_utterance_buf.len() < 16000 * 3 {
+                self.cmd_utterance_buf.extend_from_slice(raw_frame);
+            }
             if kws_hit.is_none() {
                 if let Some(h) = self.kws_cmd.accept_and_decode(agc_frame) {
                     kws_hit = self.capture_card_kws_hit(
@@ -1014,6 +736,9 @@ impl AudioPipeline {
             }
         } else if self.cmd_in_speech {
             self.cmd_silence_frames += 1;
+            if self.cmd_utterance_buf.len() < 16000 * 3 {
+                self.cmd_utterance_buf.extend_from_slice(raw_frame);
+            }
             if let Some(h) = self.kws_cmd.accept_and_decode(agc_frame) {
                 kws_hit = self.capture_card_kws_hit(
                     h,
@@ -1063,17 +788,13 @@ impl AudioPipeline {
             }
         } else {
             Self::push_ring(&mut self.cmd_agc_preroll, agc_frame);
+            Self::push_ring(&mut self.standby_raw_preroll, raw_frame);
             if !self.cmd_flushed_idle {
                 self.kws_cmd.reset_stream();
                 if let Some(ref mut asr) = self.asr_live {
                     asr.reset();
                 }
-                self.last_caption_text.clear();
-                self.pending_confirm_send_kws = None;
-                self.pending_ordinal_kws.clear();
-                self.pending_bot_kws.clear();
-                self.pending_scroll_kws = None;
-                self.pending_reply_kws = None;
+                self.clear_pending_card_state();
                 self.cmd_flushed_idle = true;
             }
         }
@@ -1093,12 +814,7 @@ impl AudioPipeline {
                 }
                 self.cmd_in_speech = false;
                 self.cmd_silence_frames = 0;
-                self.last_caption_text.clear();
-                self.pending_confirm_send_kws = None;
-                self.pending_ordinal_kws.clear();
-                self.pending_bot_kws.clear();
-                self.pending_scroll_kws = None;
-                self.pending_reply_kws = None;
+                self.clear_pending_card_state();
                 return (
                     AudioAction::CardCommand {
                         keyword: kw,
@@ -1114,7 +830,7 @@ impl AudioPipeline {
             }
         }
 
-        // Priority 2: Finalized utterance arbitration (ASR-first for scroll, reply, open-bot, ordinals, bot-names, confirm-send!)
+        // Priority 2: Finalized utterance arbitration (ASR-first + v6.1.2 single-char energy guard + personal DTW rescue!)
         let final_utterance = if !asr_text.is_empty() {
             asr_text.clone()
         } else if tail_flushed {
@@ -1128,17 +844,55 @@ impl AudioPipeline {
             let pend_bots = std::mem::take(&mut self.pending_bot_kws);
             let pend_scroll = self.pending_scroll_kws.take();
             let pend_reply = self.pending_reply_kws.take();
+            let pend_switch = self.pending_switch_kws.take();
             let pend_send = self.pending_confirm_send_kws.take();
-            match arbitrate_card_final_command_v611_with_bots(
+            let utter_pcm = std::mem::take(&mut self.cmd_utterance_buf);
+            let peak_rms = self.cmd_speech_peak_rms;
+            self.cmd_speech_peak_rms = 0.0;
+
+            let mut arb = arbitrate_card_final_command_v612_with_bots(
                 &final_utterance,
                 &pend_ords,
                 &pend_bots,
                 pend_send.as_deref(),
                 pend_scroll.as_deref(),
                 pend_reply.as_deref(),
+                pend_switch.as_deref(),
                 state_str,
-                bots,
+                ctx.bots,
+            );
+            // v6.1.2 Single-char 上/下 room-hum energy guard (blocks 1-char noise artifacts < 0.0012 RMS)
+            if let CardArbitrationOutcome::Command(ref cmd, "streaming_asr") = arb {
+                let norm = crate::llama::strip_punct_and_space(&final_utterance);
+                if matches!(norm.as_str(), "上" | "下")
+                    && matches!(cmd.as_str(), "往上滚" | "往下滚")
+                    && peak_rms < CMD_DTW_MIN_RMS
+                {
+                    arb = CardArbitrationOutcome::None;
+                }
+            }
+            // v6.1.2 Personal 12-command DTW rescue when general ASR/KWS returned None or AmbiguousOrdinal!
+            if matches!(
+                arb,
+                CardArbitrationOutcome::None | CardArbitrationOutcome::AmbiguousOrdinal
             ) {
+                if let Some(cprof) = ctx.cmd_enroll_profile {
+                    if !cprof.is_empty() {
+                        let ev = cprof.match_utterance(
+                            &utter_pcm,
+                            state_str,
+                            &final_utterance,
+                            ctx.high_risk_confirm,
+                        );
+                        if ev.accepted {
+                            if let Some(best_cmd) = ev.best_cmd {
+                                arb = CardArbitrationOutcome::Command(best_cmd, "cmd_dtw_personal");
+                            }
+                        }
+                    }
+                }
+            }
+            match arb {
                 CardArbitrationOutcome::Command(cmd, src) => {
                     self.last_cmd_fire = now;
                     let display = if !final_utterance.is_empty() {

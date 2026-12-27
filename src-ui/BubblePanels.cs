@@ -393,13 +393,14 @@ namespace OrcaVoiceV5 {
             _choosingPendingCard.Child = pendingInner;
             _choosingPanel.Children.Add(_choosingPendingCard);
 
-            _choosingPanel.Children.Add(new TextBlock {
+            _choosingHeaderBlock = new TextBlock {
                 Text = "选择发送对象",
-                FontSize = 12,
-                FontWeight = FontWeights.Medium,
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
                 Foreground = GlassTheme.TextSecondary,
                 Margin = new Thickness(2, 0, 0, 6)
-            });
+            };
+            _choosingPanel.Children.Add(_choosingHeaderBlock);
 
             _botRowsStack = new StackPanel { Orientation = Orientation.Vertical };
             _choosingPanel.Children.Add(_botRowsStack);
@@ -414,12 +415,12 @@ namespace OrcaVoiceV5 {
             chooseFooter.Children.Add(_chooseCaptionBar.Root);
 
             var chooseRightBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var chooseRetry = GlassTheme.CreatePrimaryPill("重说", 28, 12.5, 50);
-            chooseRetry.Click += (s, e) => { if (_ipc != null) _ipc.SendCommand("retry_speak"); };
+            _chooseRetryBtn = GlassTheme.CreatePrimaryPill("重说", 28, 12.5, 50);
+            _chooseRetryBtn.Click += (s, e) => { if (_ipc != null) _ipc.SendCommand("retry_speak"); };
             var chooseClose = GlassTheme.CreateSecondaryPill("关闭", 28, 12.5, 50);
             chooseClose.Margin = new Thickness(6, 0, 0, 0);
             chooseClose.Click += (s, e) => OnCloseClicked("btn_close_choosing");
-            chooseRightBtns.Children.Add(chooseRetry);
+            chooseRightBtns.Children.Add(_chooseRetryBtn);
             chooseRightBtns.Children.Add(chooseClose);
             Grid.SetColumn(chooseRightBtns, 1);
             chooseFooter.Children.Add(chooseRightBtns);
@@ -470,10 +471,19 @@ namespace OrcaVoiceV5 {
             Grid.SetColumn(palTitle, 0);
             palHeader.Children.Add(palTitle);
 
+            var palHeaderBtns = new StackPanel {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var palSwitch = GlassTheme.CreateSecondaryPill("切机器人", 26, 12, 64);
+            palSwitch.Click += (s, e) => { if (_ipc != null) _ipc.SendCommand("enter_switch_bot_picker"); };
             var palClose = GlassTheme.CreateSecondaryPill("关闭", 26, 12, 48);
+            palClose.Margin = new Thickness(6, 0, 0, 0);
             palClose.Click += (s, e) => OnCloseClicked("btn_close_palette");
-            Grid.SetColumn(palClose, 1);
-            palHeader.Children.Add(palClose);
+            palHeaderBtns.Children.Add(palSwitch);
+            palHeaderBtns.Children.Add(palClose);
+            Grid.SetColumn(palHeaderBtns, 1);
+            palHeader.Children.Add(palHeaderBtns);
             _commandPalettePanel.Children.Add(palHeader);
 
             var pinZeroBtn = BubbleUiHelpers.BuildPaletteZeroRow(() => {
@@ -494,7 +504,7 @@ namespace OrcaVoiceV5 {
             _paletteBotsStack = new StackPanel { Orientation = Orientation.Vertical };
             _commandPalettePanel.Children.Add(_paletteBotsStack);
 
-            _palCaptionBar = BubbleUiHelpers.BuildVoiceCaptionBar("说「需要我的 / 第一个~第六个 / 打开+机器人名 / 往上滚 / 往下滚 / 关闭」");
+            _palCaptionBar = BubbleUiHelpers.BuildVoiceCaptionBar("说「需要我的 / 第一个~第六个 / 切机器人 / 往上 / 往下 / 关闭」");
             _palCaptionBar.Root.Margin = new Thickness(0, 9, 0, 0);
             _commandPalettePanel.Children.Add(_palCaptionBar.Root);
             _contentStack.Children.Add(_commandPalettePanel);

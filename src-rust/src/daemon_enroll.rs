@@ -1,9 +1,10 @@
 use crate::audio::{compute_rms, SmoothHoldAgc, FRAME_SAMPLES};
 use crate::audio_pipeline::AudioPipeline;
+use crate::cmd_enrollment::{CmdEnrollSession, CommandEnrollmentProfile};
 use crate::config::AppConfig;
 use crate::daemon_bg::make_settings_snapshot;
 use crate::enrollment::{self, EnrollmentProfile};
-use crate::ipc::{AudioLevelEvent, EnrollStatusEvent, IpcBroadcaster};
+use crate::ipc::{AudioLevelEvent, CmdEnrollStatusEvent, EnrollStatusEvent, IpcBroadcaster};
 use crate::llama::LlamaServerManager;
 use crate::state_machine::VoiceStateMachine;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -72,6 +73,7 @@ pub fn process_enrollment_frame(
     }
 
     if vad_sp {
+        sm.last_activity_at = Instant::now();
         if !session.in_speech {
             session.in_speech = true;
             session.buf.clear();
@@ -88,6 +90,7 @@ pub fn process_enrollment_frame(
         session.silence_frames += 1;
         if session.silence_frames >= 14 {
             let trimmed = enrollment::trim_speech_edges(&session.buf);
+            sm.last_activity_at = Instant::now();
             let dur_sec = trimmed.len() as f32 / 16000.0;
             let seg_rms = compute_rms(trimmed);
             let step = session.recordings.len() + 1;
@@ -218,6 +221,151 @@ pub fn process_enrollment_frame(
                 }
             }
             session.reset_current_pass();
+        }
+    } else {
+        session.preroll.extend_from_slice(frame);
+        if session.preroll.len() > 4096 {
+            let drop_n = session.preroll.len() - 4096;
+            session.preroll.drain(0..drop_n);
+        }
+    }
+}
+
+pub fn make_cmd_enroll_status(
+    profile: &CommandEnrollmentProfile,
+    sess: &CmdEnrollSession,
+    hint: String,
+    ok: bool,
+) -> CmdEnrollStatusEvent {
+    let (slug, label, step, total) = if let Some(spec) = sess.current_spec() {
+        (
+            spec.slug.to_string(),
+            spec.label.to_string(),
+            sess.queue_pos + 1,
+            sess.queue.len(),
+        )
+    } else {
+        (String::new(), String::new(), 0, 12)
+    };
+    CmdEnrollStatusEvent {
+        event: "cmd_enroll_status",
+        active: sess.active,
+        current_slug: slug,
+        current_label: label,
+        step,
+        total,
+        hint,
+        ok,
+        enrolled_count: profile.enrolled_count(),
+        items: profile.item_summaries(),
+    }
+}
+
+/// v6.1.2: Process WASAPI mic frames during 12-command personal DTW enrollment.
+/// Strictly isolated from wake enrollment (`enrollment/commands/`)!
+#[allow(clippy::too_many_arguments)]
+pub fn process_cmd_enrollment_frame(
+    frame: &[f32],
+    pipeline: &mut AudioPipeline,
+    sm: &mut VoiceStateMachine,
+    cmd_profile: &mut CommandEnrollmentProfile,
+    session: &mut CmdEnrollSession,
+    last_level_push: &mut Instant,
+    session_epoch: &Arc<AtomicU64>,
+    ipc: &IpcBroadcaster,
+) {
+    let (_agc_f, vad_f, st) = pipeline.agc.process_frame(frame);
+    pipeline.vad.accept_waveform(&vad_f);
+    let vad_sp = pipeline.vad.is_speech_detected();
+    pipeline.vad.drain_segments();
+
+    if last_level_push.elapsed() >= Duration::from_millis(50) {
+        *last_level_push = Instant::now();
+        ipc.broadcast_levels(&AudioLevelEvent {
+            event: "levels",
+            raw_rms: st.raw_rms,
+            bars: st.bars,
+            speech_active: vad_sp || st.speech_energy,
+        });
+    }
+
+    let spec = match session.current_spec() {
+        Some(s) => s,
+        None => {
+            session.stop();
+            let ep = session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+            sm.cancel_to_standby(ep, "cmd_enroll_idle");
+            ipc.broadcast_json(&sm.snapshot());
+            return;
+        }
+    };
+
+    if vad_sp {
+        sm.last_activity_at = Instant::now();
+        if !session.in_speech {
+            session.in_speech = true;
+            session.buf.clear();
+            session.buf.extend_from_slice(&session.preroll);
+        }
+        session.silence_frames = 0;
+        if session.buf.len() < 16000 * 3 {
+            session.buf.extend_from_slice(frame);
+        }
+    } else if session.in_speech {
+        if session.buf.len() < 16000 * 3 {
+            session.buf.extend_from_slice(frame);
+        }
+        session.silence_frames += 1;
+        if session.silence_frames >= 11 {
+            sm.last_activity_at = Instant::now();
+            let res = cmd_profile.record_take(
+                &AppConfig::cmd_enrollment_dir(),
+                spec.slug,
+                &session.buf,
+            );
+            session.reset_utterance();
+            match res {
+                Ok((takes, _thr)) => {
+                    session.queue_pos += 1;
+                    if let Some(next_spec) = session.current_spec() {
+                        ipc.broadcast_json(&make_cmd_enroll_status(
+                            cmd_profile,
+                            session,
+                            format!(
+                                "已录入「{}」（{} 遍）· 请说下一项「{}」（{}/{}）",
+                                spec.label,
+                                takes,
+                                next_spec.label,
+                                session.queue_pos + 1,
+                                session.queue.len()
+                            ),
+                            true,
+                        ));
+                    } else {
+                        let was_batch = session.queue.len() > 1;
+                        session.stop();
+                        let ep = session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+                        sm.cancel_to_standby(ep, "cmd_enroll_done");
+                        ipc.broadcast_json(&sm.snapshot());
+                        ipc.broadcast_json(&make_cmd_enroll_status(
+                            cmd_profile,
+                            session,
+                            if was_batch {
+                                format!(
+                                    "已完成全部 {} 项常用口令语音校准！",
+                                    cmd_profile.enrolled_count()
+                                )
+                            } else {
+                                format!("已保存「{}」个人语音模板（{} 遍）", spec.label, takes)
+                            },
+                            true,
+                        ));
+                    }
+                }
+                Err(msg) => {
+                    ipc.broadcast_json(&make_cmd_enroll_status(cmd_profile, session, msg, false));
+                }
+            }
         }
     } else {
         session.preroll.extend_from_slice(frame);

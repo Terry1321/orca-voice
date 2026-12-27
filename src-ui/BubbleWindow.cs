@@ -156,6 +156,8 @@ namespace OrcaVoiceV5 {
         private TextBlock _choosingPendingBlock;
         private Border _choosingRetryBanner;
         private TextBlock _choosingRetryText;
+        private TextBlock _choosingHeaderBlock;
+        private Button _chooseRetryBtn;
         private StackPanel _botRowsStack;
         private VoiceCaptionBar _chooseCaptionBar;
 
@@ -550,8 +552,11 @@ namespace OrcaVoiceV5 {
             } else if (s == "command_palette") {
                 Width = Math.Min(488, wa.Width - 64);
                 MaxHeight = wa.Height * 0.78;
+            } else if (s == "choosing_bot_to_open") {
+                Width = Math.Min(432, wa.Width - 64);
+                MaxHeight = wa.Height * 0.76;
             } else if (s == "reading_orca_chat") {
-                Width = Math.Min(432, wa.Width - 48);
+                Width = Math.Min(516, wa.Width - 48);
                 MaxHeight = wa.Height * 0.35;
             } else {
                 Width = 392;
@@ -724,6 +729,8 @@ namespace OrcaVoiceV5 {
                     _waitingForStableText = false;
                     if (_weType != null) _weType.ReleaseHold("enter_choosing_bot");
                     _choosingPanel.Visibility = Visibility.Visible;
+                    _choosingHeaderBlock.Text = "选择发送对象";
+                    _chooseRetryBtn.Visibility = Visibility.Visible;
                     string pendingShow = string.IsNullOrWhiteSpace(st.PendingPrompt) ? st.LiveText : st.PendingPrompt;
                     bool emptyRetry = st.RetryPromptOnly || string.IsNullOrWhiteSpace(pendingShow);
                     _choosingPendingCard.Visibility = emptyRetry ? Visibility.Collapsed : Visibility.Visible;
@@ -738,7 +745,23 @@ namespace OrcaVoiceV5 {
                     if (!string.IsNullOrWhiteSpace(st.StatusHint)) {
                         BubbleUiHelpers.SetCaptionBarDefault(_chooseCaptionBar, st.StatusHint);
                     }
-                    RebuildBotRowsIfChanged(st.Bots);
+                    RebuildBotRowsIfChanged(st.Bots, false);
+                    break;
+
+                case "choosing_bot_to_open":
+                    _weTypeFocusSettleTimer.Stop();
+                    _stabilizeTimer.Stop();
+                    _waitingForStableText = false;
+                    if (_weType != null) _weType.ReleaseHold("enter_choosing_bot_to_open");
+                    _prevForeground = IntPtr.Zero;
+                    _focusWasActivated = false;
+                    _choosingPanel.Visibility = Visibility.Visible;
+                    _choosingPendingCard.Visibility = Visibility.Collapsed;
+                    _choosingRetryBanner.Visibility = Visibility.Collapsed;
+                    _chooseRetryBtn.Visibility = Visibility.Collapsed;
+                    _choosingHeaderBlock.Text = "选择要切换查看的机器人（原地切换）";
+                    BubbleUiHelpers.SetCaptionBarDefault(_chooseCaptionBar, "说「第一个~第六个 / 一号~六号 / 关闭」或点击");
+                    RebuildBotRowsIfChanged(st.Bots, true);
                     break;
 
                 case "toast":
@@ -799,8 +822,9 @@ namespace OrcaVoiceV5 {
             }
         }
 
-        private void RebuildBotRowsIfChanged(List<BotDto> bots) {
+        private void RebuildBotRowsIfChanged(List<BotDto> bots, bool openOnlyMode) {
             var sb = new StringBuilder();
+            sb.Append(openOnlyMode ? "OPEN|" : "SEND|");
             if (bots != null) {
                 foreach (var b in bots) {
                     sb.Append(b.Index).Append('|').Append(b.Name).Append('|').Append(b.LocationLabel).Append('|').Append(b.HighRisk).Append(';');
@@ -814,27 +838,66 @@ namespace OrcaVoiceV5 {
             if (bots != null) {
                 foreach (var b in bots) {
                     var rb = BubbleUiHelpers.BuildChoiceRow(b.Index, b.Name, b.LocationLabel, b.HighRisk, idx => {
-                        UiLogger.Info("UI", "Bot row clicked index=" + idx);
-                        if (TestBotSelectHook != null) TestBotSelectHook(idx);
-                        if (_ipc != null) _ipc.SendSelectBot(idx);
+                        if (openOnlyMode) {
+                            UiLogger.Info("UI", "Switch-bot-to-open row clicked index=" + idx);
+                            if (TestBotOpenHook != null) TestBotOpenHook(idx);
+                            if (_ipc != null) _ipc.SendOpenBotWindow(idx);
+                        } else {
+                            UiLogger.Info("UI", "Bot row clicked index=" + idx);
+                            if (TestBotSelectHook != null) TestBotSelectHook(idx);
+                            if (_ipc != null) _ipc.SendSelectBot(idx);
+                        }
                     });
                     _chooseBotButtons[b.Index] = rb;
                     _botRowsStack.Children.Add(rb);
                 }
             }
-            var otherBtn = BubbleUiHelpers.BuildChoiceRow(0, "其他", "编辑自定义内容", false, idx => {
-                if (_ipc != null) _ipc.SendSelectBot(idx);
-            });
-            _chooseBotButtons[0] = otherBtn;
-            _botRowsStack.Children.Add(otherBtn);
+            if (!openOnlyMode) {
+                var otherBtn = BubbleUiHelpers.BuildChoiceRow(0, "其他", "编辑自定义内容", false, idx => {
+                    if (_ipc != null) _ipc.SendSelectBot(idx);
+                });
+                _chooseBotButtons[0] = otherBtn;
+                _botRowsStack.Children.Add(otherBtn);
+            }
         }
 
         internal void OnScrollNeedsYou(string direction) {
             if (_needsYouPanel.Visibility != Visibility.Visible || _nyScrollViewer == null) return;
-            double delta = string.Equals(direction, "up", StringComparison.OrdinalIgnoreCase) ? -220.0 : 220.0;
-            double next = Math.Max(0.0, Math.Min(_nyScrollViewer.ScrollableHeight, _nyScrollViewer.VerticalOffset + delta));
-            _nyScrollViewer.ScrollToVerticalOffset(next);
-            UiLogger.Info("UI", "Voice scroll Needs-You dir=" + direction + " offset=" + (int)next);
+            string dir = (direction ?? "down").Trim().ToLowerInvariant();
+            double before = _nyScrollViewer.VerticalOffset;
+            double maxOff = _nyScrollViewer.ScrollableHeight;
+            double pageStep = Math.Max(180.0, _nyScrollViewer.ViewportHeight * 0.80);
+            string receipt;
+            bool isWarn = false;
+
+            if (dir == "top") {
+                _nyScrollViewer.ScrollToTop();
+                receipt = before <= 1.0 ? "已到顶部" : "已回顶部";
+                isWarn = before <= 1.0;
+            } else if (dir == "bottom") {
+                _nyScrollViewer.ScrollToBottom();
+                receipt = (maxOff - before) <= 1.0 ? "已到底部" : "已滚到底部";
+                isWarn = (maxOff - before) <= 1.0;
+            } else if (dir == "up") {
+                double next = Math.Max(0.0, before - pageStep);
+                _nyScrollViewer.ScrollToVerticalOffset(next);
+                receipt = before <= 1.0 ? "已到顶部" : "已向上翻页";
+                isWarn = before <= 1.0;
+            } else {
+                double next = Math.Min(maxOff, before + pageStep);
+                _nyScrollViewer.ScrollToVerticalOffset(next);
+                receipt = (maxOff - before) <= 1.0 ? "已到底部" : "已向下翻页";
+                isWarn = (maxOff - before) <= 1.0;
+            }
+            ApplyLiveCaption(new LiveCaptionDto {
+                Text = "",
+                IsFinal = true,
+                MatchedAction = receipt,
+                HighlightIndex = isWarn ? -2 : -1,
+                SpeechActive = false,
+                RmsLevel = 0.0
+            });
+            UiLogger.Info("UI", "Voice scroll Needs-You dir=" + dir + " offset=" + (int)before + "->" + (int)_nyScrollViewer.VerticalOffset);
         }
 
         private void ResetAllCaptionBarsToDefault() {
@@ -1058,7 +1121,7 @@ namespace OrcaVoiceV5 {
             if (s == "reviewing_needs_you" || s == "listening_needs_you_custom") {
                 Left = Math.Round(wa.Left + (wa.Width - w) * 0.5);
                 Top = Math.Round(wa.Top + Math.Max(22, wa.Height * 0.07));
-            } else if (s == "command_palette") {
+            } else if (s == "command_palette" || s == "choosing_bot_to_open") {
                 Left = Math.Round(wa.Left + (wa.Width - w) * 0.5);
                 Top = Math.Round(wa.Top + wa.Height * 0.14);
             } else if (s == "confirming_needs_you_reply") {

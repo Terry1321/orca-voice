@@ -39,6 +39,7 @@ $dirs = @(
     (Join-Path $InstallDir "llama"),
     (Join-Path $InstallDir "logs"),
     (Join-Path $InstallDir "enrollment"),
+    (Join-Path $InstallDir "enrollment\commands"),
     (Join-Path $InstallDir "models\kws-zipformer"),
     (Join-Path $InstallDir "models\asr-streaming-zh\sherpa-onnx-streaming-zipformer-zh-14M-2023-02-23"),
     (Join-Path $InstallDir "models\sensevoice-small"),
@@ -99,7 +100,7 @@ if ($EnableAutostart) {
     Write-Host "Created startup shortcut -> $lnk" -ForegroundColor Green
 }
 
-Write-Host "`nInstalled OrcaVoice v6.1.1 -> $InstallDir" -ForegroundColor Green
+Write-Host "`nInstalled OrcaVoice v6.1.2 -> $InstallDir" -ForegroundColor Green
 Write-Host "Next steps:" -ForegroundColor Yellow
 Write-Host "  1. Place sherpa-onnx DLLs in $InstallDir\libs\ and open-source models in $InstallDir\models\ (see README.md)."
 Write-Host "  2. Launch $installedUi (double-click tray icon to run 3-pass voice wake enrollment)."

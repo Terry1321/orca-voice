@@ -107,6 +107,7 @@ if (-not $SkipUi) {
         "OrcaMainWindowBridge.cs",
         "BubbleWindow.cs",
         "SettingsWindow.cs",
+        "SettingsCmdEnrollPanel.cs",
         "Program.cs"
     ) | ForEach-Object { Join-Path $uiDir $_ }
 
@@ -135,4 +136,4 @@ if (-not $SkipUi) {
     Write-Host "  -> UI OK: $uiDst ($uiKb KB)" -ForegroundColor Green
 }
 
-Write-Host "`nOrcaVoice v6.1.1 build complete: $OutputDir" -ForegroundColor Green
+Write-Host "`nOrcaVoice v6.1.2 build complete: $OutputDir" -ForegroundColor Green

@@ -19,6 +19,7 @@ const CONFIRM_IDLE_SECS: u64 = 120;
 const SENDING_TIMEOUT_SECS: u64 = 12;
 const OPENING_BOT_TIMEOUT_SECS: u64 = 6;
 const READING_ORCA_IDLE_SECS: u64 = 35;
+const CHOOSING_BOT_TO_OPEN_IDLE_SECS: u64 = 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -30,6 +31,7 @@ pub enum VoiceState {
     Processing,
     PreviewConfirm,
     ChoosingBot,
+    ChoosingBotToOpen,
     LoadingNeedsYou,
     ReviewingNeedsYou,
     ListeningNeedsYouCustom,
@@ -50,6 +52,7 @@ impl VoiceState {
             VoiceState::Processing => "processing",
             VoiceState::PreviewConfirm => "preview_confirm",
             VoiceState::ChoosingBot => "choosing_bot",
+            VoiceState::ChoosingBotToOpen => "choosing_bot_to_open",
             VoiceState::LoadingNeedsYou => "loading_needs_you",
             VoiceState::ReviewingNeedsYou => "reviewing_needs_you",
             VoiceState::ListeningNeedsYouCustom => "listening_needs_you_custom",
@@ -1036,13 +1039,17 @@ impl VoiceStateMachine {
         let idle_age = now.saturating_duration_since(self.last_activity_at);
 
         match self.state {
-            VoiceState::Enrolling if state_age >= Duration::from_secs(ENROLLING_TIMEOUT_SECS) => {
-                logger::log_event(
-                    "watchdog_recovered",
-                    json!({ "state": "enrolling", "epoch": self.epoch }),
-                );
-                self.cancel_to_standby(self.epoch + 1, "watchdog_enrolling_60s");
-                return (true, None);
+            VoiceState::Enrolling => {
+                if vad_speech_only {
+                    self.last_activity_at = now;
+                } else if idle_age >= Duration::from_secs(ENROLLING_TIMEOUT_SECS) {
+                    logger::log_event(
+                        "watchdog_recovered",
+                        json!({ "state": "enrolling", "epoch": self.epoch }),
+                    );
+                    self.cancel_to_standby(self.epoch + 1, "watchdog_enrolling_60s");
+                    return (true, None);
+                }
             }
             VoiceState::CommandPalette => {
                 if vad_speech_only {
@@ -1117,6 +1124,12 @@ impl VoiceStateMachine {
                 self.toast_until = Some(now + Duration::from_millis(2400));
                 self.set_state(VoiceState::Toast, "watchdog_opening_bot_6s");
                 return (true, None);
+            }
+            VoiceState::ChoosingBotToOpen => {
+                if idle_age >= Duration::from_secs(CHOOSING_BOT_TO_OPEN_IDLE_SECS) {
+                    self.cancel_to_standby(self.epoch + 1, "choosing_bot_to_open_60s_idle");
+                    return (true, None);
+                }
             }
             VoiceState::ReadingOrcaChat => {
                 if idle_age >= Duration::from_secs(READING_ORCA_IDLE_SECS) {

@@ -1,12 +1,13 @@
 use crate::audio_pipeline::AudioPipeline;
 use crate::cloud_api;
+use crate::cmd_enrollment::{CmdEnrollSession, CommandEnrollmentProfile};
 use crate::config::AppConfig;
 use crate::daemon_bg::{
     dispatch_fallback_transcribe, handle_wetype_final, make_settings_snapshot,
     resolve_api_key_for_probe, spawn_async_send, spawn_fetch_needs_you, spawn_refresh_bots,
     spawn_send_needs_you_reply, BgEvent,
 };
-use crate::daemon_enroll::EnrollmentSession;
+use crate::daemon_enroll::{make_cmd_enroll_status, EnrollmentSession};
 use crate::dpapi;
 use crate::enrollment::EnrollmentProfile;
 use crate::ipc::{
@@ -30,6 +31,8 @@ pub struct DaemonUiContext<'a> {
     pub pipeline: &'a mut AudioPipeline,
     pub enroll_profile: &'a mut Option<EnrollmentProfile>,
     pub enroll_sess: &'a mut EnrollmentSession,
+    pub cmd_enroll_profile: &'a mut CommandEnrollmentProfile,
+    pub cmd_enroll_sess: &'a mut CmdEnrollSession,
     pub pending_samples: &'a mut Vec<f32>,
     pub pending_palette_listen: &'a mut Option<(Instant, BotEntry, u64, String)>,
     pub settings_visible: &'a mut bool,
@@ -41,6 +44,41 @@ pub struct DaemonUiContext<'a> {
     pub session_epoch: &'a Arc<AtomicU64>,
     pub bg_tx: &'a mpsc::Sender<BgEvent>,
     pub ipc: &'a IpcBroadcaster,
+}
+
+/// P1-1: Cleanly stop any active command or wake enrollment session and notify UI
+/// whenever an external command (WakeHotkey / ManualClose / CheckNeedsYou / StartEnroll) interrupts Enrolling.
+fn abort_active_enroll_sessions(ctx: &mut DaemonUiContext<'_>, hint: &str) {
+    if ctx.cmd_enroll_sess.active {
+        ctx.cmd_enroll_sess.stop();
+        ctx.ipc.broadcast_json(&make_cmd_enroll_status(
+            ctx.cmd_enroll_profile,
+            ctx.cmd_enroll_sess,
+            format!(
+                "{}（当前已校准 {}/12）",
+                hint,
+                ctx.cmd_enroll_profile.enrolled_count()
+            ),
+            true,
+        ));
+    }
+    if ctx.sm.state == VoiceState::Enrolling
+        && (!ctx.enroll_sess.recordings.is_empty() || ctx.enroll_sess.in_speech)
+    {
+        ctx.enroll_sess.reset_all();
+        ctx.ipc.broadcast_json(&EnrollStatusEvent {
+            event: "enroll_status",
+            active: false,
+            step: 0,
+            total: 3,
+            hint: hint.to_string(),
+            completed: false,
+            ok: true,
+            kws_hits: 0,
+            threshold: 0.0,
+            median_rms: 0.0,
+        });
+    }
 }
 
 pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
@@ -59,6 +97,15 @@ pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
                 ctx.cfg,
                 ctx.enroll_profile.as_ref(),
                 ctx.llama.is_running(),
+            ));
+            ctx.ipc.broadcast_json(&make_cmd_enroll_status(
+                ctx.cmd_enroll_profile,
+                ctx.cmd_enroll_sess,
+                format!(
+                    "已校准 {}/12 个常用口令",
+                    ctx.cmd_enroll_profile.enrolled_count()
+                ),
+                true,
             ));
         }
         UiCommand::OpenSettings { tab } => {
@@ -178,6 +225,18 @@ pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
         }
         UiCommand::StartEnroll => {
             *ctx.pending_palette_listen = None;
+            if ctx.cmd_enroll_sess.active {
+                ctx.cmd_enroll_sess.stop();
+                ctx.ipc.broadcast_json(&make_cmd_enroll_status(
+                    ctx.cmd_enroll_profile,
+                    ctx.cmd_enroll_sess,
+                    format!(
+                        "已切换至唤醒词校准（当前已校准 {}/12）",
+                        ctx.cmd_enroll_profile.enrolled_count()
+                    ),
+                    true,
+                ));
+            }
             ctx.pipeline.clear_fallback_buffer();
             let ep = ctx.session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
             ctx.enroll_sess.reset_all();
@@ -249,6 +308,7 @@ pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
             if ctx.sm.state == VoiceState::Enrolling {
                 let ep = ctx.session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
                 ctx.enroll_sess.reset_all();
+                ctx.cmd_enroll_sess.stop();
                 ctx.pipeline.reset_for_state_change(true);
                 ctx.sm.cancel_to_standby(ep, "enroll_cancelled");
                 ctx.ipc.broadcast_json(&ctx.sm.snapshot());
@@ -266,8 +326,103 @@ pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
                 });
             }
         }
+        UiCommand::GetCmdEnrollStatus => {
+            ctx.ipc.broadcast_json(&make_cmd_enroll_status(
+                ctx.cmd_enroll_profile,
+                ctx.cmd_enroll_sess,
+                format!(
+                    "已校准 {}/12 个常用口令",
+                    ctx.cmd_enroll_profile.enrolled_count()
+                ),
+                true,
+            ));
+        }
+        UiCommand::StartCmdEnroll { slug } => {
+            ctx.enroll_sess.reset_all();
+            if let Some(spec) = ctx.cmd_enroll_sess.start_single(&slug) {
+                let ep = ctx.session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+                ctx.pipeline.reset_for_state_change(true);
+                ctx.pending_samples.clear();
+                while ctx.audio_rx.try_recv().is_ok() {}
+                ctx.sm.enter_enrolling(ep);
+                ctx.ipc.broadcast_json(&ctx.sm.snapshot());
+                ctx.ipc.broadcast_json(&make_cmd_enroll_status(
+                    ctx.cmd_enroll_profile,
+                    ctx.cmd_enroll_sess,
+                    format!("请自然说一遍「{}」（说完停顿即可保存）", spec.label),
+                    true,
+                ));
+            }
+        }
+        UiCommand::StartCmdEnrollAll => {
+            ctx.enroll_sess.reset_all();
+            let first = ctx.cmd_enroll_sess.start_batch_all();
+            let ep = ctx.session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+            ctx.pipeline.reset_for_state_change(true);
+            ctx.pending_samples.clear();
+            while ctx.audio_rx.try_recv().is_ok() {}
+            ctx.sm.enter_enrolling(ep);
+            ctx.ipc.broadcast_json(&ctx.sm.snapshot());
+            ctx.ipc.broadcast_json(&make_cmd_enroll_status(
+                ctx.cmd_enroll_profile,
+                ctx.cmd_enroll_sess,
+                format!("一键连续录入已开始 · 请说「{}」（1/12）", first.label),
+                true,
+            ));
+        }
+        UiCommand::ClearCmdEnroll { slug } => {
+            ctx.cmd_enroll_profile
+                .clear_command(&AppConfig::cmd_enrollment_dir(), &slug);
+            ctx.ipc.broadcast_json(&make_cmd_enroll_status(
+                ctx.cmd_enroll_profile,
+                ctx.cmd_enroll_sess,
+                format!(
+                    "已清除该口令模板（当前 {}/12）",
+                    ctx.cmd_enroll_profile.enrolled_count()
+                ),
+                true,
+            ));
+        }
+        UiCommand::ClearAllCmdEnroll => {
+            ctx.cmd_enroll_sess.stop();
+            ctx.cmd_enroll_profile
+                .clear_all(&AppConfig::cmd_enrollment_dir());
+            if ctx.sm.state == VoiceState::Enrolling {
+                let ep = ctx.session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+                ctx.pipeline.reset_for_state_change(true);
+                ctx.sm.cancel_to_standby(ep, "cmd_enroll_cleared");
+                ctx.ipc.broadcast_json(&ctx.sm.snapshot());
+            }
+            ctx.ipc.broadcast_json(&make_cmd_enroll_status(
+                ctx.cmd_enroll_profile,
+                ctx.cmd_enroll_sess,
+                "已清空全部常用口令模板（唤醒词校准未受影响）".to_string(),
+                true,
+            ));
+        }
+        UiCommand::CancelCmdEnroll => {
+            if ctx.cmd_enroll_sess.active {
+                ctx.cmd_enroll_sess.stop();
+                if ctx.sm.state == VoiceState::Enrolling {
+                    let ep = ctx.session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+                    ctx.pipeline.reset_for_state_change(true);
+                    ctx.sm.cancel_to_standby(ep, "cmd_enroll_cancelled");
+                    ctx.ipc.broadcast_json(&ctx.sm.snapshot());
+                }
+                ctx.ipc.broadcast_json(&make_cmd_enroll_status(
+                    ctx.cmd_enroll_profile,
+                    ctx.cmd_enroll_sess,
+                    format!(
+                        "已停止录入（当前已校准 {}/12）",
+                        ctx.cmd_enroll_profile.enrolled_count()
+                    ),
+                    true,
+                ));
+            }
+        }
         UiCommand::WakeHotkey => {
             *ctx.pending_palette_listen = None;
+            abort_active_enroll_sessions(ctx, "已退出录入");
             ctx.pipeline.clear_fallback_buffer();
             let ep = ctx.session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
             ctx.pipeline.reset_for_state_change(true);
@@ -356,6 +511,7 @@ pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
         }
         UiCommand::CheckNeedsYou => {
             *ctx.pending_palette_listen = None;
+            abort_active_enroll_sessions(ctx, "已退出录入");
             ctx.pipeline.clear_fallback_buffer();
             let ep = ctx.session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
             ctx.pipeline.reset_for_state_change(false);
@@ -503,9 +659,27 @@ pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
                 }
             }
         }
+        UiCommand::EnterSwitchBotPicker => {
+            if !matches!(
+                ctx.sm.state,
+                VoiceState::CommandPalette | VoiceState::ReadingOrcaChat
+            ) {
+                return;
+            }
+            *ctx.pending_palette_listen = None;
+            ctx.pipeline.clear_fallback_buffer();
+            let ep = ctx.session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+            ctx.pipeline.arm_card_entry_guard(Instant::now());
+            ctx.sm
+                .enter_choosing_bot_to_open(ep, "ui_click_switch_bot_picker");
+            ctx.ipc.broadcast_json(&ctx.sm.snapshot());
+        }
         UiCommand::OpenBotWindow { index } => {
-            // P1-3: Strictly idempotent state guard — ignore rapid double-clicks once OpeningBot or outside CommandPalette!
-            if ctx.sm.state != VoiceState::CommandPalette {
+            // P1-3 + v6.1.2: Strictly idempotent state guard — allow CommandPalette & ChoosingBotToOpen ONLY!
+            if !matches!(
+                ctx.sm.state,
+                VoiceState::CommandPalette | VoiceState::ChoosingBotToOpen
+            ) {
                 return;
             }
             *ctx.pending_palette_listen = None;
@@ -555,6 +729,10 @@ pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
             }
             let dir = if direction.eq_ignore_ascii_case("up") {
                 "up"
+            } else if direction.eq_ignore_ascii_case("top") {
+                "top"
+            } else if direction.eq_ignore_ascii_case("bottom") {
+                "bottom"
             } else {
                 "down"
             };
@@ -630,6 +808,7 @@ pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
         }
         UiCommand::ManualClose => {
             *ctx.pending_palette_listen = None;
+            abort_active_enroll_sessions(ctx, "已退出录入");
             ctx.pipeline.clear_fallback_buffer();
             let ep = ctx.session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
             ctx.pipeline.reset_for_state_change(true);

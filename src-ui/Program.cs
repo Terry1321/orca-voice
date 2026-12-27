@@ -30,7 +30,7 @@ namespace OrcaVoiceV5 {
         [STAThread]
         internal static int Main(string[] args) {
             GlassTheme.EnablePerMonitorV2Dpi();
-            UiLogger.Info("App", "OrcaVoice v6.1.1 starting args=" + string.Join(" ", args));
+            UiLogger.Info("App", "OrcaVoice v6.1.2 starting args=" + string.Join(" ", args));
 
             bool gate2Wetype = false;
             bool gate4UiMd = false;
@@ -39,6 +39,7 @@ namespace OrcaVoiceV5 {
             bool captureV6Shots = false;
             string shotDir = "";
             string readingShotPath = "";
+            string v612ShotDir = "";
             bool dryRun = false;
             bool openEnroll = false;
 
@@ -56,6 +57,8 @@ namespace OrcaVoiceV5 {
                     shotDir = args[++i];
                 } else if (args[i] == "--capture-v611-reading-shot" && i + 1 < args.Length) {
                     readingShotPath = args[++i];
+                } else if (args[i] == "--capture-v612-shots" && i + 1 < args.Length) {
+                    v612ShotDir = args[++i];
                 } else if (args[i] == "--dry-run") {
                     dryRun = true;
                 } else if (args[i] == "--enroll") {
@@ -68,6 +71,7 @@ namespace OrcaVoiceV5 {
             if (gate5Resilience) return RunGate5Resilience();
             if (v611InplaceLive) return RunV611InplaceLive();
             if (!string.IsNullOrEmpty(readingShotPath)) return RunCaptureV611ReadingShot(readingShotPath);
+            if (!string.IsNullOrEmpty(v612ShotDir)) return RunCaptureV612Shots(v612ShotDir);
             if (captureV6Shots) return RunCaptureV6Shots(shotDir);
 
             bool createdNew;
@@ -153,6 +157,7 @@ namespace OrcaVoiceV5 {
                 ipc.CloudModelsReceived += cm => win.Dispatcher.BeginInvoke(new Action(() => settingsWin.ApplyCloudModels(cm)));
                 ipc.CloudTestReceived += ct => win.Dispatcher.BeginInvoke(new Action(() => settingsWin.ApplyCloudTest(ct)));
                 ipc.EnrollStatusReceived += es => win.Dispatcher.BeginInvoke(new Action(() => settingsWin.ApplyEnrollStatus(es)));
+                ipc.CmdEnrollStatusReceived += cs => win.Dispatcher.BeginInvoke(new Action(() => settingsWin.ApplyCmdEnrollStatus(cs)));
 
                 ipc.Start(true);
 
@@ -192,7 +197,7 @@ namespace OrcaVoiceV5 {
             }
             _tray = new Forms.NotifyIcon {
                 Icon = trayIcon,
-                Text = "小卡同学 v6.1.1",
+                Text = "小卡同学 v6.1.2",
                 Visible = true
             };
             var menu = new Forms.ContextMenuStrip();
@@ -471,6 +476,20 @@ namespace OrcaVoiceV5 {
                     lines.Add(string.Format("scroll_before={0:0.0} scroll_after={1:0.0} drift={2:0.0}", scrollBefore, scrollAfter, drift));
                     lines.Add("fg_unchanged=" + fgSame + " no_activate=" + win.IsNoActivateActive + " epoch_guarded=" + epochGuarded + " global_esc_free=" + escFree);
                     if (scrollBefore < 20 || drift > 0.5 || !fgSame || !win.IsNoActivateActive || !epochGuarded || !escFree) ok = false;
+
+                    // CE-V612-4: Verify ReviewingNeedsYou voice scroll ("top", "down", "bottom") really moves ScrollViewer!
+                    win.OnScrollNeedsYou("top");
+                    win.UpdateLayout();
+                    double nyTop = win.NeedsYouScrollOffset;
+                    win.OnScrollNeedsYou("down");
+                    win.UpdateLayout();
+                    double nyDown = win.NeedsYouScrollOffset;
+                    win.OnScrollNeedsYou("bottom");
+                    win.UpdateLayout();
+                    double nyBottom = win.NeedsYouScrollOffset;
+                    bool nyScrollOk = (nyTop <= 1.0 && nyDown > nyTop + 20.0 && nyBottom >= nyDown);
+                    lines.Add(string.Format("ny_scroll top={0:0.0} down={1:0.0} bottom={2:0.0} ok={3}", nyTop, nyDown, nyBottom, nyScrollOk));
+                    if (!nyScrollOk) ok = false;
 
                     // T4 (v6.0.1 Bug 4): Explicit 1-based visual row click assertion on CommandPalette & ChoosingBot
                     // + High-risk amber receipt ("需说「确认发送」") and warning banner visibility!
@@ -759,17 +778,22 @@ namespace OrcaVoiceV5 {
                 }
             }
 
-            // Real full-page scroll up & down on live chat container
+            // Real full-page scroll up, down, and scroll_bottom (v6.1.2) on live chat container
             var scUp = OrcaMainWindowBridge.ScrollChatPage("up");
             lines.Add(string.Format("scroll_up ok={0} status={1} pct={2}->{3} detail={4}",
                 scUp.Ok, scUp.Status, scUp.ScrollBeforePct, scUp.ScrollAfterPct, scUp.Detail));
             var scDown = OrcaMainWindowBridge.ScrollChatPage("down");
             lines.Add(string.Format("scroll_down ok={0} status={1} pct={2}->{3} detail={4}",
                 scDown.Ok, scDown.Status, scDown.ScrollBeforePct, scDown.ScrollAfterPct, scDown.Detail));
+            var scUp2 = OrcaMainWindowBridge.ScrollChatPage("up");
+            var scBot = OrcaMainWindowBridge.ScrollChatPage("bottom");
+            lines.Add(string.Format("scroll_bottom ok={0} status={1} pct={2}->{3} detail={4}",
+                scBot.Ok, scBot.Status, scBot.ScrollBeforePct, scBot.ScrollAfterPct, scBot.Detail));
             bool scrollMoved = (Math.Abs(scUp.ScrollAfterPct - scUp.ScrollBeforePct) > 0.1)
                 || (Math.Abs(scDown.ScrollAfterPct - scDown.ScrollBeforePct) > 0.1);
-            lines.Add("scroll_moved=" + scrollMoved);
-            if (!scUp.Ok || !scDown.Ok || !scrollMoved) ok = false;
+            bool bottomOk = scBot.Ok && scBot.ScrollAfterPct >= 95.0 && scUp2.Ok;
+            lines.Add("scroll_moved=" + scrollMoved + " scroll_bottom_ok=" + bottomOk);
+            if (!scUp.Ok || !scDown.Ok || !scrollMoved || !bottomOk) ok = false;
 
             int nFinal;
             string wsFinal;
@@ -813,6 +837,109 @@ namespace OrcaVoiceV5 {
                     win.CaptureScreenshot(pngPath);
                     timer.Stop();
                     win.Close();
+                    app.Shutdown();
+                }
+            };
+            timer.Start();
+            app.Run();
+            return 0;
+        }
+
+        private static int RunCaptureV612Shots(string dir) {
+            Directory.CreateDirectory(dir);
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            var win = new BubbleWindow(null, null);
+            win.Visibility = Visibility.Collapsed;
+            win.Show();
+            win.Visibility = Visibility.Collapsed;
+            var settingsWin = new SettingsWindow(null);
+
+            var bots = new List<BotDto> {
+                new BotDto { Index = 1, Name = "主助理", LocationLabel = "本机", HighRisk = false },
+                new BotDto { Index = 2, Name = "OpsBot", LocationLabel = "Remote-Server", HighRisk = true },
+                new BotDto { Index = 3, Name = "研究助手", LocationLabel = "Workstation-B", HighRisk = false },
+                new BotDto { Index = 4, Name = "运维助手", LocationLabel = "Workstation-B", HighRisk = true },
+                new BotDto { Index = 5, Name = "开发助手", LocationLabel = "Workstation-B", HighRisk = false },
+                new BotDto { Index = 6, Name = "助理", LocationLabel = "Workstation-B", HighRisk = false }
+            };
+
+            int step = 0;
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(420) };
+            timer.Tick += (s, e) => {
+                step++;
+                if (step == 1) {
+                    // Shot 1: v6.1.2 Reading Bar (上页 | 下页 | 到底 | 切机器人 | 说话 | 关闭)
+                    win.ApplyState(new StateDto {
+                        State = "reading_orca_chat",
+                        Epoch = 301,
+                        ReadingBot = bots[4]
+                    });
+                    win.ApplyLevels(new double[] { 0.34, 0.62, 0.88, 0.66, 0.38, 0.20, 0.20 });
+                    win.ApplyLiveCaption(new LiveCaptionDto {
+                        Text = "下",
+                        IsFinal = true,
+                        MatchedAction = "已向下翻页",
+                        HighlightIndex = -1,
+                        SpeechActive = true,
+                        RmsLevel = 0.65
+                    });
+                } else if (step == 2) {
+                    win.CaptureScreenshot(Path.Combine(dir, "1_reading_bar_v612.png"));
+                    // Shot 2: ChoosingBotToOpen numbered 1..6 picker card
+                    win.ApplyState(new StateDto {
+                        State = "choosing_bot_to_open",
+                        Epoch = 302,
+                        Bots = bots
+                    });
+                    win.ApplyLiveCaption(new LiveCaptionDto {
+                        Text = "第五个",
+                        IsFinal = true,
+                        MatchedAction = "已选中 5",
+                        HighlightIndex = 5,
+                        SpeechActive = true,
+                        RmsLevel = 0.72
+                    });
+                } else if (step == 3) {
+                    win.CaptureScreenshot(Path.Combine(dir, "2_switch_bot_picker_v612.png"));
+                    win.ApplyState(new StateDto { State = "standby", Epoch = 303 });
+
+                    // Shot 3: SettingsWindow 12-command personal calibration grid
+                    settingsWin.ApplySettingsSnapshot(new SettingsSnapshotDto {
+                        WakeWord = "小卡同学",
+                        Enrolled = true,
+                        EnrolledCount = 3,
+                        DtwThreshold = 0.63,
+                        KwsSelfCheckHits = 3,
+                        WakeHotkey = "ctrl_alt_space"
+                    });
+                    settingsWin.ApplyCmdEnrollStatus(new CmdEnrollStatusDto {
+                        Active = false,
+                        EnrolledCount = 4,
+                        Ok = true,
+                        Hint = "已校准 4/12 个常用口令（左键单条录制/重录 · 右键清除）",
+                        Items = new List<CmdEnrollItemDto> {
+                            new CmdEnrollItemDto { Slug = "ord1", Label = "第一个", Enrolled = true, Takes = 2 },
+                            new CmdEnrollItemDto { Slug = "ord2", Label = "第二个", Enrolled = true, Takes = 1 },
+                            new CmdEnrollItemDto { Slug = "ord3", Label = "第三个", Enrolled = false },
+                            new CmdEnrollItemDto { Slug = "ord4", Label = "第四个", Enrolled = false },
+                            new CmdEnrollItemDto { Slug = "ord5", Label = "第五个", Enrolled = false },
+                            new CmdEnrollItemDto { Slug = "ord6", Label = "第六个", Enrolled = false },
+                            new CmdEnrollItemDto { Slug = "scroll_up", Label = "上", Enrolled = true, Takes = 1 },
+                            new CmdEnrollItemDto { Slug = "scroll_down", Label = "下", Enrolled = true, Takes = 1 },
+                            new CmdEnrollItemDto { Slug = "scroll_bottom", Label = "到底部", Enrolled = false },
+                            new CmdEnrollItemDto { Slug = "switch_bot", Label = "切换机器人", Enrolled = false },
+                            new CmdEnrollItemDto { Slug = "send", Label = "发送", Enrolled = false },
+                            new CmdEnrollItemDto { Slug = "close", Label = "关闭", Enrolled = false }
+                        }
+                    });
+                    settingsWin.ShowAndFocus("enroll");
+                    settingsWin.ScrollEnrollToCmdSectionForShot();
+                } else if (step == 4) {
+                    settingsWin.CaptureScreenshot(Path.Combine(dir, "3_settings_cmd_enroll_v612.png"));
+                    settingsWin.AllowRealClose = true;
+                    settingsWin.Close();
+                    win.Close();
+                    timer.Stop();
                     app.Shutdown();
                 }
             };

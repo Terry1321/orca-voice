@@ -61,6 +61,8 @@ pub fn run_ordinal_confusion_matrix(
         settings_visible: false,
         fallback_asr_recording: false,
         enroll_profile: None,
+        cmd_enroll_profile: None,
+        high_risk_confirm: false,
         bots: &[],
     };
 

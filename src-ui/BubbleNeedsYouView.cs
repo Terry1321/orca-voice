@@ -194,7 +194,7 @@ namespace OrcaVoiceV5 {
             _nyCustomDictationCard.Child = nyCustGrid;
             _needsYouPanel.Children.Add(_nyCustomDictationCard);
 
-            _nyCaptionBar = BubbleUiHelpers.BuildVoiceCaptionBar("可说「第一个~第六个 / 其他 / 上一个 / 下一个 / 往下翻 / 关闭」");
+            _nyCaptionBar = BubbleUiHelpers.BuildVoiceCaptionBar("可说「上 / 下 / 到底部 / 上一个 / 下一个 / 第一个~第六个 / 其他 / 关闭」");
             _needsYouPanel.Children.Add(_nyCaptionBar.Root);
             _contentStack.Children.Add(_needsYouPanel);
 

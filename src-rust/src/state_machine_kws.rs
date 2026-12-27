@@ -136,7 +136,9 @@ impl VoiceStateMachine {
             kw_open if kw_open.starts_with("打开:") => {
                 if matches!(
                     self.state,
-                    VoiceState::CommandPalette | VoiceState::ReadingOrcaChat
+                    VoiceState::CommandPalette
+                        | VoiceState::ReadingOrcaChat
+                        | VoiceState::ChoosingBotToOpen
                 ) {
                     if let Some(bot) = crate::daemon_bg::resolve_open_bot_for_keyword(kw_open, &self.bots) {
                         self.enter_opening_bot(
@@ -185,6 +187,46 @@ impl VoiceStateMachine {
                     return (false, KwsDispatchAction::ScrollOrcaChat(self.epoch, "up"));
                 }
             }
+            "滚到底部" => {
+                if self.state == VoiceState::ReviewingNeedsYou {
+                    return (false, KwsDispatchAction::ScrollNeedsYou("bottom"));
+                }
+                if self.state == VoiceState::CommandPalette {
+                    self.enter_reading_orca_chat(
+                        new_epoch_for_cancel,
+                        None,
+                        "kws_palette_scroll_bottom",
+                    );
+                    return (
+                        true,
+                        KwsDispatchAction::ScrollOrcaChat(self.epoch, "bottom"),
+                    );
+                }
+                if self.state == VoiceState::ReadingOrcaChat {
+                    self.last_activity_at = Instant::now();
+                    return (
+                        false,
+                        KwsDispatchAction::ScrollOrcaChat(self.epoch, "bottom"),
+                    );
+                }
+            }
+            "滚到顶部" => {
+                if self.state == VoiceState::ReviewingNeedsYou {
+                    return (false, KwsDispatchAction::ScrollNeedsYou("top"));
+                }
+                if self.state == VoiceState::CommandPalette {
+                    self.enter_reading_orca_chat(
+                        new_epoch_for_cancel,
+                        None,
+                        "kws_palette_scroll_top",
+                    );
+                    return (true, KwsDispatchAction::ScrollOrcaChat(self.epoch, "top"));
+                }
+                if self.state == VoiceState::ReadingOrcaChat {
+                    self.last_activity_at = Instant::now();
+                    return (false, KwsDispatchAction::ScrollOrcaChat(self.epoch, "top"));
+                }
+            }
             "回复" => {
                 if self.state == VoiceState::ReadingOrcaChat {
                     return (
@@ -231,6 +273,16 @@ impl VoiceStateMachine {
                 }
             }
             "换机器人" | "切换机器人" => {
+                if matches!(
+                    self.state,
+                    VoiceState::CommandPalette | VoiceState::ReadingOrcaChat
+                ) {
+                    self.enter_choosing_bot_to_open(
+                        new_epoch_for_cancel,
+                        &format!("kws_cmd_switch_picker:{}", kw),
+                    );
+                    return (true, KwsDispatchAction::None);
+                }
                 if self.state == VoiceState::PreviewConfirm {
                     self.enter_choosing_bot("kws_cmd:换机器人");
                     return (true, KwsDispatchAction::None);
@@ -305,6 +357,20 @@ impl VoiceStateMachine {
                     "第六" | "第六个" | "选六" => 6,
                     _ => 0,
                 };
+                if self.state == VoiceState::ChoosingBotToOpen {
+                    if let Some(bot) = self.bots.iter().find(|b| b.index == idx).cloned() {
+                        self.enter_opening_bot(
+                            new_epoch_for_cancel,
+                            bot.clone(),
+                            &format!("switch_picker_select:{}", kw),
+                        );
+                        return (
+                            true,
+                            KwsDispatchAction::OpenBotWindow(new_epoch_for_cancel, bot),
+                        );
+                    }
+                    return (false, KwsDispatchAction::None);
+                }
                 if matches!(self.state, VoiceState::ChoosingBot | VoiceState::CommandPalette) {
                     if self.state == VoiceState::CommandPalette && idx == 0 {
                         self.enter_loading_needs_you(new_epoch_for_cancel, "kws_palette_0");
@@ -323,8 +389,24 @@ impl VoiceStateMachine {
                 }
             }
             other if crate::command_parser::is_bot_name_command(other) => {
-                if matches!(self.state, VoiceState::ChoosingBot | VoiceState::CommandPalette) {
+                if matches!(
+                    self.state,
+                    VoiceState::ChoosingBot
+                        | VoiceState::CommandPalette
+                        | VoiceState::ChoosingBotToOpen
+                ) {
                     if let Some(bot) = crate::daemon_bg::resolve_bot_for_keyword(other, &self.bots) {
+                        if self.state == VoiceState::ChoosingBotToOpen {
+                            self.enter_opening_bot(
+                                new_epoch_for_cancel,
+                                bot.clone(),
+                                &format!("switch_picker_bot:{}", other),
+                            );
+                            return (
+                                true,
+                                KwsDispatchAction::OpenBotWindow(new_epoch_for_cancel, bot),
+                            );
+                        }
                         if self.pending_prompt.trim().is_empty() {
                             self.wake_with_preselected_bot(
                                 new_epoch_for_cancel,
