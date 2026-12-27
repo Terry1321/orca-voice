@@ -106,12 +106,13 @@ namespace OrcaVoiceV5 {
             }
         }
 
-        /// <summary>True when one column of both areas (same left and right) shows a colour step in nearly every row.</summary>
-        internal static bool HasVerticalEdge(Bitmap image, Rectangle upper, Rectangle lower) {
+        /// <summary>Columns where both areas (same left and right) show a colour step in nearly every row.</summary>
+        internal static List<int> VerticalEdges(Bitmap image, Rectangle upper, Rectangle lower) {
             const int Reach = 4, Step = 3;
+            var found = new List<int>();
             var all = Rectangle.Union(upper, lower);
             all.Intersect(new Rectangle(0, 0, image.Width, image.Height));
-            if (all.Width <= Reach || all.Height <= 0) return false;
+            if (all.Width <= Reach || upper.Height <= 0 || lower.Height <= 0) return found;
             int stride;
             byte[] p = Pixels(image, all, out stride);
             Func<int, Rectangle, bool> edge = (x, area) => {
@@ -124,9 +125,9 @@ namespace OrcaVoiceV5 {
                 return rows > 0 && steps >= rows * 0.9;
             };
             for (int x = 0; x + Reach < all.Width; x++) {
-                if (edge(x, lower) && edge(x, upper)) return true;
+                if (edge(x, lower) && edge(x, upper)) found.Add(all.X + x + Reach);
             }
-            return false;
+            return found;
         }
 
         /// <summary>

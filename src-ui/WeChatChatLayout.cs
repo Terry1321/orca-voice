@@ -16,6 +16,8 @@ namespace OrcaVoiceV5 {
         private const string ButtonText = "发送";
         /// <summary>What the icon in front of the button text is read as, besides Latin letters and digits.</summary>
         private const string IconReadings = "〇口回囗日曰";
+        /// <summary>What the plus button in its round frame is read as, besides letters, digits and signs.</summary>
+        private const string PlusReadings = "十〇口回囗日曰田由申中";
 
         internal Rectangle Send;
         internal int ChatLeft, ChatRight, HeaderBottom, InputTop, PageNotches;
@@ -26,8 +28,14 @@ namespace OrcaVoiceV5 {
         internal static WeChatChatLayout Find(Bitmap image, double dpiScale) {
             var send = FindSend(image, dpiScale);
             if (send == null) return null;
-            var layout = From(send.Value, TitleLeft(image), image.Width, image.Height, dpiScale);
-            return layout == null || layout.CrossesDivider(image, dpiScale / MeasuredScale) ? null : layout;
+            double k = dpiScale / MeasuredScale;
+            var top = WeChatVision.ReadBoth(image, new RectangleF(0.03f, 0, 0.39f, 0.15f));
+            var box = WeChatSearchLogic.FindSearchBox(top);
+            if (box != null) WeChatSearchLogic.Merge(top, WeChatVision.Read(image, new RectangleF(0.22f, 0, 0.68f, 0.14f), false));
+            var row = box == null ? new List<ScreenLine>() : TitleRow(top, box);
+            double from = Math.Max(240 * k, box == null ? 0 : (box.X + 3 * box.W) * image.Width);
+            var left = ChooseLeft(row, FindBorders(image, send.Value, from, k), image.Width, k);
+            return left == null ? null : From(send.Value, left.Value, image.Width, image.Height, dpiScale);
         }
 
         /// <summary>
@@ -77,14 +85,33 @@ namespace OrcaVoiceV5 {
         }
 
         /// <summary>
-        /// A border running down both the messages and the input area between the click point and the button:
-        /// the button belongs to a side panel, or the left edge was guessed wrong.
+        /// Left edge of the chat that owns the button, or null when the button is not in the chat itself.
+        /// `row` is the text right of the search box on its line, `borders` are the lines running down the
+        /// whole window between the search box and the right edge of the button, both from left to right.
         /// </summary>
-        private bool CrossesDivider(Bitmap image, double k) {
-            int gap = (int)(10 * k), from = ChatLeft + (int)(48 * k), to = Send.X - (int)(20 * k);
-            return WeChatVision.HasVerticalEdge(image,
-                Rectangle.FromLTRB(from, HeaderBottom + gap, to, InputTop - gap),
-                Rectangle.FromLTRB(from, InputTop + gap, to, image.Height - gap));
+        internal static double? ChooseLeft(IList<ScreenLine> row, IList<int> borders, int width, double k) {
+            if (borders.Count == 0) {
+                var title = row.FirstOrDefault(IsTitle);
+                return title == null ? Math.Min(412 * k, width * 0.26) : title.X * width - 24 * k;
+            }
+            // The last border before the button. The chat list ends there with its plus button, so anything
+            // further left than that, or a whole chat between two borders, means a side panel.
+            int border = borders[borders.Count - 1];
+            if (borders.Any(b => border - b >= MinChatWidth * k)) return null;
+            if (row.Any(l => border - l.Right * width > 60 * k)) return null;
+            return border;
+        }
+
+        /// <summary>Borders seen both beside the messages and beside the input area.</summary>
+        private static List<int> FindBorders(Bitmap image, Rectangle send, double from, double k) {
+            int gap = (int)(10 * k), left = (int)from, header = (int)(112 * k), input = (int)(send.Y - 167 * k);
+            var found = new List<int>();
+            foreach (int x in WeChatVision.VerticalEdges(image,
+                Rectangle.FromLTRB(left, header + gap, send.Right, input - gap),
+                Rectangle.FromLTRB(left, input + gap, send.Right, image.Height - gap))) {
+                if (found.Count == 0 || x - found[found.Count - 1] > 24 * k) found.Add(x);
+            }
+            return found;
         }
 
         /// <summary>The label alone, or behind one misread icon. 「已发送」 and 「不发送」 are ordinary text.</summary>
@@ -95,26 +122,26 @@ namespace OrcaVoiceV5 {
             return t == ButtonText || t == ButtonText + "s";
         }
 
-        /// <summary>Left edge of the chat title, the first text right of the search box on the same line.</summary>
-        private static int? TitleLeft(Bitmap image) {
-            var top = WeChatVision.ReadBoth(image, new RectangleF(0.03f, 0, 0.39f, 0.15f));
-            var box = WeChatSearchLogic.FindSearchBox(top);
-            if (box == null) return null;
-            WeChatSearchLogic.Merge(top, WeChatVision.Read(image, new RectangleF(0.22f, 0, 0.68f, 0.14f), false));
-            var title = PickTitle(top, box);
-            return title == null ? (int?)null : (int)Math.Round(title.X * image.Width);
+        /// <summary>Everything right of the search box on its line, from left to right.</summary>
+        internal static List<ScreenLine> TitleRow(IEnumerable<ScreenLine> top, ScreenLine box) {
+            return top.Where(l => l.X >= box.X + 3 * box.W && Math.Abs(l.CenterY - box.CenterY) <= box.H).OrderBy(l => l.X).ToList();
         }
 
-        internal static ScreenLine PickTitle(IEnumerable<ScreenLine> top, ScreenLine box) {
-            // The plus button next to the search box is sometimes read as 「十」.
-            return top.Where(l => l.X >= box.X + 3 * box.W && Math.Abs(l.CenterY - box.CenterY) <= box.H
-                && l.Texts.Any(t => WeChatSearchLogic.Normalize(t).Trim('十').Length > 0)).OrderBy(l => l.X).FirstOrDefault();
+        /// <summary>
+        /// False for the round plus button next to the search box, which is read as one letter, digit, sign
+        /// or box-like character. A contact may well be called 「李」.
+        /// </summary>
+        internal static bool IsTitle(ScreenLine line) {
+            return line.Texts.Any(t => {
+                string n = WeChatSearchLogic.Normalize(t);
+                return n.Length > 1 || n.Length == 1 && n[0] >= 0x3400 && n[0] < 0xFF00 && PlusReadings.IndexOf(n[0]) < 0;
+            });
         }
 
-        internal static WeChatChatLayout From(Rectangle send, int? titleLeft, int width, int height, double dpiScale) {
+        internal static WeChatChatLayout From(Rectangle send, double? chatLeft, int width, int height, double dpiScale) {
             double k = dpiScale / MeasuredScale;
             double lowest = 240 * k, highest = send.X - 180 * k;
-            double left = titleLeft.HasValue ? titleLeft.Value - 24 * k : 0;
+            double left = chatLeft ?? 0;
             if (left < lowest || left > highest) left = Math.Max(lowest, Math.Min(Math.Min(412 * k, width * 0.26), highest));
             var c = new WeChatChatLayout {
                 Send = send,

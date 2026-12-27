@@ -59,6 +59,7 @@ namespace OrcaVoiceV5 {
 
             _barPrevTabBtn = CreateBarPill("上个标签", 60, "prev");
             _barNextTabBtn = CreateBarPill("下个标签", 60, "next");
+            _barNextTabBtn.Margin = new Thickness(4, 0, 4, 0);
             _barInputBtn = CreateBarPill("输入框", 50, "focus");
 
             _readingUpBtn = GlassTheme.CreateSecondaryPill("上页", 25, 11.5, 40);

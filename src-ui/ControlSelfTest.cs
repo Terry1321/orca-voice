@@ -16,6 +16,7 @@ namespace OrcaVoiceV5 {
             WeChatSelfTest.Case("layout: the button label, and text that only contains it", LabelOnly);
             WeChatSelfTest.Case("layout: none, two or misplaced buttons are refused", OnlyOneButton);
             WeChatSelfTest.Case("layout: chat title, not the plus button or a speaker", TitleIsPicked);
+            WeChatSelfTest.Case("layout: the measured top row with its plus button read as O", MeasuredTopRow);
             WeChatSelfTest.Case("ocr: pale and active send button in both window sizes", OcrFindsButton);
             WeChatSelfTest.Case("ocr: a second send button in the side panel is never used", SidePanelButton);
             WeChatSelfTest.Case("layout: a border inside the claimed chat is noticed", DividerIsNoticed);
@@ -35,10 +36,10 @@ namespace OrcaVoiceV5 {
         // Measured on Weixin 4.2.1.56 at 150%: window size, send button, title left edge.
         private static readonly Size Normal = new Size(1626, 1099), Maximised = new Size(3462, 1390);
         private static readonly Rectangle NormalSend = new Rectangle(801, 1022, 102, 27), MaximisedSend = new Rectangle(1038, 1312, 103, 29);
-        private const int TitleX = 436;
+        private const int TitleX = 436, ChatX = 412;
 
         private static void MeasuredLayouts() {
-            foreach (int? title in new int?[] { TitleX, null }) {
+            foreach (int? title in new int?[] { ChatX, null }) {
                 var n = WeChatChatLayout.From(NormalSend, title, Normal.Width, Normal.Height, 1.5);
                 Expect(n != null, "normal window refused");
                 if (n == null) return;
@@ -65,7 +66,7 @@ namespace OrcaVoiceV5 {
                             foreach (int list in new[] { 275, 400 }) {
                                 int h = (int)(height * scale), right = (int)((list + chat) * scale), width = right + (int)(side * scale);
                                 var send = new Rectangle((int)(right - 150 * k), (int)(h - 77 * k), (int)(102 * k), (int)(27 * k));
-                                foreach (int? title in new int?[] { null, (int)(list * scale + 24 * k), 5, width - 5 }) {
+                                foreach (int? title in new int?[] { null, (int)(list * scale), 5, width - 5 }) {
                                     var c = WeChatChatLayout.From(send, title, width, h, scale);
                                     if (c == null) continue;
                                     accepted++;
@@ -121,8 +122,30 @@ namespace OrcaVoiceV5 {
             var box = new ScreenLine { Text = "0搜索", X = 0.0921, Y = 0.0678, W = 0.0461, H = 0.0168 };
             Func<string, double, double, ScreenLine> line = (t, x, y) => new ScreenLine { Text = t, X = x, Y = y, W = 0.05, H = 0.017 };
             var title = line("示例研发群", 0.268, 0.066);
-            Expect(WeChatChatLayout.PickTitle(new[] { box, line("十", 0.235, 0.067), line("＋", 0.236, 0.067), title, line("李四", 0.25, 0.12) }, box) == title, "title");
-            Expect(WeChatChatLayout.PickTitle(new[] { box, line("李四", 0.25, 0.12) }, box) == null, "speaker");
+            Func<IEnumerable<ScreenLine>, ScreenLine> pick = top => WeChatChatLayout.TitleRow(top, box).FirstOrDefault(WeChatChatLayout.IsTitle);
+            foreach (string plus in new[] { "O", "o", "0", "Q", "+", "＋", "×", "○", "口", "十", "⊕" }) {
+                Expect(pick(new[] { box, line(plus, 0.221, 0.065), title, line("李四", 0.25, 0.12) }) == title, "plus button read as " + plus);
+            }
+            foreach (string name in new[] { "李", "Ab", "A组", "Tom" }) Expect(pick(new[] { box, line(name, 0.268, 0.066) }) != null, "refused title " + name);
+            Expect(pick(new[] { box, line("李四", 0.25, 0.12) }) == null, "speaker");
+        }
+
+        /// <summary>What was read in the real window, where 「O」 was taken for the title and every request was refused.</summary>
+        private static void MeasuredTopRow() {
+            Func<string, int, int, ScreenLine> at = (text, x, w) => LineAt(text, new Rectangle(x, 71, w, 22), Normal);
+            var box = at("0搜索", 131, 66);
+            var all = new[] { at("0", 29, 54), box, at("O", 360, 26), at("文件传输助手", 435, 126), at("示例页签", 996, 142) };
+            Func<ScreenLine[], int[], double?> left = (row, borders) => WeChatChatLayout.ChooseLeft(WeChatChatLayout.TitleRow(row, box), borders, Normal.Width, 1);
+            Expect(left(all, new[] { 412 }) == 412, "border");
+            Expect(Math.Abs((left(all, new int[0]) ?? 0) - 411) < 1, "title without a visible border");
+            var c = WeChatChatLayout.From(new Rectangle(802, 1028, 102, 27), left(all, new[] { 412 }), Normal.Width, Normal.Height, 1.5);
+            Expect(c != null && c.ChatLeft == 412 && c.ChatRight == 952 && c.Focus == new Point(502, 927) && c.Scroll == new Point(682, 486), "layout");
+            // The only button is the one of the side panel.
+            Expect(left(all, new[] { 412, 951 }) == null && left(all, new[] { 951 }) == null, "side panel");
+            Expect(left(new[] { box, at("O", 360, 26), at("A", 436, 14), at("示例页签", 996, 142) }, new[] { 951 }) == null, "side panel, short title");
+            // Title or plus button not read; chat list pulled wider; border drawn as two lines.
+            Expect(left(new[] { box }, new[] { 412 }) == 412 && left(new[] { box, at("O", 548, 26), at("李", 624, 21) }, new[] { 600 }) == 600, "other rows");
+            Expect(left(all, new[] { 372, 412 }) == 412, "narrow strip beside the border");
         }
 
         /// <summary>The lower part of a chat with a message list, an input box, a toolbar and a side panel.</summary>
@@ -141,6 +164,7 @@ namespace OrcaVoiceV5 {
                 g.FillRectangle(pane, 412, 0, right - 412, window.Height);
                 g.DrawString("搜索", font, Brushes.Gray, 130, 63);
                 g.DrawString("示例研发群(12)", font, ink, TitleX - 4, 60);
+                using (var ring = new Pen(Color.FromArgb(90, 90, 90), 2.5f)) g.DrawEllipse(ring, 361, 63, 24, 24);
                 for (int i = 0; i < 8; i++) g.DrawString("示例联系人" + i, font, ink, 160, 130 + i * 110);
                 g.FillRectangle(white, 480, inputTop - 60, 150, 44);
                 g.DrawString("发送", font, ink, 490, inputTop - 52);
@@ -172,7 +196,7 @@ namespace OrcaVoiceV5 {
             int stopped = 0, refused = 0;
             foreach (var window in new[] { new { Size = Normal, Send = NormalSend }, new { Size = Maximised, Send = MaximisedSend } }) {
                 int chatRight = window.Send.Right + 48;
-                foreach (int side in new[] { chatRight + 180, window.Size.Width - 150 }) {
+                foreach (int side in new[] { chatRight + 18, window.Size.Width - 150 }) {
                     foreach (bool sideActive in new[] { false, true }) {
                         foreach (int main in new[] { 0, 1, 2 }) {
                             // main: no input box in the chat, idle button, active button.
@@ -197,19 +221,21 @@ namespace OrcaVoiceV5 {
         private static void DividerIsNoticed() {
             var upper = new Rectangle(50, 20, 500, 300);
             var lower = new Rectangle(50, 340, 500, 100);
+            var edges = new List<int>();
             Func<Action<Graphics>, bool> edge = draw => {
                 using (var image = new Bitmap(600, 460)) {
                     using (var g = Graphics.FromImage(image)) {
                         g.Clear(Color.FromArgb(245, 245, 245));
                         draw(g);
                     }
-                    return WeChatVision.HasVerticalEdge(image, upper, lower);
+                    edges = WeChatVision.VerticalEdges(image, upper, lower);
+                    return edges.Count > 0;
                 }
             };
             using (var line = new Pen(Color.FromArgb(240, 240, 240))) {
                 Expect(!edge(g => { }), "plain");
                 Expect(edge(g => g.DrawLine(line, 300, 0, 300, 460)), "thin pale line");
-                Expect(edge(g => g.FillRectangle(Brushes.White, 300, 0, 300, 460)), "other background");
+                Expect(edge(g => g.FillRectangle(Brushes.White, 300, 0, 300, 460)) && edges[0] == 300, "other background " + edges.FirstOrDefault());
                 Expect(!edge(g => g.DrawLine(line, 0, 330, 600, 330)), "line above the input box");
                 Expect(!edge(g => g.FillRectangle(Brushes.White, 100, 0, 200, 325)), "tall picture in the messages");
                 Expect(!edge(g => g.FillRectangle(Brushes.White, 40, 335, 300, 125)), "framed input box");
@@ -265,6 +291,8 @@ namespace OrcaVoiceV5 {
                         Expect(Math.Abs(layout.Send.Right - window.Send.Right) <= 12 && Math.Abs(layout.Send.X - window.Send.X) <= 12 && Math.Abs(layout.Send.Y - window.Send.Y) <= 8, "place " + layout.Send + tag);
                         Expect(Math.Abs(layout.ChatLeft - 412) <= 12, "left " + layout.ChatLeft + tag);
                         Expect(window.Send.X - layout.Focus.X >= 80 && window.Send.Y - layout.Focus.Y >= 60, "distance " + layout.Focus + tag);
+                        Expect(layout.ChatLeft == 412 && WeChatVision.Read(image, new RectangleF(0.2f, 0, 0.1f, 0.14f), false).Concat(WeChatVision.ReadBoth(image, new RectangleF(0.03f, 0, 0.39f, 0.15f)))
+                            .Any(l => Math.Abs(l.X * image.Width - 360) < 8), "plus button not read, so the case proves nothing" + tag);
                         Expect(layout.ChatRight < window.Send.Right + 64, "side panel " + layout.ChatRight + tag);
                     }
                 }
@@ -286,7 +314,7 @@ namespace OrcaVoiceV5 {
         }
 
         private sealed class FakeChat : IWeChatChat {
-            internal WeChatChatLayout Layout = WeChatChatLayout.From(NormalSend, TitleX, Normal.Width, Normal.Height, 1.5);
+            internal WeChatChatLayout Layout = WeChatChatLayout.From(NormalSend, ChatX, Normal.Width, Normal.Height, 1.5);
             internal Rectangle? Second = NormalSend;
             internal bool Moves = true;
             internal string Log = "", Status = "", Detail = "";

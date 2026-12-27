@@ -463,6 +463,11 @@ fn ce_v631_6_shipped_keywords_name_our_commands() {
             assert!(!label.contains("标签") && !label.contains("输入框"), "{label} leads nowhere");
         }
     }
+    // Gate B: only corroboration, and still not looser than this.
+    for row in table.lines().filter(|l| l.split('@').nth(1).is_some_and(|k| control_for_kws(k.trim()).is_some())) {
+        let threshold = row.split('#').nth(1).and_then(|t| t.split(' ').next()).and_then(|t| t.parse::<f32>().ok());
+        assert!(threshold.is_some_and(|t| t >= 0.20), "{row}");
+    }
     let commands: std::collections::BTreeSet<&str> = seen.values().map(String::as_str).collect();
     let mut want: Vec<String> = ["next", "prev", "last"].iter().map(|a| format!("标签:{a}")).collect();
     want.extend((1..=8).map(|n| format!("标签:{n}")));
