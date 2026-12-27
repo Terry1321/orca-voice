@@ -28,14 +28,23 @@ namespace OrcaVoiceV5 {
         private void AcquireForegroundForWeType(TextBox targetBox, ulong epoch, bool startWeType, bool waitHot, int settleMs) {
             _weTypeFocusSettleTimer.Stop();
             _fallbackAsrActive = false;
+            if (_hwnd == IntPtr.Zero) {
+                _hwnd = new WindowInteropHelper(this).Handle;
+            }
+            // P2-2: Re-capture foreground window when entering Listening from a visible no-activate card
+            // (e.g. ReadingOrcaChat or continuous CommandPalette round 2) so focus restores cleanly afterward!
+            if (_prevForeground == IntPtr.Zero) {
+                IntPtr fg = GetForegroundWindow();
+                if (fg != IntPtr.Zero && fg != _hwnd) {
+                    _prevForeground = fg;
+                    UiLogger.Info("Focus", "Captured prevForeground before Listening=0x" + fg.ToString("X"));
+                }
+            }
             SetNoActivateMode(false);
             _focusWasActivated = true;
             ShowActivated = true;
             if (Visibility != Visibility.Visible) {
                 Visibility = Visibility.Visible;
-            }
-            if (_hwnd == IntPtr.Zero) {
-                _hwnd = new WindowInteropHelper(this).Handle;
             }
             WeTypeController.ActivateChineseKeyboardLayout();
             FocusTargetWindowAndBox(targetBox);

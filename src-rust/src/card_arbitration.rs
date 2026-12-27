@@ -1,7 +1,7 @@
 use crate::command_parser::{
-    asr_supports_ordinal_index, extract_mentioned_digits, has_negation_or_edit_intent,
-    has_open_window_prefix, is_command_allowed_in_state, ordinal_keyword_index,
-    parse_spoken_card_command_with_bots,
+    asr_supports_ordinal_index, extract_mentioned_digits, has_confirm_send_blocker,
+    has_negation_or_edit_intent, has_open_window_prefix, is_command_allowed_in_state,
+    ordinal_keyword_index, parse_spoken_card_command_with_bots,
 };
 use crate::logger;
 use crate::orca_cli::BotEntry;
@@ -310,23 +310,37 @@ pub fn arbitrate_card_final_command_v613_with_bots(
         }
     }
 
-    // v6.2.0 STRICT unified 4-char 「确认发送」 gate for ALL bots:
+    // v6.2.0 STRICT unified 4-char 「确认发送」 gate for ALL bots (P1-2 hardened):
     // - ONLY `确认发送` is accepted (bare 2-char `发送`/`发出去` NEVER sends!).
     // - Empty ASR (`norm_len == 0`) is STRICTLY FORBIDDEN from triggering send!
-    // - Requires non-empty >=4 char ASR corroborating confirm+send without negation/edit intent!
+    // - Strictly rejects ALL negations, questions (`?`/`？`/`吗`/`么`/`呢`/`是否`/`别`/`不`/`没`/`暂`)!
     if let Some(send_kw) = pending_send_kws {
         let norm = crate::llama::strip_punct_and_space(asr_text);
         let norm_len = norm.chars().count();
-        let has_confirm_part = norm.contains("确认") || norm.contains("确定");
-        let has_send_part = norm.contains('发')
-            || norm.contains('送')
-            || norm.contains("回复")
-            || norm.contains("提交");
+        let body = norm
+            .strip_suffix('吧')
+            .or_else(|| norm.strip_suffix('啊'))
+            .or_else(|| norm.strip_suffix('呀'))
+            .unwrap_or(&norm);
+        let confirm_pos = body.find("确认").or_else(|| body.find("确定"));
+        let prefix_short = confirm_pos
+            .map(|byte_idx| body[..byte_idx].chars().count() <= 2)
+            .unwrap_or(false);
+        let tail_has_send = confirm_pos
+            .map(|byte_idx| {
+                let tail = &body[byte_idx..];
+                tail.chars().count() <= 5
+                    && (tail.contains('发')
+                        || tail.contains('送')
+                        || tail.contains("回复")
+                        || tail.contains("提交"))
+            })
+            .unwrap_or(false);
         let clean_send = send_kw == "确认发送"
             && (4..=8).contains(&norm_len)
-            && !has_negation_or_edit_intent(asr_text)
-            && has_confirm_part
-            && has_send_part;
+            && !has_confirm_send_blocker(asr_text)
+            && prefix_short
+            && tail_has_send;
         if clean_send && is_command_allowed_in_state(send_kw, state_str) {
             return CardArbitrationOutcome::Command(send_kw.to_string(), "kws_cmd_tail_verified");
         }

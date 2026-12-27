@@ -270,6 +270,17 @@ impl VoiceStateMachine {
         if next != VoiceState::Toast {
             self.post_toast_action = PostToastAction::Standby;
         }
+        if !matches!(
+            next,
+            VoiceState::ReadingOrcaChat
+                | VoiceState::Listening
+                | VoiceState::Processing
+                | VoiceState::PreviewConfirm
+                | VoiceState::Sending
+                | VoiceState::Toast
+        ) {
+            self.return_to_reading_bot = None;
+        }
         logger::log_event(
             "state_transition",
             json!({
@@ -321,6 +332,9 @@ impl VoiceStateMachine {
         self.epoch = new_epoch;
         self.live_text.clear();
         self.pending_prompt.clear();
+        if self.return_to_reading_bot.as_ref().map(|b| b.name.as_str()) != Some(bot.name.as_str()) {
+            self.return_to_reading_bot = None;
+        }
         self.selected_bot = Some(bot.clone());
         self.toast_until = None;
         self.wetype_active = true;
@@ -357,6 +371,7 @@ impl VoiceStateMachine {
         self.live_text.clear();
         self.pending_prompt.clear();
         self.selected_bot = None;
+        self.return_to_reading_bot = None;
         self.wetype_active = false;
         self.wetype_release_requested = false;
         self.wetype_release_requested_at = None;
@@ -803,6 +818,7 @@ impl VoiceStateMachine {
     }
 
     pub fn enter_choosing_bot(&mut self, reason: &str) {
+        self.return_to_reading_bot = None;
         self.retry_prompt_only = self.pending_prompt.trim().is_empty();
         self.status_hint = if self.retry_prompt_only {
             "直接说「重说 / 第一~第六 / 机器人名 / 关闭」或点击（选后自动收音）".to_string()

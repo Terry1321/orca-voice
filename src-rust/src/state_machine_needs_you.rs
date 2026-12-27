@@ -13,6 +13,7 @@ impl VoiceStateMachine {
         self.live_text.clear();
         self.pending_prompt.clear();
         self.selected_bot = None;
+        self.return_to_reading_bot = None;
         self.wetype_active = false;
         self.wetype_release_requested = false;
         self.wetype_release_requested_at = None;

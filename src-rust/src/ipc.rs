@@ -122,7 +122,7 @@ pub enum UiCommand {
     EnrollRetryStep,
     EnrollClear,
     EnrollCancel,
-    /// v6.1.2: 12-command personal DTW enrollment (isolated under enrollment/commands/)
+    /// v6.2.0: 11-navigation-command personal DTW enrollment (isolated under enrollment/commands/)
     GetCmdEnrollStatus,
     StartCmdEnroll {
         slug: String,

@@ -132,8 +132,9 @@ pub fn effective_threshold_for_slug(slug: &str, saved_thr: f32) -> f32 {
 
 /// v6.2.0 DTW acceptance decision with high-advantage rule for single-char scroll (`上`/`下`):
 /// - Standard rule: `best_dist <= best_thr` AND (`second_cmd.is_none()` OR `second_dist - best_dist >= 0.045`).
-/// - High-advantage single-char scroll rule: when `best_cmd` is `往上滚`/`往下滚`, `best_dist <= 0.58`,
-///   AND a competing enrolled command exists with `(second_dist - best_dist) >= 0.12`, accept!
+/// - High-advantage single-char scroll rule (P2-3 hardened): when `best_cmd` is `往上滚`/`往下滚`,
+///   `best_dist <= 0.58`, the opposite single-char scroll candidate (`往下滚`/`往上滚`) is enrolled and
+///   scored (`has_opposite_scroll == true`), AND `(second_dist - best_dist) >= 0.12`, accept!
 ///
 /// Returns `(accepted, high_advantage_used, reject_reason)`.
 pub fn evaluate_dtw_decision(
@@ -142,6 +143,7 @@ pub fn evaluate_dtw_decision(
     best_thr: f32,
     second_cmd: Option<&str>,
     second_dist: f32,
+    has_opposite_scroll: bool,
 ) -> (bool, bool, String) {
     let gap = second_dist - best_dist;
     if best_dist <= best_thr {
@@ -158,6 +160,7 @@ pub fn evaluate_dtw_decision(
         return (true, false, String::new());
     }
     if matches!(best_cmd, "往上滚" | "往下滚")
+        && has_opposite_scroll
         && best_dist <= SINGLE_CHAR_SCROLL_HIGH_ADVANTAGE_MAX_DIST
         && second_cmd.is_some()
         && gap >= SINGLE_CHAR_SCROLL_HIGH_ADVANTAGE_MIN_MARGIN
@@ -272,7 +275,7 @@ impl CommandEnrollmentProfile {
             .collect()
     }
 
-    /// Add or replace a recording take for one of the 12 curated commands (keeps up to 2 takes).
+    /// Add or replace a recording take for one of the 11 curated navigation commands (keeps up to 2 takes).
     pub fn record_take(
         &mut self,
         cmd_dir: &Path,
@@ -501,12 +504,18 @@ impl CommandEnrollmentProfile {
             (None, 2.0)
         };
 
+        let has_opposite_scroll = match best_cmd.as_str() {
+            "往上滚" => scored.iter().any(|(c, _, _)| c == "往下滚"),
+            "往下滚" => scored.iter().any(|(c, _, _)| c == "往上滚"),
+            _ => false,
+        };
         let (accepted, high_advantage_scroll, reject_reason) = evaluate_dtw_decision(
             &best_cmd,
             best_dist,
             best_thr,
             second_cmd.as_deref(),
             second_dist,
+            has_opposite_scroll,
         );
 
         logger::log_event(
@@ -539,7 +548,7 @@ impl CommandEnrollmentProfile {
     }
 }
 
-/// Interactive recording state machine for single-command or 12-command sequential batch enrollment.
+/// Interactive recording state machine for single-command or 11-command sequential batch enrollment.
 pub struct CmdEnrollSession {
     pub active: bool,
     pub queue: Vec<&'static str>,

@@ -21,6 +21,7 @@ impl VoiceStateMachine {
         self.fallback_asr_transcribing = false;
         self.toast_until = None;
         self.last_sent_bot = None;
+        self.return_to_reading_bot = None;
         self.status_hint =
             "选择要切换查看的机器人 · 说「第一个~第六个 / 一号~六号 / 关闭」".to_string();
         self.set_state(VoiceState::ChoosingBotToOpen, reason);
@@ -35,6 +36,7 @@ impl VoiceStateMachine {
         self.fallback_asr_transcribing = false;
         self.toast_until = None;
         self.last_sent_bot = None;
+        self.return_to_reading_bot = None;
         self.selected_bot = Some(bot.clone());
         self.status_hint = format!("正在切到 {} 主聊天页...", bot.name);
         self.set_state(VoiceState::OpeningBot, reason);
@@ -172,10 +174,15 @@ impl VoiceStateMachine {
     }
 
     /// v6.2.0: Decide post-Toast transition after a successful bot send.
+    /// Strictly verifies `rbot.name == selected_bot.name` so cross-bot switches NEVER jump back to an old reading bot!
     pub(crate) fn compute_post_send_toast_action(&mut self) -> PostToastAction {
+        let sent_name = self.selected_bot.as_ref().map(|b| b.name.as_str());
         if let Some(rbot) = self.return_to_reading_bot.take() {
-            PostToastAction::ReturnReading(rbot)
-        } else if self.cfg.continuous_listen_sec > 0 {
+            if sent_name == Some(rbot.name.as_str()) {
+                return PostToastAction::ReturnReading(rbot);
+            }
+        }
+        if self.cfg.continuous_listen_sec > 0 {
             PostToastAction::ContinuousPalette
         } else {
             PostToastAction::Standby

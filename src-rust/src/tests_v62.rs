@@ -338,27 +338,37 @@ fn ce_v62_4_single_char_scroll_high_advantage_dtw_boundaries() {
     assert!((effective_threshold_for_slug("scroll_up", 0.32) - 0.40).abs() < 1e-5);
     assert!((effective_threshold_for_slug("scroll_down", 0.32) - 0.40).abs() < 1e-5);
 
-    // High-advantage pass: 0.57 vs 0.77 (gap 0.20 >= 0.12, dist <= 0.58)
-    let (acc_up, ha_up, _) = evaluate_dtw_decision("往上滚", 0.57, 0.40, Some("往下滚"), 0.77);
+    // High-advantage pass: 0.57 vs 0.77 (gap 0.20 >= 0.12, dist <= 0.58, opposite scroll enrolled)
+    let (acc_up, ha_up, _) =
+        evaluate_dtw_decision("往上滚", 0.57, 0.40, Some("往下滚"), 0.77, true);
     assert!(acc_up && ha_up, "0.57 vs 0.77 on 往上滚 must pass via high-advantage!");
 
-    let (acc_down, ha_down, _) = evaluate_dtw_decision("往下滚", 0.572, 0.40, Some("往上滚"), 0.772);
+    let (acc_down, ha_down, _) =
+        evaluate_dtw_decision("往下滚", 0.572, 0.40, Some("往上滚"), 0.772, true);
     assert!(acc_down && ha_down, "0.572 vs 0.772 on 往下滚 must pass via high-advantage!");
 
+    // P2-3: Without opposite scroll candidate (e.g., only 上 + 关闭 enrolled), MUST NOT pass > 0.40!
+    let (acc_no_opp, _, _) =
+        evaluate_dtw_decision("往上滚", 0.56, 0.40, Some("关闭"), 0.80, false);
+    assert!(!acc_no_opp, "P2-3 FAIL: must require opposite scroll pair for >0.40 high-advantage!");
+
     // Tight margin reject: 0.57 vs 0.62 (gap 0.05 < 0.12)
-    let (acc_tight, _, _) = evaluate_dtw_decision("往上滚", 0.57, 0.40, Some("往下滚"), 0.62);
+    let (acc_tight, _, _) =
+        evaluate_dtw_decision("往上滚", 0.57, 0.40, Some("往下滚"), 0.62, true);
     assert!(!acc_tight, "0.57 vs 0.62 (gap 0.05) must be REJECTED!");
 
     // Above 0.58 cap reject: 0.59 vs 0.85
-    let (acc_high, _, _) = evaluate_dtw_decision("往上滚", 0.59, 0.40, Some("往下滚"), 0.85);
+    let (acc_high, _, _) =
+        evaluate_dtw_decision("往上滚", 0.59, 0.40, Some("往下滚"), 0.85, true);
     assert!(!acc_high, "0.59 > 0.58 must be REJECTED!");
 
     // Non-scroll command (e.g. 第一个) MUST NOT use single-char high-advantage rule!
-    let (acc_ord, _, _) = evaluate_dtw_decision("第一个", 0.57, 0.36, Some("第二个"), 0.77);
+    let (acc_ord, _, _) =
+        evaluate_dtw_decision("第一个", 0.57, 0.36, Some("第二个"), 0.77, true);
     assert!(!acc_ord, "non-scroll command must NOT get 0.58 high-advantage!");
 
     // Single candidate with no competitor (second_cmd = None) must NOT pass above 0.40!
-    let (acc_solo, _, _) = evaluate_dtw_decision("往上滚", 0.57, 0.40, None, 2.0);
+    let (acc_solo, _, _) = evaluate_dtw_decision("往上滚", 0.57, 0.40, None, 2.0, false);
     assert!(!acc_solo, "single candidate without competitor must not pass > 0.40!");
 }
 
@@ -516,5 +526,254 @@ fn ce_v62_5_continuous_conversation_state_machine_and_config_migration() {
         let (chg, _) = sm.tick_at(Instant::now() + Duration::from_millis(2200), false);
         assert!(chg);
         assert_eq!(sm.state, VoiceState::Standby);
+    }
+}
+
+/// Gate A R1 P1-1 regression test:
+/// `return_to_reading_bot` MUST be cleared on bot-switch (`enter_choosing_bot`), empty/timeout fallback,
+/// `wake_with_preselected_bot` for another bot, `enter_loading_needs_you`, `enter_choosing_bot_to_open`,
+/// `enter_opening_bot`, and `enter_enrolling` — sending to a switched bot NEVER jumps back to the old reading bot!
+#[test]
+fn ce_v62_gate_a_r1_p1_1_return_to_reading_bot_cleared_on_switch_timeout_and_needs_you() {
+    let cfg = AppConfig::default();
+    let bots = default_eval_bots(&cfg);
+    let llama = Arc::new(LlamaServerManager::new(cfg.clone()));
+
+    // Path A: ReadingOrcaChat(开发助手) -> 回复 -> PreviewConfirm -> 换机器人 -> 主助理 -> 确认发送
+    // Toast MUST transition to CommandPalette(continuous), NEVER back to ReadingOrcaChat(开发助手)!
+    {
+        let mut sm = VoiceStateMachine::new(cfg.clone(), Arc::clone(&llama), bots.clone());
+        sm.enter_reading_orca_chat(10, Some(bots[4].clone()), "p1_1_read");
+        assert!(sm.start_speak_from_reading(11, "p1_1_reply"));
+        sm.on_wetype_final("改发给主助理的消息", 11);
+        assert_eq!(sm.state, VoiceState::PreviewConfirm);
+        let (chg_sw, _) = sm.on_kws_command("换机器人", 12);
+        assert!(chg_sw);
+        assert_eq!(sm.state, VoiceState::ChoosingBot);
+        assert!(sm.select_bot_by_index(1, 13)); // 主助理
+        assert_eq!(sm.state, VoiceState::PreviewConfirm);
+        assert_eq!(sm.selected_bot.as_ref().map(|b| b.name.as_str()), Some("主助理"));
+
+        let (ep, _, _) = sm.prepare_confirmed_send("改发给主助理的消息", sm.epoch).unwrap();
+        assert!(sm.on_send_finished(
+            ep,
+            DispatchResult {
+                ok: true,
+                dry_run: true,
+                command_preview: String::new(),
+                message: "已发送给 主助理".to_string(),
+            }
+        ));
+        assert_eq!(sm.state, VoiceState::Toast);
+        let (chg, _) = sm.tick_at(Instant::now() + Duration::from_millis(2200), false);
+        assert!(chg);
+        assert_eq!(
+            sm.state,
+            VoiceState::CommandPalette,
+            "P1-1 FAIL: switched bot must NOT jump back to old ReadingOrcaChat(开发助手)!"
+        );
+        assert!(sm.continuous_mode);
+        assert!(sm.reading_bot.is_none());
+    }
+
+    // Path B: ReadingOrcaChat(开发助手) -> 回复 -> empty dictation -> ChoosingBot -> select 主助理 -> send
+    {
+        let mut sm = VoiceStateMachine::new(cfg.clone(), Arc::clone(&llama), bots.clone());
+        sm.enter_reading_orca_chat(20, Some(bots[4].clone()), "p1_1_read_b");
+        assert!(sm.start_speak_from_reading(21, "p1_1_reply_b"));
+        sm.on_wetype_final("", 21);
+        assert_eq!(sm.state, VoiceState::ChoosingBot);
+        assert!(sm.select_bot_by_index(1, 22)); // 主助理 -> Listening
+        assert_eq!(sm.state, VoiceState::Listening);
+        sm.on_wetype_final("空录后改选主助理", 22);
+        let (ep, _, _) = sm.prepare_confirmed_send("空录后改选主助理", sm.epoch).unwrap();
+        assert!(sm.on_send_finished(
+            ep,
+            DispatchResult {
+                ok: true,
+                dry_run: true,
+                command_preview: String::new(),
+                message: "已发送给 主助理".to_string(),
+            }
+        ));
+        let (chg, _) = sm.tick_at(Instant::now() + Duration::from_millis(2200), false);
+        assert!(chg);
+        assert_eq!(sm.state, VoiceState::CommandPalette);
+        assert!(sm.continuous_mode);
+    }
+
+    // Path C: ReadingOrcaChat(开发助手) -> 回复 -> 12s no-speech timeout -> ChoosingBot clears return_to_reading_bot
+    {
+        let mut sm = VoiceStateMachine::new(cfg.clone(), Arc::clone(&llama), bots.clone());
+        sm.enter_reading_orca_chat(30, Some(bots[4].clone()), "p1_1_read_c");
+        assert!(sm.start_speak_from_reading(31, "p1_1_reply_c"));
+        let t0 = sm.listening_started_at.unwrap();
+        let (chg_to, _) = sm.tick_at(t0 + Duration::from_secs(13), false);
+        assert!(chg_to);
+        assert_eq!(sm.state, VoiceState::ChoosingBot);
+        assert!(sm.return_to_reading_bot.is_none());
+    }
+
+    // Path D: enter_loading_needs_you / enter_choosing_bot_to_open / enter_opening_bot / enter_enrolling / wake_with_preselected_bot(other)
+    {
+        let mut sm = VoiceStateMachine::new(cfg, llama, bots.clone());
+        sm.enter_reading_orca_chat(40, Some(bots[4].clone()), "p1_1_read_d");
+        assert!(sm.start_speak_from_reading(41, "p1_1_reply_d"));
+        assert!(sm.return_to_reading_bot.is_some());
+        sm.wake_with_preselected_bot(42, bots[0].clone(), "switch_direct");
+        assert!(sm.return_to_reading_bot.is_none());
+
+        sm.enter_reading_orca_chat(43, Some(bots[4].clone()), "p1_1_read_d2");
+        assert!(sm.start_speak_from_reading(44, "p1_1_reply_d2"));
+        sm.enter_loading_needs_you(45, "jump_ny");
+        assert!(sm.return_to_reading_bot.is_none());
+
+        sm.enter_reading_orca_chat(46, Some(bots[4].clone()), "p1_1_read_d3");
+        assert!(sm.start_speak_from_reading(47, "p1_1_reply_d3"));
+        sm.enter_enrolling(48);
+        assert!(sm.return_to_reading_bot.is_none());
+    }
+}
+
+/// Gate A R1 P1-2 regression test:
+/// Strictly block ALL negations and question phrasings around `确认发送` across BOTH
+/// `streaming_asr` and deferred `kws_cmd_tail_verified` in BOTH `preview_confirm` and `confirming_needs_you_reply`!
+#[test]
+fn ce_v62_gate_a_r1_p1_2_confirm_send_blocks_all_negations_and_questions() {
+    let blocked_phrases = [
+        "别确认发送",
+        "不确认发送",
+        "不用确认发送",
+        "不要确认发送",
+        "先别确认发送",
+        "别确定发送",
+        "不确定发送",
+        "不用确定发送",
+        "没确认发送",
+        "还没确认发送",
+        "先不确认发送",
+        "暂不确认发送",
+        "确认发送吗",
+        "确认发送么",
+        "确认发送呢",
+        "确认发送？",
+        "确认发送?",
+        "是否确认发送",
+        "要不要确认发送",
+        "能不能确认发送",
+        "确认发送给谁",
+        "确认发送之前",
+        "确认一下",
+        "发送",
+        "发出去",
+    ];
+
+    let allowed_phrases = [
+        "确认发送",
+        "确定发送",
+        "确认回复",
+        "确定回复",
+        "确认提交",
+        "好的确认发送",
+        "好确认发送",
+        "请确认发送",
+        "直接确认发送",
+        "确认发送吧",
+    ];
+
+    for st in &["preview_confirm", "confirming_needs_you_reply"] {
+        for bad in &blocked_phrases {
+            assert_eq!(
+                parse_spoken_card_command(bad, st),
+                None,
+                "P1-2 FAIL: parser accepted '{}' in {}",
+                bad,
+                st
+            );
+            assert_eq!(
+                arbitrate_card_final_command_v613(
+                    bad,
+                    &[],
+                    &[],
+                    Some("确认发送"),
+                    None,
+                    None,
+                    None,
+                    None,
+                    st
+                ),
+                CardArbitrationOutcome::None,
+                "P1-2 FAIL: arbitration accepted '{}' with KWS @确认发送 in {}",
+                bad,
+                st
+            );
+        }
+        for ok in &allowed_phrases {
+            assert_eq!(
+                parse_spoken_card_command(ok, st).as_deref(),
+                Some("确认发送"),
+                "P1-2 FAIL: valid affirmative '{}' rejected in {}",
+                ok,
+                st
+            );
+        }
+    }
+}
+
+/// Gate A R1 P1-3 regression test:
+/// Malformed / negative / out-of-range / wrong-type `continuous_listen_sec` in `settings.json`
+/// MUST normalize to `30` with `migrated == true` while preserving 100% of all other user settings!
+#[test]
+fn ce_v62_gate_a_r1_p1_3_invalid_continuous_listen_sec_preserves_all_other_settings() {
+    let bad_values = ["-5", "999999", "25", "\"30\"", "null", "true", "12.5"];
+    for raw_val in &bad_values {
+        let json_str = format!(
+            r#"{{
+                "config_version": 6,
+                "wake_word": "小冰小冰",
+                "router_backend": "cloud_api",
+                "cloud_base_url": "https://api.example.com/v1",
+                "cloud_model": "gpt-test",
+                "wake_hotkey": "f9",
+                "sender_name": "CustomUser",
+                "noise_floor_gate": 0.00042,
+                "high_risk_bots": ["OpsBot", "ProdGate"],
+                "continuous_listen_sec": {}
+            }}"#,
+            raw_val
+        );
+
+        let (cfg, migrated) = AppConfig::migrate_from_json_str(&json_str).unwrap();
+        assert!(
+            migrated,
+            "P1-3 FAIL: raw continuous_listen_sec={} must set migrated=true to heal disk",
+            raw_val
+        );
+        assert_eq!(cfg.continuous_listen_sec, 30);
+        assert_eq!(cfg.router_backend, "cloud_api");
+        assert_eq!(cfg.cloud_base_url, "https://api.example.com/v1");
+        assert_eq!(cfg.cloud_model, "gpt-test");
+        assert_eq!(cfg.wake_hotkey, "f9");
+        assert_eq!(cfg.sender_name, "CustomUser");
+        assert!((cfg.noise_floor_gate - 0.00042).abs() < 1e-6);
+        assert!(cfg.is_high_risk("OpsBot"));
+        assert!(cfg.is_high_risk("ProdGate"));
+
+        // Direct serde deserialization must also NEVER fail or wipe user fields!
+        let direct: AppConfig = serde_json::from_str(&json_str).unwrap();
+        assert_eq!(direct.continuous_listen_sec, 30);
+        assert_eq!(direct.router_backend, "cloud_api");
+        assert!(direct.is_high_risk("ProdGate"));
+    }
+
+    // Valid values {0, 10, 15, 30} preserve cleanly with migrated == false
+    for valid in &[0u64, 10, 15, 30] {
+        let ok_json = format!(
+            r#"{{"config_version":6,"wake_word":"小冰小冰","continuous_listen_sec":{}}}"#,
+            valid
+        );
+        let (cfg, migrated) = AppConfig::migrate_from_json_str(&ok_json).unwrap();
+        assert!(!migrated);
+        assert_eq!(cfg.continuous_listen_sec, *valid);
     }
 }

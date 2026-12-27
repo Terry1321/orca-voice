@@ -261,7 +261,7 @@ pub fn make_cmd_enroll_status(
     }
 }
 
-/// v6.1.2: Process WASAPI mic frames during 12-command personal DTW enrollment.
+/// v6.2.0: Process WASAPI mic frames during 11-navigation-command personal DTW enrollment.
 /// Strictly isolated from wake enrollment (`enrollment/commands/`)!
 #[allow(clippy::too_many_arguments)]
 pub fn process_cmd_enrollment_frame(

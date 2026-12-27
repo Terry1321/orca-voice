@@ -60,5 +60,5 @@
 ## 四、便携热更新包与隐私卫生契约
 
 - `scripts/package-portable-update.ps1` 产出便携热更包包含：`orcavoice-core.exe`、`OrcaVoice.exe`、`keywords.txt`（小冰小冰）、`keywords_cmd.txt`、`apply-portable-update.ps1`、`SHA256SUMS.txt`；
-- `scripts/apply-portable-update.ps1` 严格先全量 SHA-256 验签、备份旧二进制、再覆盖更新，**100% 保留 `settings.json`、`enrollment\`、`keywords_custom.txt`、`api_key.dpapi` 与图标**（仅当现有 `keywords_wake.txt` 缺失、仍为旧版非 `@小冰小冰` 词表或显式 `-UpdateKeywords` 时备份并升级唤醒词表）；
+- `scripts/apply-portable-update.ps1` 严格先全量 SHA-256 验签、备份旧二进制、再覆盖更新，**100% 保留 `settings.json`、`enrollment\`、`keywords_custom.txt`、`api_key.dpapi` 与图标**（以 `-Encoding UTF8` 读取现有 `keywords_wake.txt`，仅当缺失、仍为旧版非 `@小冰小冰` 词表或显式 `-UpdateKeywords` 时备份并升级唤醒词表；老机器如需同步将新逃生词 `@退出小冰` 写入基础 `keywords_cmd.txt` 可加 `-UpdateKeywords`，不加时 Rust 状态白名单仍严格封堵旧词表中的 `@说完了/@发送`）；
 - 全仓所有 `.rs`/`.cs` 源文件物理行数严格 `<= 1200` 行；全仓严禁私密机器人名、公司名、真实 UUID、本地绝对路径与禁止二进制文件。

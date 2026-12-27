@@ -16,8 +16,54 @@ pub fn has_negation_or_edit_intent(text: &str) -> bool {
         "别查", "不查", "别跳", "不跳", "别往", "别向", "别翻", "别滚", "不往", "不向",
         "不翻", "不滚", "别回", "不回", "不用回", "不上", "不下", "别上", "别下", "不要上",
         "不要下", "不到", "别到", "不用滚", "别换", "不换", "不用换", "不用切",
+        "别确认", "不确认", "不用确认", "别确定", "不确定", "不用确定", "先不", "暂不",
+        "不用发", "没确认", "还没", "是否", "要不要", "能不能", "可以吗", "好吗",
     ];
     BLOCKERS.iter().any(|w| norm.contains(w))
+}
+
+/// v6.2.0 P1-2: Strict negation / question / uncertainty guard for irreversible confirm-send.
+/// Rejects raw `?`/`？`, `has_negation_or_edit_intent`, and ANY negation/question char (`不/别/没/未/暂/吗/么/呢/否`).
+pub fn has_confirm_send_blocker(raw_text: &str) -> bool {
+    if raw_text.contains('?') || raw_text.contains('？') {
+        return true;
+    }
+    if has_negation_or_edit_intent(raw_text) {
+        return true;
+    }
+    let norm = strip_punct_and_space(raw_text);
+    norm.chars()
+        .any(|c| matches!(c, '不' | '别' | '没' | '未' | '暂' | '吗' | '么' | '呢' | '否'))
+}
+
+/// v6.2.0 P1-2: Strict affirmative structure check for full 4-char `确认发送` (and exact 4-char synonyms).
+/// Accepts optional short polite prefix (<= 2 chars, e.g. `好的/好/嗯/请/直接`) + 4-char core + optional `吧`,
+/// while strictly rejecting all negations, questions, trailing clauses, or bare 2-char `发送`.
+pub fn is_clean_affirmative_confirm_send(raw_text: &str) -> bool {
+    if has_confirm_send_blocker(raw_text) {
+        return false;
+    }
+    let norm = strip_punct_and_space(raw_text);
+    let char_len = norm.chars().count();
+    if !(4..=8).contains(&char_len) {
+        return false;
+    }
+    let body = norm
+        .strip_suffix('吧')
+        .or_else(|| norm.strip_suffix('啊'))
+        .or_else(|| norm.strip_suffix('呀'))
+        .unwrap_or(&norm);
+    const CONFIRM_SEND_CORES: &[&str] = &[
+        "确认发送", "确定发送", "确认回复", "确定回复", "确认提交",
+    ];
+    for core in CONFIRM_SEND_CORES {
+        if let Some(prefix) = body.strip_suffix(core) {
+            if prefix.chars().count() <= 2 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Extract all distinct digits `0..=6` mentioned in a normalized Chinese utterance.
@@ -871,13 +917,8 @@ pub fn parse_spoken_card_command_with_bots(
 
     // 4) ConfirmingNeedsYouReply / PreviewConfirm actions (v6.2.0 STRICT: ALL bots require full 4-char 「确认发送」!)
     if matches!(state, "confirming_needs_you_reply" | "preview_confirm") {
-        if !has_negation_or_edit_intent(&norm) && norm.chars().count() <= 8 {
-            const CONFIRM_SEND_CORES: &[&str] = &[
-                "确认发送", "确定发送", "确认回复", "确定回复", "确认提交",
-            ];
-            if CONFIRM_SEND_CORES.iter().any(|c| norm.contains(c)) {
-                return Some("确认发送".to_string());
-            }
+        if is_clean_affirmative_confirm_send(text) {
+            return Some("确认发送".to_string());
         }
         if matches!(
             norm.as_str(),

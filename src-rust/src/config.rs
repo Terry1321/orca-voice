@@ -13,6 +13,19 @@ pub fn sanitize_continuous_listen_sec(sec: u64) -> u64 {
     }
 }
 
+/// P1-3: Tolerant deserializer for `continuous_listen_sec` so negative numbers, strings, nulls,
+/// or out-of-range integers NEVER fail whole-config deserialization and wipe user settings!
+fn deserialize_continuous_listen_sec<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = serde_json::Value::deserialize(deserializer)?;
+    Ok(val
+        .as_u64()
+        .map(sanitize_continuous_listen_sec)
+        .unwrap_or(DEFAULT_CONTINUOUS_LISTEN_SEC))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -62,6 +75,7 @@ pub struct AppConfig {
 
     pub dedup_window_sec: u64,
     /// v6.2.0: Car-style continuous conversation standby window in seconds (`0 | 10 | 15 | 30`, default `30`).
+    #[serde(deserialize_with = "deserialize_continuous_listen_sec")]
     pub continuous_listen_sec: u64,
     pub llm_idle_unload_sec: u64,
     pub llm_threads: u32,
@@ -276,16 +290,35 @@ impl AppConfig {
     }
 
     /// Smoothly migrate legacy v5 (or older) JSON into v6 while preserving user preferences.
+    /// P1-3: Repairs invalid/negative/non-integer `continuous_listen_sec` in-place BEFORE deserializing
+    /// so malformed values NEVER wipe other user settings and always get healed back to disk.
     pub fn migrate_from_json_str(text: &str) -> Result<(Self, bool), String> {
-        let old_val: serde_json::Value =
+        let mut old_val: serde_json::Value =
             serde_json::from_str(text).map_err(|e| format!("parse settings.json: {}", e))?;
         let ver = old_val
             .get("config_version")
             .and_then(|v| v.as_u64())
             .unwrap_or(0) as u32;
 
-        let mut cfg = serde_json::from_str::<Self>(text).unwrap_or_else(|_| Self::default());
         let mut migrated = false;
+        if let Some(obj) = old_val.as_object_mut() {
+            if let Some(raw_cont) = obj.get("continuous_listen_sec") {
+                let valid = raw_cont
+                    .as_u64()
+                    .map(|n| matches!(n, 0 | 10 | 15 | 30))
+                    .unwrap_or(false);
+                if !valid {
+                    obj.insert(
+                        "continuous_listen_sec".to_string(),
+                        serde_json::json!(DEFAULT_CONTINUOUS_LISTEN_SEC),
+                    );
+                    migrated = true;
+                }
+            }
+        }
+
+        let mut cfg =
+            serde_json::from_value::<Self>(old_val.clone()).unwrap_or_else(|_| Self::default());
 
         if ver < CURRENT_CONFIG_VERSION {
             migrated = true;
@@ -454,7 +487,13 @@ pub fn build_merged_cmd_keywords_file(
         let _ = fs::create_dir_all(parent);
     }
     let content = format!("{}\n", merged_lines.join("\n"));
-    fs::write(merged_out_path, content)
-        .map_err(|e| format!("write merged keywords {:?}: {}", merged_out_path, e))?;
+    let tmp_path = merged_out_path.with_extension("txt.tmp");
+    fs::write(&tmp_path, content)
+        .map_err(|e| format!("write temp merged keywords {:?}: {}", tmp_path, e))?;
+    if merged_out_path.exists() {
+        let _ = fs::remove_file(merged_out_path);
+    }
+    fs::rename(&tmp_path, merged_out_path)
+        .map_err(|e| format!("commit merged keywords {:?}: {}", merged_out_path, e))?;
     Ok((merged_out_path.to_path_buf(), added))
 }

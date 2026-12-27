@@ -133,7 +133,7 @@ if ($verified.ContainsKey("keywords.txt")) {
         Copy-Item -LiteralPath $verified["keywords.txt"] -Destination $wakeDst -Force
         Write-Host "  Installed wake keywords -> $wakeDst" -ForegroundColor Green
     } else {
-        $existingWake = Get-Content -LiteralPath $wakeDst -Raw -ErrorAction SilentlyContinue
+        $existingWake = Get-Content -LiteralPath $wakeDst -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
         if ($UpdateKeywords -or ([string]::IsNullOrEmpty($existingWake)) -or ($existingWake -notmatch '@小冰小冰')) {
             $shouldUpdateWake = $true
         }
