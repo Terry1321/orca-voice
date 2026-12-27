@@ -1,9 +1,10 @@
-use crate::app_retry::{resolve_retry, RETRY_SOURCE};
+use crate::app_retry::{resolve_retry, FinishedRetry, RETRY_SOURCE};
 use crate::app_switch::{SwitchCatalog, CONTACT_REJECTED_CMD};
 use crate::audio::{load_wav_16k, FRAME_SAMPLES};
 use crate::audio_pipeline::{AudioAction, AudioPipeline, AudioPipelineContext};
 use crate::config::AppConfig;
 use crate::e2e_harness::default_eval_bots;
+use crate::orca_cli::BotEntry;
 use crate::ordinal_eval::room_noise;
 use crate::sensevoice::LazySenseVoiceManager;
 use crate::state_machine::VoiceState;
@@ -96,13 +97,22 @@ pub fn run_app_switch_audio(
                     {
                         got.push((keyword, source));
                     }
+                    if let Some(done) = pipe.take_ready_app_retry() {
+                        let cat = &pipe.switch_catalog;
+                        if let Some(cmd) = resolve_retry(&done.text, &done.retry, cat, &bots) {
+                            got.push((cmd, RETRY_SOURCE));
+                        }
+                    }
                     if let Some(retry) = pipe.take_app_retry() {
                         let started = Instant::now();
                         let text = second.transcribe(&retry.samples)?;
                         slowest_retry = slowest_retry.max(started.elapsed());
-                        if let Some(cmd) = resolve_retry(&text, &retry, &pipe.switch_catalog, &bots) {
-                            got.push((cmd, RETRY_SOURCE));
-                        }
+                        pipe.park_app_retry(FinishedRetry {
+                            epoch: 0,
+                            retry,
+                            text,
+                            started,
+                        });
                     }
                 }
                 let ours = got
@@ -152,6 +162,87 @@ pub fn run_app_switch_audio(
         return Err(format!(
             "APP SWITCH FAIL: wrong={wrong}, recall={hits}/{total} (min {MIN_HITS}), never recognised={never:?}"
         ));
+    }
+    run_corrections(pipe, second, &bots)
+}
+
+/// CE-V63-8: the user says a phrase that needs the second transcription, then takes it back. A result
+/// that arrives while the correction is being spoken, or later, must never switch. One that arrives
+/// before the correction starts is allowed to: nothing had been taken back yet.
+fn run_corrections(
+    pipe: &mut AudioPipeline,
+    second: &mut LazySenseVoiceManager,
+    bots: &[BotEntry],
+) -> Result<(), String> {
+    const LEAD: usize = 6400;
+    let dir = AppConfig::test_audio_dir().join("app_switch");
+    let ctx = AudioPipelineContext {
+        state: VoiceState::CommandPalette,
+        settings_visible: false,
+        fallback_asr_recording: false,
+        enroll_profile: None,
+        cmd_enroll_profile: None,
+        high_risk_confirm: false,
+        bots,
+    };
+    let mut now = Instant::now() + Duration::from_secs(600);
+    let (mut runs, mut asked, mut void, mut early, mut failed) = (0, 0, 0, 0, 0);
+    for first in ["switch_orca_normal", "show_desktop_normal", "switch_doc_normal"] {
+        for second_wav in ["neg_dont_switch_browser_normal", "neg_dont_open_wechat_normal"] {
+            for delay_frames in (0..=130).step_by(6) {
+                pipe.reset_for_state_change(true);
+                let load = |name: &str| load_wav_16k(&dir.join(format!("{name}.wav")).to_string_lossy());
+                let mut samples = room_noise(LEAD, 0.0002, 31);
+                samples.extend(load(first)?);
+                samples.extend(room_noise(19200, 0.00015, 32));
+                let correction = load(second_wav)?;
+                // The file starts with a little silence; the voice itself starts here.
+                let voice = correction.iter().position(|s| s.abs() > 0.01).unwrap_or(0);
+                let spoken_from = (samples.len() + voice) / FRAME_SAMPLES;
+                samples.extend(correction);
+                samples.extend(room_noise(32000, 0.00015, 33));
+                let (mut requested, mut switched) = (false, false);
+                let mut waiting: Option<(usize, FinishedRetry)> = None;
+                for (i, chunk) in samples.chunks(FRAME_SAMPLES).enumerate() {
+                    let mut frame = chunk.to_vec();
+                    frame.resize(FRAME_SAMPLES, 0.0);
+                    now += Duration::from_millis(32);
+                    if waiting.as_ref().is_some_and(|(due, _)| i >= *due) {
+                        if let Some((_, done)) = waiting.take() {
+                            pipe.park_app_retry(done);
+                        }
+                    }
+                    let out = pipe.process_audio_frame(&frame, now, &ctx);
+                    let mut fired = matches!(&out.action, AudioAction::CardCommand { keyword, .. }
+                        if keyword.starts_with("软件:"));
+                    if let Some(done) = pipe.take_ready_app_retry() {
+                        fired |= resolve_retry(&done.text, &done.retry, &pipe.switch_catalog, bots)
+                            .is_some();
+                    }
+                    switched |= fired;
+                    if fired && i >= spoken_from {
+                        failed += 1;
+                        println!("  [Correction] {first} -> {second_wav} delay={delay_frames} SWITCHED {} frames into the correction", i - spoken_from);
+                    }
+                    if let Some(retry) = pipe.take_app_retry() {
+                        requested |= i < spoken_from;
+                        let started = Instant::now();
+                        let text = second.transcribe(&retry.samples)?;
+                        let done = FinishedRetry { epoch: 0, retry, text, started };
+                        waiting = Some((i + 1 + delay_frames, done));
+                    }
+                }
+                runs += 1;
+                // Phrases the main path understood never ask for a second opinion.
+                asked += usize::from(requested);
+                early += usize::from(requested && switched);
+                void += usize::from(requested && !switched);
+            }
+        }
+    }
+    println!("  [Correction Summary] runs={runs}, second_opinions={asked}, voided={void}, before_correction={early}, wrong={failed}");
+    if failed > 0 || (asked > 0 && (void == 0 || early == 0)) {
+        return Err(format!("CORRECTION FAIL: wrong={failed}, voided={void}, early={early}"));
     }
     Ok(())
 }

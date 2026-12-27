@@ -25,6 +25,9 @@ pub const SWITCH_STATES: [&str; 3] = [
     "reading_orca_chat",
     "choosing_bot_to_open",
 ];
+const VETO_CHARS: &[char] = &[
+    '别', '不', '没', '甭', '勿', '未', '莫', '休', '否', '吗', '么', '呢',
+];
 const FILLERS: &[&str] = &["请帮我", "帮我", "给我", "我要", "我想", "请"];
 const APP_VERBS: &[&str] = &["切换到", "打开", "切到", "切回", "换到", "切"];
 /// What the streaming ASR tends to write for a clipped 「切」; only valid with a matching KWS hit.
@@ -174,6 +177,22 @@ impl SwitchCatalog {
     /// Whole-utterance match on a strong alias. `None` when nothing or more than one target fits.
     pub fn match_app_phrase(&self, text: &str) -> Option<&AppTarget> {
         self.match_noun(&app_nouns(text)?)
+    }
+
+    /// Any negation or question character stops an app switch, whatever follows it: the streaming model
+    /// often garbles the rest (「别现事桌面」). Only a configured alias may contain such a character.
+    pub fn is_vetoed(&self, raw: &str) -> bool {
+        if has_question_or_negation(raw) {
+            return true;
+        }
+        let mut norm = normalize_name(raw);
+        for alias in self.targets.iter().flat_map(|t| &t.aliases) {
+            let alias = normalize_name(alias);
+            if alias.contains(VETO_CHARS) {
+                norm = norm.replace(&alias, "");
+            }
+        }
+        norm.contains(VETO_CHARS)
     }
 
     fn match_noun(&self, nouns: &AppNouns) -> Option<&AppTarget> {
@@ -378,13 +397,19 @@ fn strip_particle(s: &str) -> &str {
     s.strip_suffix(['吧', '啊', '呀']).unwrap_or(s)
 }
 
+/// 「别」/「不要」 said on its own: what follows after a short pause is probably still negated.
+pub fn is_lone_negation(text: &str) -> bool {
+    let norm = normalize_name(text);
+    norm.chars().count() <= 3 && norm.contains(['别', '不', '没', '甭', '勿', '莫'])
+}
+
 pub fn starts_with_app_verb(text: &str) -> bool {
     let norm = normalize_name(text);
     let body = strip_filler(&norm);
     APP_VERBS.iter().any(|v| body.starts_with(v))
 }
 
-pub fn has_question_or_negation(raw: &str) -> bool {
+fn has_question_or_negation(raw: &str) -> bool {
     raw.contains(['?', '？']) || has_negation_or_edit_intent(raw)
 }
 
@@ -494,6 +519,9 @@ pub fn arbitrate_switch(
         _ => {}
     }
 
+    if catalog.is_vetoed(asr_text) {
+        return SwitchArbitration::Pass;
+    }
     let nouns = match app_nouns(asr_text) {
         Some(n) => n,
         None => return SwitchArbitration::Pass,

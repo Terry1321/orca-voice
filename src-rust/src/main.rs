@@ -320,21 +320,8 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                         }
                     }
                 },
-                BgEvent::AppRetryFinished {
-                    epoch,
-                    retry,
-                    text,
-                    started,
-                } => app_retry::apply_app_retry(
-                    &mut sm,
-                    &mut pipeline,
-                    &session_epoch,
-                    &ipc,
-                    epoch,
-                    &retry,
-                    &text,
-                    started,
-                ),
+                // Applied later, once the audio loop has seen that nobody is speaking.
+                BgEvent::AppRetryFinished(done) => pipeline.park_app_retry(done),
             }
         }
 
@@ -399,6 +386,18 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                     };
                     let out = pipeline.process_audio_frame(&frame, now, &ctx);
                     vad_speech_active = out.vad_speech;
+                    if let Some(done) = pipeline
+                        .take_ready_app_retry()
+                        .filter(|_| matches!(out.action, AudioAction::None))
+                    {
+                        app_retry::apply_app_retry(
+                            &mut sm,
+                            &mut pipeline,
+                            &session_epoch,
+                            &ipc,
+                            &done,
+                        );
+                    }
                     if let Some(retry) = pipeline.take_app_retry() {
                         app_retry::spawn_app_retry(
                             Arc::clone(&sv_mgr),

@@ -446,7 +446,7 @@ impl LazySenseVoiceManager {
         self.engine.is_some()
     }
 
-    pub fn transcribe(&mut self, samples_16k: &[f32]) -> Result<String, String> {
+    pub fn ensure_loaded(&mut self) -> Result<(), String> {
         let t0 = Instant::now();
         if self.engine.is_none() {
             let eng = OfflineSenseVoiceAsr::new(
@@ -462,6 +462,11 @@ impl LazySenseVoiceManager {
             self.engine = Some(eng);
         }
         self.last_used = Some(Instant::now());
+        Ok(())
+    }
+
+    pub fn transcribe(&mut self, samples_16k: &[f32]) -> Result<String, String> {
+        self.ensure_loaded()?;
         let dec_t0 = Instant::now();
         let text = self
             .engine

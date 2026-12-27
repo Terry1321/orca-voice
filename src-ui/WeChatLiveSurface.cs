@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows.Automation;
 
 namespace OrcaVoiceV5 {
@@ -65,6 +66,7 @@ namespace OrcaVoiceV5 {
         private const uint LEFT_DOWN = 0x0002, LEFT_UP = 0x0004, RIGHT_DOWN = 0x0008, RIGHT_UP = 0x0010;
         private const int SM_SWAPBUTTON = 23, SM_XVIRTUALSCREEN = 76, SM_YVIRTUALSCREEN = 77, SM_CXVIRTUALSCREEN = 78, SM_CYVIRTUALSCREEN = 79;
         private const uint GA_ROOT = 2;
+        private const int AutomationLimitMs = 700;
         private const ushort VK_LCONTROL = 0xA2, SCAN_LCONTROL = 0x1D;
         private const ushort VK_V = 0x56, SCAN_V = 0x2F;
         private const ushort VK_ESCAPE = 0x1B, SCAN_ESCAPE = 0x01;
@@ -77,6 +79,7 @@ namespace OrcaVoiceV5 {
         private readonly double _scale;
         private readonly bool _useAutomation;
         private ClipboardBackup _clipboard;
+        private bool _pressed;
 
         internal WeChatLiveSurface(IntPtr main, SwitchStep step) {
             _main = main;
@@ -85,7 +88,8 @@ namespace OrcaVoiceV5 {
                 throw new SwitchStopException("capture_failed", "无法读取微信窗口位置，已停止");
             }
             _scale = AppWindowBridge.DpiScale(main);
-            _useAutomation = HasAutomationSearch(AutomationLines());
+            // A slow or hanging UI Automation tree only costs its time limit; OCR takes over.
+            _useAutomation = HasAutomationSearch(AutomationLines() ?? new List<ScreenLine>());
             UiLogger.Info("WeChatContact", "text source=" + (_useAutomation ? "uia" : "ocr"));
         }
 
@@ -111,7 +115,11 @@ namespace OrcaVoiceV5 {
         private List<ScreenLine> Read(Func<Bitmap, List<ScreenLine>> ocr) {
             _step.Check();
             RequireSameWindow();
-            if (_useAutomation) return AutomationLines();
+            if (_useAutomation) {
+                var lines = AutomationLines();
+                if (lines == null) throw new SwitchStopException("uia_timeout", "读取微信窗口超时，已停止");
+                return lines;
+            }
             using (var image = WeChatVision.Capture(_main, _rect.Right - _rect.Left, _rect.Bottom - _rect.Top)) {
                 return ocr(image);
             }
@@ -141,8 +149,28 @@ namespace OrcaVoiceV5 {
             return lines.Count > 3 && WeChatSearchLogic.FindSearchBox(lines) != null;
         }
 
-        /// <summary>Empty when WeChat does not expose its content.</summary>
+        /// <summary>Null when the walk took too long: it cannot be interrupted, so it is left behind.</summary>
         private List<ScreenLine> AutomationLines() {
+            return RunLimited(WalkAutomation, AutomationLimitMs);
+        }
+
+        internal static T RunLimited<T>(Func<T> work, int limitMs) where T : class {
+            T result = null;
+            var worker = new Thread(() => {
+                try {
+                    Volatile.Write(ref result, work());
+                } catch (Exception ex) {
+                    UiLogger.Warn("WeChatContact", "automation read failed: " + ex.GetType().Name);
+                }
+            });
+            worker.IsBackground = true;
+            worker.Start();
+            worker.Join(limitMs);
+            return Volatile.Read(ref result);
+        }
+
+        /// <summary>Empty when WeChat does not expose its content.</summary>
+        private List<ScreenLine> WalkAutomation() {
             var lines = new List<ScreenLine>();
             try {
                 var root = AutomationElement.FromHandle(_main);
@@ -213,7 +241,17 @@ namespace OrcaVoiceV5 {
                 Key(VK_V, SCAN_V, false),
                 Key(VK_V, SCAN_V, true),
                 Key(VK_LCONTROL, SCAN_LCONTROL, true)
-            }, null);
+            }, RequireUntouchedSearchBox);
+        }
+
+        /// <summary>
+        /// Last check before the paste. WeChat may not expose its text cursor, so any key or mouse button
+        /// pressed since the search box was clicked counts as "the focus may be elsewhere".
+        /// </summary>
+        private void RequireUntouchedSearchBox() {
+            if (_pressed || !CursorInSearchZoneOrHidden()) {
+                throw new SwitchStopException("search_unverified", "操作期间焦点可能已离开微信搜索框，已停止");
+            }
         }
 
         public void RestoreClipboard() {
@@ -227,6 +265,24 @@ namespace OrcaVoiceV5 {
         public void Pause(int ms) { _step.WaitUntil(() => false, ms); }
 
         public bool CursorMayBeInSearchBox() {
+            // Forget our own click; from here on every press is the user's.
+            AnyInputHeld();
+            _pressed = false;
+            return CursorInSearchZoneOrHidden();
+        }
+
+        /// <summary>Also remembers presses that were already released again (low bit).</summary>
+        private bool AnyInputHeld() {
+            bool held = false;
+            foreach (int key in HeldInputs) {
+                short state = GetAsyncKeyState(key);
+                if (state != 0) _pressed = true;
+                if ((state & 0x8000) != 0) held = true;
+            }
+            return held;
+        }
+
+        private bool CursorInSearchZoneOrHidden() {
             uint pid;
             uint thread = GetWindowThreadProcessId(_main, out pid);
             var gui = new GUITHREADINFO { cbSize = Marshal.SizeOf(typeof(GUITHREADINFO)) };
@@ -246,7 +302,7 @@ namespace OrcaVoiceV5 {
         }
 
         private void SendChecked(INPUT[] inputs, Action lastCheck) {
-            if (!_step.WaitUntil(() => !Array.Exists(HeldInputs, k => (GetAsyncKeyState(k) & 0x8000) != 0), 600)) {
+            if (!_step.WaitUntil(() => !AnyInputHeld(), 600)) {
                 throw new SwitchStopException("input_held", "请松开键盘和鼠标后重试");
             }
             _step.Check();

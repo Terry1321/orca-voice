@@ -71,6 +71,23 @@ namespace OrcaVoiceV5 {
                 var f = new FakeWeChat { BackupWorks = false };
                 Expect(f.Open("张三") == "clipboard_busy" && f.Log == "", f.Status + f.Log);
             });
+            Case("flow: a covered result row leaves no text behind", () => {
+                var f = new FakeWeChat { Results = { "联系人", "张三" }, RowCovered = true };
+                Expect(f.Open("张三") == "covered" && f.Log.EndsWith("restore,cancel", StringComparison.Ordinal), f.Status + f.Log);
+                Expect(!f.Message.Contains("清空"), f.Message);
+            });
+            Case("flow: text that cannot be cleared is mentioned", () => {
+                var f = new FakeWeChat { Results = { "搜一搜" }, CancelWorks = false };
+                Expect(f.Open("张三") == "not_found" && f.Message.Contains("请清空微信搜索框"), f.Status + f.Message);
+                f = new FakeWeChat { BoxLabel = "李工" };
+                Expect(f.Open("张三") == "search_box_missing" && f.Message.Contains("清空"), f.Status + f.Message);
+            });
+            Case("reading: a hanging window walk is abandoned in time", () => {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                Expect(WeChatLiveSurface.RunLimited(() => { System.Threading.Thread.Sleep(3000); return "late"; }, 100) == null, "late result used");
+                Expect(clock.ElapsedMilliseconds < 1500, "waited " + clock.ElapsedMilliseconds);
+                Expect(WeChatLiveSurface.RunLimited(() => "now", 1000) == "now", "lost result");
+            });
             Case("flow: names without two readable characters are refused", () => {
                 Expect(new FakeWeChat().Open("★") == "failed", "accepted");
             });
@@ -202,8 +219,8 @@ namespace OrcaVoiceV5 {
             internal readonly List<string> Sessions = new List<string>();
             internal readonly List<string> Results = new List<string>();
             internal string BoxLabel = "搜索", Title = "文件传输助手", OpensInstead;
-            internal bool CursorOk = true, PasteWorks = true, BackupWorks = true, Moving;
-            internal string Status = "";
+            internal bool CursorOk = true, PasteWorks = true, BackupWorks = true, CancelWorks = true, Moving, RowCovered;
+            internal string Status = "", Message = "";
             private readonly List<string> _log = new List<string>();
             private string _typed;
             private int _reads;
@@ -216,6 +233,7 @@ namespace OrcaVoiceV5 {
                     Status = "ok";
                 } catch (SwitchStopException ex) {
                     Status = ex.Status;
+                    Message = ex.Message;
                 }
                 return Status;
             }
@@ -235,6 +253,7 @@ namespace OrcaVoiceV5 {
             }
 
             public void Click(ScreenLine target) {
+                if (RowCovered && target.Text != BoxLabel) throw new SwitchStopException("covered", "");
                 _log.Add("click:" + target.Text);
                 if (target.Text == BoxLabel) return;
                 Title = OpensInstead ?? target.Text;
@@ -255,7 +274,10 @@ namespace OrcaVoiceV5 {
 
             public bool CursorMayBeInSearchBox() { return CursorOk; }
 
-            public void CloseSearch() { _log.Add("cancel"); }
+            public void CloseSearch() {
+                if (!CancelWorks) throw new SwitchStopException("focus_lost", "");
+                _log.Add("cancel");
+            }
 
             public void Pause(int ms) { }
         }

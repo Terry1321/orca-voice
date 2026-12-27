@@ -4,7 +4,7 @@
 //! already shipped SenseVoiceSmall on a background thread. Only an app switch may come out of it:
 //! never a contact, a bot, a send or a close.
 use crate::app_switch::{
-    arbitrate_switch, has_question_or_negation, is_app_command, normalize_name, starts_with_app_verb,
+    arbitrate_switch, is_app_command, is_lone_negation, normalize_name, starts_with_app_verb,
     SwitchArbitration, SwitchCatalog, SWITCH_STATES,
 };
 use crate::audio_pipeline::AudioPipeline;
@@ -38,13 +38,116 @@ pub struct AppRetry {
     pub samples: Vec<f32>,
 }
 
+/// A finished second transcription waiting to be applied.
+#[derive(Debug, Clone)]
+pub struct FinishedRetry {
+    pub epoch: u64,
+    pub retry: AppRetry,
+    pub text: String,
+    pub started: Instant,
+}
+
+/// Speech detection lags the voice by a few frames, so a result waits this long (8 x 32ms) in silence
+/// before it counts. Someone who has just started to speak is therefore always noticed first.
+pub const QUIET_FRAMES: u32 = 8;
+/// The speech detector needs a few frames to notice a voice. A frame this much louder than the room
+/// is not quiet, whatever the detector says.
+const LOUD_OVER_ROOM: f32 = 2.5;
+const MIN_ROOM_RMS: f32 = 0.00003;
+/// After a lone 「别」 the next sentence must not switch anything if it starts within this time.
+const NEGATION_HOLD: Duration = Duration::from_millis(1500);
+
+/// Decides whether a late result still belongs to the last thing the user said.
+#[derive(Debug, Default)]
+pub struct RetryGate {
+    seq: u64,
+    vad: bool,
+    loud: bool,
+    room_rms: Option<f32>,
+    hold_until: Option<Instant>,
+    held: bool,
+    parked: Option<(FinishedRetry, u32)>,
+}
+
+impl RetryGate {
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+
+    /// Everything requested before this moment is void.
+    pub fn invalidate(&mut self) {
+        self.seq += 1;
+        self.parked = None;
+    }
+
+    /// Once per audio frame, before anything else.
+    pub fn on_frame(&mut self, vad_speech: bool, raw_rms: f32) {
+        if vad_speech && !self.vad {
+            self.invalidate();
+        }
+        self.vad = vad_speech;
+        let room = self.room_rms.unwrap_or(raw_rms).max(MIN_ROOM_RMS);
+        self.loud = raw_rms > room * LOUD_OVER_ROOM;
+        if !vad_speech {
+            // Rises slowly enough not to mistake a voice for the room, yet follows a room that became
+            // louder, so steady noise cannot block results for good.
+            self.room_rms = Some((room * 0.95 + raw_rms * 0.05).min(room * 1.05));
+        }
+    }
+
+    /// The command recogniser opened a new sentence.
+    pub fn begin_sentence(&mut self, now: Instant) {
+        self.invalidate();
+        self.held = self.hold_until.take().is_some_and(|t| now <= t);
+    }
+
+    pub fn end_sentence(&mut self, text: &str, now: Instant) {
+        self.invalidate();
+        if is_lone_negation(text) {
+            self.hold_until = Some(now + NEGATION_HOLD);
+        }
+    }
+
+    /// The current sentence directly follows a lone negation.
+    pub fn is_held(&self) -> bool {
+        self.held
+    }
+
+    pub fn park(&mut self, done: FinishedRetry) {
+        if done.retry.seq == self.seq {
+            self.parked = Some((done, QUIET_FRAMES));
+        }
+    }
+
+    /// Once per frame after processing it. `busy`: a sentence is open or has unfinished text.
+    pub fn take_ready(&mut self, busy: bool) -> Option<FinishedRetry> {
+        if busy {
+            self.parked = None;
+            return None;
+        }
+        let sound = self.vad || self.loud;
+        let (_, left) = self.parked.as_mut()?;
+        if sound {
+            // The tail of the same sentence, a noise, or a voice the detector has not noticed yet;
+            // in the last case `on_frame` voids the result as soon as it does. Count from here.
+            *left = QUIET_FRAMES;
+            return None;
+        }
+        *left = left.saturating_sub(1);
+        if *left > 0 {
+            return None;
+        }
+        self.parked.take().map(|(done, _)| done)
+    }
+}
+
 /// The streaming text keeps its veto: a negation or question heard by either model stops the switch.
-pub fn worth_retry(heard: &str, state: &str, samples: usize) -> bool {
+pub fn worth_retry(heard: &str, state: &str, samples: usize, catalog: &SwitchCatalog) -> bool {
     let chars = normalize_name(heard).chars().count();
     SWITCH_STATES.contains(&state)
         && (1..=MAX_HEARD_CHARS).contains(&chars)
         && (MIN_SAMPLES..UTTERANCE_CAP_SAMPLES).contains(&samples)
-        && !has_question_or_negation(heard)
+        && !catalog.is_vetoed(heard)
 }
 
 /// `Some("软件:<id>")` only when the second transcript is a complete switch phrase.
@@ -55,7 +158,7 @@ pub fn resolve_retry(
     bots: &[BotEntry],
 ) -> Option<String> {
     let state = retry.state.as_str();
-    if !worth_retry(&retry.heard, state, retry.samples.len()) {
+    if !worth_retry(&retry.heard, state, retry.samples.len(), catalog) || catalog.is_vetoed(text) {
         return None;
     }
     if let SwitchArbitration::Command(cmd, _) =
@@ -71,6 +174,8 @@ pub fn resolve_retry(
 }
 
 /// Runs the slow model off the audio loop. Skipped while the model is busy, so requests never queue.
+/// The model is shared with fallback dictation: a request that went stale while the model was loading
+/// is dropped before decoding, so dictation only ever waits for the load it needs itself.
 pub fn spawn_app_retry(
     sv_mgr: Arc<Mutex<LazySenseVoiceManager>>,
     epoch: u64,
@@ -80,40 +185,46 @@ pub fn spawn_app_retry(
 ) {
     let started = Instant::now();
     std::thread::spawn(move || {
+        let current = || session_epoch.load(Ordering::SeqCst) == epoch;
         let result = match sv_mgr.try_lock() {
-            Ok(mut mgr) => mgr.transcribe(&retry.samples),
-            Err(_) => return,
+            Ok(mut mgr) if current() => mgr.ensure_loaded().and_then(|()| {
+                if current() {
+                    mgr.transcribe(&retry.samples).map(Some)
+                } else {
+                    Ok(None)
+                }
+            }),
+            _ => return,
         };
         match result {
-            Ok(text) if session_epoch.load(Ordering::SeqCst) == epoch => {
-                let _ = bg_tx.send(BgEvent::AppRetryFinished {
+            Ok(Some(text)) => {
+                let _ = bg_tx.send(BgEvent::AppRetryFinished(FinishedRetry {
                     epoch,
                     retry,
                     text,
                     started,
-                });
+                }));
             }
-            Ok(_) => {}
+            Ok(None) => {}
             Err(e) => logger::log_event("app_retry_unavailable", json!({ "error": e })),
         }
     });
 }
 
-/// Applies a finished second opinion if the user is still where they were when they spoke.
-#[allow(clippy::too_many_arguments)]
+/// Applies a second opinion released by `RetryGate::take_ready`, which already proved that nobody
+/// spoke since. The rest of the situation is checked again here.
 pub fn apply_app_retry(
     sm: &mut VoiceStateMachine,
     pipeline: &mut AudioPipeline,
     session_epoch: &AtomicU64,
     ipc: &IpcBroadcaster,
-    epoch: u64,
-    retry: &AppRetry,
-    text: &str,
-    started: Instant,
+    done: &FinishedRetry,
 ) {
-    if sm.epoch != epoch
+    let (retry, text, started) = (&done.retry, done.text.as_str(), done.started);
+    if sm.epoch != done.epoch
+        || session_epoch.load(Ordering::SeqCst) != done.epoch
         || sm.state != retry.state
-        || !pipeline.is_latest_utterance(retry.seq)
+        || !pipeline.is_idle_since(retry.seq)
         || started.elapsed() > MAX_AGE
     {
         return;

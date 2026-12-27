@@ -1,4 +1,6 @@
-use crate::app_retry::{worth_retry, AppRetry, UTTERANCE_CAP_SAMPLES};
+use crate::app_retry::{
+    worth_retry, AppRetry, FinishedRetry, RetryGate, UTTERANCE_CAP_SAMPLES,
+};
 use crate::app_switch::{arbitrate_switch, SwitchArbitration, SwitchCatalog};
 use crate::audio::{AudioChunkStats, SmoothHoldAgc, FRAME_SAMPLES};
 use crate::card_arbitration::{
@@ -142,7 +144,7 @@ pub struct AudioPipeline {
     pub switch_catalog: Arc<SwitchCatalog>,
     /// v6.3.0: an unmatched short utterance waiting for the second transcription.
     app_retry: Option<AppRetry>,
-    utterance_seq: u64,
+    retry_gate: RetryGate,
     cmd_utterance_buf: Vec<f32>,
     cmd_speech_peak_rms: f32,
     listening_kws_muted_until: Option<Instant>,
@@ -195,7 +197,7 @@ impl AudioPipeline {
             pending_app_kws: None,
             switch_catalog: Arc::new(SwitchCatalog::default()),
             app_retry: None,
-            utterance_seq: 0,
+            retry_gate: RetryGate::default(),
             cmd_utterance_buf: Vec::with_capacity(16000 * 3),
             cmd_speech_peak_rms: 0.0,
             listening_kws_muted_until: None,
@@ -224,13 +226,24 @@ impl AudioPipeline {
         self.app_retry.take()
     }
 
-    pub fn is_latest_utterance(&self, seq: u64) -> bool {
-        self.utterance_seq == seq
+    pub fn park_app_retry(&mut self, done: FinishedRetry) {
+        self.retry_gate.park(done);
+    }
+
+    /// Call after every processed frame.
+    pub fn take_ready_app_retry(&mut self) -> Option<FinishedRetry> {
+        let busy = self.cmd_in_speech || !self.last_caption_text.is_empty();
+        self.retry_gate.take_ready(busy)
+    }
+
+    /// Nothing was said after utterance `seq` and nobody is speaking now.
+    pub fn is_idle_since(&self, seq: u64) -> bool {
+        self.retry_gate.seq() == seq && !self.cmd_in_speech && self.last_caption_text.is_empty()
     }
 
     pub fn reset_for_state_change(&mut self, reset_agc: bool) {
         self.app_retry = None;
-        self.utterance_seq += 1;
+        self.retry_gate.invalidate();
         self.vad.reset();
         self.kws_cmd.reset_stream();
         if let Some(ref mut asr) = self.asr_live {
@@ -350,6 +363,7 @@ impl AudioPipeline {
         self.vad.accept_waveform(&vad_frame);
         let vad_sp = self.vad.is_speech_detected();
         self.vad.drain_segments();
+        self.retry_gate.on_frame(vad_sp, stats.raw_rms);
 
         if !vad_sp {
             self.ema_noise_rms =
@@ -763,6 +777,7 @@ impl AudioPipeline {
             if !self.cmd_in_speech {
                 self.cmd_in_speech = true;
                 self.cmd_flushed_idle = false;
+                self.retry_gate.begin_sentence(now);
                 self.clear_pending_card_state();
                 for rf in &self.standby_raw_preroll {
                     self.cmd_utterance_buf.extend_from_slice(rf);
@@ -922,6 +937,10 @@ impl AudioPipeline {
             String::new()
         };
 
+        if tail_flushed {
+            self.app_retry = None;
+            self.retry_gate.end_sentence(&final_utterance, now);
+        }
         if tail_flushed && cooldown_ok {
             let pend_ords = std::mem::take(&mut self.pending_ordinal_kws);
             let pend_bots = std::mem::take(&mut self.pending_bot_kws);
@@ -935,8 +954,6 @@ impl AudioPipeline {
             self.cmd_speech_peak_rms = 0.0;
 
             let pend_app = self.pending_app_kws.take();
-            self.app_retry = None;
-            self.utterance_seq += 1;
             let switch_arb = arbitrate_switch(
                 &final_utterance,
                 pend_app.as_deref(),
@@ -944,6 +961,13 @@ impl AudioPipeline {
                 &self.switch_catalog,
                 ctx.bots,
             );
+            // 「别」 … pause … 「切浏览器」: the second half alone must not act.
+            let switch_arb = match switch_arb {
+                SwitchArbitration::Command(..) if self.retry_gate.is_held() => {
+                    SwitchArbitration::Block
+                }
+                other => other,
+            };
             let switch_blocked = switch_arb == SwitchArbitration::Block;
             let mut arb = match switch_arb {
                 SwitchArbitration::Command(cmd, src) => CardArbitrationOutcome::Command(cmd, src),
@@ -1032,10 +1056,16 @@ impl AudioPipeline {
                 }
                 CardArbitrationOutcome::None => {
                     if !switch_blocked
-                        && worth_retry(&final_utterance, state_str, utter_pcm.len())
+                        && !self.retry_gate.is_held()
+                        && worth_retry(
+                            &final_utterance,
+                            state_str,
+                            utter_pcm.len(),
+                            &self.switch_catalog,
+                        )
                     {
                         self.app_retry = Some(AppRetry {
-                            seq: self.utterance_seq,
+                            seq: self.retry_gate.seq(),
                             state: ctx.state,
                             heard: final_utterance,
                             kws: pend_app,

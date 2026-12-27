@@ -273,7 +273,7 @@ powershell -ExecutionPolicy Bypass -File .\apply-portable-update.ps1
 
 - `wechat_contacts.json`：参考 `config/wechat_contacts.example.json`。`wechat_name` 必须与微信备注名或群名完全一致，`aliases` 是口头称呼。语音识别常写成同音字，识别不中时看字幕写成了什么，把那个写法加进 `aliases`。没有此文件时，会只读兼容 `%LOCALAPPDATA%\DailyActivity\contacts-rules.json`（若存在）；都没有则不响应找人口令。想两份一起用，在自己的文件里加 `"merge_daily_activity": true`；同一个称呼对应两个人时会拒绝。
 - `app_targets.json`：参考 `config/app_targets.example.json`。相同 `id`（`wechat / browser / orca / wps / desktop`）覆盖内置项，新 `id` 需要 `aliases` 与 `processes`。
-- 识别提示：「打开X」比两三个字的「切X」更快。流式模型没听清的短句（如「切欧卡」「打开 WPS」）会用本机 SenseVoiceSmall 再听一遍，首次加载约需 1~4 秒，之后约 0.1 秒。
+- 识别提示：「打开X」比两三个字的「切X」更快。流式模型没听清的短句（如「切欧卡」「打开 WPS」）会用本机 SenseVoiceSmall 再听一遍，首次加载约需 1~4 秒，之后约 0.1 秒；期间再次开口，这次复听就作废。句子里带「别、不、没、吗」等字时不会切换软件。
 - 微信找人需要 Windows 已安装中文（简体）文字识别组件（中文系统默认自带），并且微信主窗口已登录、没有被其他窗口挡住。备注名里笔画极少的字（如「一」）可能认不出，这时会提示未找到，不会误点。
 
 ---

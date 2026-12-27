@@ -43,7 +43,7 @@ namespace OrcaVoiceV5 {
             var top = s.ReadTop(name, false);
             var box = WeChatSearchLogic.FindSearchBox(top) ?? WeChatSearchLogic.FindSearchBox(s.ReadTop(name, true));
             if (box == null) {
-                throw new SwitchStopException("search_box_missing", "未识别到微信搜索框，已取消以防误操作");
+                throw new SwitchStopException("search_box_missing", "未识别到微信搜索框，已取消以防误操作；框内如有文字请先清空");
             }
             if (WeChatSearchLogic.TitleMatches(top, box, name)) return;
 
@@ -74,10 +74,16 @@ namespace OrcaVoiceV5 {
                 s.RestoreClipboard();
             }
             // Without this proof no further key is pressed either: nobody knows where the text went.
-            if (!typed) throw new SwitchStopException("search_unverified", "未能确认微信搜索框内容，已停止，请核对微信");
+            if (!typed) throw new SwitchStopException("search_unverified", "未能确认微信搜索框内容，已停止，请清空微信搜索框后重试");
 
-            var row = WaitForResult(s, box, name);
-            s.Click(row);
+            try {
+                var row = WaitForResult(s, box, name);
+                s.Click(row);
+            } catch (SwitchStopException stop) {
+                // Leftover text would hide the search label and block every later request.
+                if (TryCloseSearch(s)) throw;
+                throw new SwitchStopException(stop.Status, stop.Message + "；请清空微信搜索框");
+            }
             if (!WaitForTitle(s, box, name)) {
                 throw new SwitchStopException("title_unverified", "已点开搜索结果，但未能核实聊天标题，请核对");
             }
@@ -94,11 +100,20 @@ namespace OrcaVoiceV5 {
                 if (state == RowMatch.Unique && WeChatSearchLogic.SamePlace(row, last)) return row;
                 last = row;
             }
-            s.CloseSearch();
             if (state == RowMatch.Ambiguous) {
                 throw new SwitchStopException("ambiguous", "微信里有多个「" + name + "」，请手动选择");
             }
             throw new SwitchStopException("not_found", "未在微信搜索结果中找到「" + name + "」");
+        }
+
+        /// <summary>Only called after the box was seen to hold the name. Refused by the usual checks if the user moved on.</summary>
+        private static bool TryCloseSearch(IWeChatSurface s) {
+            try {
+                s.CloseSearch();
+                return true;
+            } catch (SwitchStopException) {
+                return false;
+            }
         }
 
         private static bool WaitForTitle(IWeChatSurface s, ScreenLine box, string name) {

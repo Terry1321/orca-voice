@@ -1,5 +1,7 @@
 //! CE-V63-1..6 (docs/V63_APP_SWITCH_CONTRACT.md §四).
-use crate::app_retry::{resolve_retry, worth_retry, AppRetry};
+use crate::app_retry::{
+    resolve_retry, worth_retry, AppRetry, FinishedRetry, RetryGate, QUIET_FRAMES,
+};
 use crate::app_switch::{
     arbitrate_switch, builtin_targets, merge_app_targets, SwitchArbitration, SwitchCatalog,
     CONTACT_REJECTED_CMD, CONTACT_REJECTED_HINT,
@@ -275,9 +277,172 @@ fn ce_v63_7_second_opinion_only_switches_apps() {
     ] {
         assert_eq!(ask(heard, Some("软件:browser"), palette, text), None, "{heard} / {text}");
     }
-    assert!(worth_retry("切文", "command_palette", 16000));
-    assert!(!worth_retry("切文", "command_palette", 16000 * 3), "clipped recording");
-    assert!(!worth_retry("今天下午的会议改到几点", "command_palette", 16000));
+    let worth = |heard: &str, samples| worth_retry(heard, "command_palette", samples, &catalog());
+    assert!(worth("切文", 16000));
+    assert!(!worth("切文", 16000 * 3), "clipped recording");
+    assert!(!worth("今天下午的会议改到几点", 16000));
+}
+
+/// CE-V63-9: a negation heard by either model stops the switch, whatever the rest was garbled into.
+#[test]
+fn ce_v63_9_any_negation_vetoes_app_switch() {
+    let bots = default_eval_bots(&AppConfig::default());
+    for negated in [
+        "别现事桌面", "别牵哦卡", "别接恩卡", "别接闻道", "别先是桌面", "别", "不用", "甭切",
+        "不要切欧卡", "不用打开微信", "不用开微信", "不用接闻", "别切文档", "不想切文档", "不去桌面",
+        "先别切欧卡", "不是切欧卡", "取消切欧卡", "算了切欧卡", "没切欧卡", "切欧卡吗", "切欧卡呢",
+    ] {
+        for state in SWITCH_STATES {
+            assert!(!worth_retry(negated, state, 16000, &catalog()), "dispatch {negated}");
+            for kws in [None, Some("软件:desktop"), Some("软件:orca"), Some("软件:wps")] {
+                let got = run(negated, kws, state);
+                assert!(!matches!(got, SwitchArbitration::Command(..)), "{negated}: {got:?}");
+            }
+        }
+        let palette = VoiceState::CommandPalette;
+        for kws in [None, Some("软件:desktop"), Some("软件:orca")] {
+            let by_streaming = retry(negated, kws, palette);
+            assert_eq!(resolve_retry("显示桌面", &by_streaming, &catalog(), &bots), None, "{negated}");
+            let by_second = retry("切现事", kws, palette);
+            assert_eq!(resolve_retry(negated, &by_second, &catalog(), &bots), None, "{negated}");
+        }
+    }
+    for text in ["不要微信找张三", "不用微信找张三", "别微信找张三", "不想打开和张三的聊天", "别大开和张三的聊天"] {
+        let got = run(text, Some("软件:wechat"), "command_palette");
+        assert!(!matches!(got, SwitchArbitration::Command(..)), "{text}: {got:?}");
+    }
+    // A configured alias may itself contain such a character.
+    let json = r#"{"targets":[{"id":"words","aliases":["不背单词"],"processes":["words-app"]}]}"#;
+    let cat = SwitchCatalog {
+        targets: merge_app_targets(builtin_targets(), json).expect("merge"),
+        ..SwitchCatalog::default()
+    };
+    assert!(!cat.is_vetoed("打开不背单词") && cat.is_vetoed("别打开不背单词"));
+}
+
+fn finished(seq: u64) -> FinishedRetry {
+    let mut retry = retry("桌面", None, VoiceState::CommandPalette);
+    retry.seq = seq;
+    FinishedRetry {
+        epoch: 1,
+        retry,
+        text: "显示桌面".to_string(),
+        started: Instant::now(),
+    }
+}
+
+const ROOM: f32 = 0.0001;
+const VOICE: f32 = 0.01;
+
+/// CE-V63-8: a result is void from the moment the user starts to speak again.
+#[test]
+fn ce_v63_8_new_speech_voids_a_pending_second_opinion() {
+    let t0 = Instant::now();
+    let asked = || {
+        let mut gate = RetryGate::default();
+        gate.on_frame(false, ROOM);
+        gate.on_frame(true, VOICE);
+        gate.begin_sentence(t0);
+        gate.end_sentence("桌面", t0);
+        let seq = gate.seq();
+        (gate, seq)
+    };
+    let quiet = |gate: &mut RetryGate, frames: u32| {
+        (0..frames).find_map(|_| {
+            gate.on_frame(false, ROOM);
+            gate.take_ready(false)
+        })
+    };
+
+    // Silence: delivered exactly once, after the quiet period.
+    let (mut gate, seq) = asked();
+    gate.park(finished(seq));
+    // The detector still reports the end of the same sentence: wait, do not drop.
+    gate.on_frame(true, VOICE);
+    assert!(gate.take_ready(false).is_none());
+    assert!(quiet(&mut gate, QUIET_FRAMES - 1).is_none());
+    assert!(quiet(&mut gate, 1).is_some());
+    assert!(quiet(&mut gate, 50).is_none());
+
+    // New speech before the result arrives, noticed by the detector or by the recogniser.
+    let (mut gate, seq) = asked();
+    gate.on_frame(false, ROOM);
+    gate.on_frame(true, VOICE);
+    gate.park(finished(seq));
+    assert!(quiet(&mut gate, 50).is_none());
+    let (mut gate, seq) = asked();
+    gate.begin_sentence(t0);
+    gate.park(finished(seq));
+    assert!(quiet(&mut gate, 50).is_none());
+
+    // New speech inside the quiet period, at every possible frame.
+    for frames in 0..QUIET_FRAMES {
+        let (mut gate, seq) = asked();
+        gate.on_frame(false, ROOM);
+        gate.park(finished(seq));
+        assert!(quiet(&mut gate, frames).is_none());
+        gate.on_frame(true, VOICE);
+        assert!(gate.take_ready(false).is_none());
+        assert!(quiet(&mut gate, 50).is_none(), "spoke after {frames} frames");
+    }
+
+    // The voice is audible for some frames before the detector notices it.
+    for frames in 0..QUIET_FRAMES {
+        for unnoticed in 1..=20 {
+            let (mut gate, seq) = asked();
+            gate.on_frame(false, ROOM);
+            gate.park(finished(seq));
+            assert!(quiet(&mut gate, frames).is_none());
+            for _ in 0..unnoticed {
+                gate.on_frame(false, VOICE);
+                assert!(gate.take_ready(false).is_none(), "{frames} quiet, {unnoticed} unnoticed");
+            }
+            gate.on_frame(true, VOICE);
+            assert!(quiet(&mut gate, 50).is_none());
+        }
+    }
+    // A room that became ten times louder delays the result but does not block it.
+    let (mut gate, seq) = asked();
+    gate.park(finished(seq));
+    let released = (0..60).position(|_| {
+        gate.on_frame(false, ROOM * 10.0);
+        gate.take_ready(false).is_some()
+    });
+    assert!(released.is_some_and(|n| n > QUIET_FRAMES as usize), "{released:?}");
+
+    // An open sentence or unfinished text, and a card change.
+    let (mut gate, seq) = asked();
+    gate.park(finished(seq));
+    gate.on_frame(false, ROOM);
+    assert!(gate.take_ready(true).is_none());
+    assert!(quiet(&mut gate, 50).is_none());
+    let (mut gate, seq) = asked();
+    gate.park(finished(seq));
+    gate.invalidate();
+    assert!(quiet(&mut gate, 50).is_none());
+}
+
+/// 「别」 … 「切浏览器」: one sentence split by a pause.
+#[test]
+fn ce_v63_8b_lone_negation_holds_the_next_sentence() {
+    let t0 = Instant::now();
+    let held = |first: &str, gap_ms: u64| {
+        let mut gate = RetryGate::default();
+        gate.begin_sentence(t0);
+        gate.end_sentence(first, t0);
+        gate.begin_sentence(t0 + Duration::from_millis(gap_ms));
+        let next = gate.is_held();
+        gate.end_sentence("切浏览器", t0 + Duration::from_millis(gap_ms + 900));
+        gate.begin_sentence(t0 + Duration::from_millis(gap_ms + 1000));
+        assert!(!gate.is_held(), "only the next sentence");
+        next
+    };
+    for first in ["别", "不要", "不用。", "先别"] {
+        assert!(held(first, 0) && held(first, 1500) && !held(first, 1501), "{first}");
+    }
+    for first in ["", "微信", "不要打开微信"] {
+        assert!(!held(first, 100), "{first}");
+    }
 }
 
 #[test]
@@ -560,6 +725,10 @@ fn ce_v63_6_wechat_flow_has_no_confirm_key_and_no_send() {
         .collect();
     assert_eq!(keys.into_iter().collect::<Vec<_>>(), ["VK_ESCAPE", "VK_LCONTROL", "VK_V"]);
     assert_eq!(surface.matches("Key(VK_").count(), 6);
+    // The paste re-checks the text cursor in the last step before the input call.
+    let paste = &surface[surface.find("public void PasteName").expect("paste")..];
+    let paste = &paste[..paste.find("public void RestoreClipboard").expect("next")];
+    assert!(paste.contains("RequireUntouchedSearchBox"));
     // Nothing may wait between the last check and the input call.
     let send = &surface[surface.find("private void SendChecked").expect("SendChecked")..];
     let tail = &send[send.find("RequireSameWindow();").expect("window check")..send.find("SendInput(").expect("call")];
