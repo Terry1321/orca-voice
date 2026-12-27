@@ -1,3 +1,4 @@
+mod app_retry;
 mod app_switch;
 mod app_switch_eval;
 mod audio;
@@ -319,6 +320,21 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                         }
                     }
                 },
+                BgEvent::AppRetryFinished {
+                    epoch,
+                    retry,
+                    text,
+                    started,
+                } => app_retry::apply_app_retry(
+                    &mut sm,
+                    &mut pipeline,
+                    &session_epoch,
+                    &ipc,
+                    epoch,
+                    &retry,
+                    &text,
+                    started,
+                ),
             }
         }
 
@@ -383,6 +399,15 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                     };
                     let out = pipeline.process_audio_frame(&frame, now, &ctx);
                     vad_speech_active = out.vad_speech;
+                    if let Some(retry) = pipeline.take_app_retry() {
+                        app_retry::spawn_app_retry(
+                            Arc::clone(&sv_mgr),
+                            sm.epoch,
+                            retry,
+                            Arc::clone(&session_epoch),
+                            bg_tx.clone(),
+                        );
+                    }
 
                     if sm.state != VoiceState::Standby
                         && last_level_push.elapsed() >= Duration::from_millis(55)

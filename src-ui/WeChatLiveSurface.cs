@@ -1,0 +1,271 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Windows.Automation;
+
+namespace OrcaVoiceV5 {
+    /// <summary>
+    /// The real WeChat window. Text comes from UI Automation when WeChat exposes its search box and list
+    /// there (older versions), otherwise from OCR (Weixin 4.x exposes nothing). Both feed the same flow.
+    /// Every click and key re-checks deadline, foreground, window position and held keys right before a
+    /// single SendInput call, so there is no waiting between the last check and the input.
+    /// </summary>
+    internal sealed class WeChatLiveSurface : IWeChatSurface {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT { public int X, Y; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct GUITHREADINFO {
+            public int cbSize;
+            public int flags;
+            public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
+            public AppWindowBridge.RECT rcCaret;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct KEYBDINPUT {
+            public ushort wVk, wScan;
+            public uint dwFlags, time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MOUSEINPUT {
+            public int dx, dy;
+            public uint mouseData, dwFlags, time;
+            public IntPtr dwExtraInfo;
+        }
+
+        // Size 40 is the x64 size of the native INPUT union.
+        [StructLayout(LayoutKind.Explicit, Size = 40)]
+        private struct INPUT {
+            [FieldOffset(0)] public uint type;
+            [FieldOffset(8)] public KEYBDINPUT ki;
+            [FieldOffset(8)] public MOUSEINPUT mi;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint n, INPUT[] inputs, int size);
+        [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vk);
+        [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+        [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT p);
+        [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+        [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT p);
+        [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
+        [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info);
+        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+        [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out AppWindowBridge.RECT r);
+        [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hWnd, ref POINT p);
+
+        private const uint INPUT_MOUSE = 0, INPUT_KEYBOARD = 1;
+        private const uint KEYEVENTF_KEYUP = 0x0002;
+        private const uint MOVE_ABSOLUTE_VIRTUAL = 0x0001 | 0x8000 | 0x4000;
+        private const uint LEFT_DOWN = 0x0002, LEFT_UP = 0x0004, RIGHT_DOWN = 0x0008, RIGHT_UP = 0x0010;
+        private const int SM_SWAPBUTTON = 23, SM_XVIRTUALSCREEN = 76, SM_YVIRTUALSCREEN = 77, SM_CXVIRTUALSCREEN = 78, SM_CYVIRTUALSCREEN = 79;
+        private const uint GA_ROOT = 2;
+        private const ushort VK_LCONTROL = 0xA2, SCAN_LCONTROL = 0x1D;
+        private const ushort VK_V = 0x56, SCAN_V = 0x2F;
+        private const ushort VK_ESCAPE = 0x1B, SCAN_ESCAPE = 0x01;
+        // Mouse buttons, Shift, Ctrl, Alt, Win.
+        private static readonly int[] HeldInputs = { 0x01, 0x02, 0x04, 0x10, 0x11, 0x12, 0x5B, 0x5C };
+
+        private readonly IntPtr _main;
+        private readonly SwitchStep _step;
+        private readonly AppWindowBridge.RECT _rect;
+        private readonly double _scale;
+        private readonly bool _useAutomation;
+        private ClipboardBackup _clipboard;
+
+        internal WeChatLiveSurface(IntPtr main, SwitchStep step) {
+            _main = main;
+            _step = step;
+            if (!GetWindowRect(main, out _rect) || _rect.Right <= _rect.Left || _rect.Bottom <= _rect.Top) {
+                throw new SwitchStopException("capture_failed", "无法读取微信窗口位置，已停止");
+            }
+            _scale = AppWindowBridge.DpiScale(main);
+            _useAutomation = HasAutomationSearch(AutomationLines());
+            UiLogger.Info("WeChatContact", "text source=" + (_useAutomation ? "uia" : "ocr"));
+        }
+
+        /// <summary>The app list is user-editable, so the contact flow checks the owner by itself.</summary>
+        internal static void RequireWeChatProcess(IntPtr main) {
+            uint pid;
+            GetWindowThreadProcessId(main, out pid);
+            using (var p = Process.GetProcessById((int)pid)) {
+                if (p.ProcessName.Equals("Weixin", StringComparison.OrdinalIgnoreCase)
+                    || p.ProcessName.Equals("WeChat", StringComparison.OrdinalIgnoreCase)) return;
+            }
+            throw new SwitchStopException("not_wechat", "找到的窗口不是微信，已停止");
+        }
+
+        public List<ScreenLine> ReadTop(string name, bool stretch) {
+            return Read(image => ReadTop(image, _scale, name, stretch));
+        }
+
+        public List<ScreenLine> ReadLeft(ScreenLine box, string name, bool results) {
+            return Read(image => ReadLeft(image, _scale, box, name, results));
+        }
+
+        private List<ScreenLine> Read(Func<Bitmap, List<ScreenLine>> ocr) {
+            _step.Check();
+            RequireSameWindow();
+            if (_useAutomation) return AutomationLines();
+            using (var image = WeChatVision.Capture(_main, _rect.Right - _rect.Left, _rect.Bottom - _rect.Top)) {
+                return ocr(image);
+            }
+        }
+
+        // The plain reading of the search corner is the one measured on a real Weixin 4.2 window; the
+        // row-by-row reading adds short names and the chat title.
+        internal static List<ScreenLine> ReadTop(Bitmap image, double scale, string name, bool stretch) {
+            double max = (WeChatSearchLogic.TextWidth(name) * 1.6 + 50) * scale / image.Width;
+            var rows = WeChatVision.ReadRows(image, new RectangleF(0, 0, 0.88f, 0.15f), scale,
+                l => l.W <= max, l => WeChatSearchLogic.IsName(l, name));
+            return WeChatSearchLogic.Merge(rows, WeChatVision.Read(image, new RectangleF(0.03f, 0, 0.39f, 0.15f), stretch));
+        }
+
+        // Section headers start further left than names, next to the pictures; previews never do.
+        internal static List<ScreenLine> ReadLeft(Bitmap image, double scale, ScreenLine box, string name, bool results) {
+            double unit = scale / image.Width, width = WeChatSearchLogic.TextWidth(name);
+            double max = width * 1.3 + (results ? 45 : 5);
+            const double longestHeader = 90;
+            return WeChatVision.ReadRows(image, new RectangleF(0, 0, 0.5f, 0.95f), scale, l =>
+                WeChatSearchLogic.InLeftColumn(l, box) && l.Y >= box.Bottom
+                && (results && l.X <= box.X + box.W / 2 ? l.W <= longestHeader * unit : l.W >= width * 0.7 * unit && l.W <= max * unit),
+                l => WeChatSearchLogic.IsName(l, name));
+        }
+
+        private static bool HasAutomationSearch(List<ScreenLine> lines) {
+            return lines.Count > 3 && WeChatSearchLogic.FindSearchBox(lines) != null;
+        }
+
+        /// <summary>Empty when WeChat does not expose its content.</summary>
+        private List<ScreenLine> AutomationLines() {
+            var lines = new List<ScreenLine>();
+            try {
+                var root = AutomationElement.FromHandle(_main);
+                var wanted = new OrCondition(
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
+                foreach (AutomationElement el in root.FindAll(TreeScope.Descendants, wanted)) {
+                    var line = ToLine(el);
+                    // A list item and the label inside it are the same row.
+                    if (line != null && !lines.Any(o => o.Text == line.Text && Math.Abs(o.CenterY - line.CenterY) < 0.02)) lines.Add(line);
+                }
+            } catch (ElementNotAvailableException) {
+            } catch (COMException) {
+            }
+            return lines;
+        }
+
+        private ScreenLine ToLine(AutomationElement el) {
+            var r = el.Current.BoundingRectangle;
+            if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) return null;
+            string text = el.Current.Name ?? "";
+            double x = r.X, w = r.Width, h = r.Height;
+            if (el.Current.ControlType == ControlType.Edit) {
+                object pattern;
+                if (el.TryGetCurrentPattern(ValuePattern.Pattern, out pattern)) {
+                    string value = ((ValuePattern)pattern).Current.Value;
+                    if (!string.IsNullOrEmpty(value)) text = value;
+                }
+                // Same proportions as the label OCR sees inside the box.
+                x += h;
+                w = Math.Min(w, 1.8 * h);
+            }
+            double width = _rect.Right - _rect.Left, height = _rect.Bottom - _rect.Top;
+            return new ScreenLine { Text = text, X = (x - _rect.Left) / width, Y = (r.Y - _rect.Top) / height, W = w / width, H = h / height };
+        }
+
+        public void Click(ScreenLine target) {
+            var p = new POINT {
+                X = _rect.Left + (int)(target.CenterX * (_rect.Right - _rect.Left)),
+                Y = _rect.Top + (int)(target.CenterY * (_rect.Bottom - _rect.Top))
+            };
+            int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+            int dx = (int)Math.Round((p.X - vx) * 65535.0 / Math.Max(1, vw - 1));
+            int dy = (int)Math.Round((p.Y - vy) * 65535.0 / Math.Max(1, vh - 1));
+            POINT before;
+            bool restore = GetCursorPos(out before);
+            SendChecked(new[] {
+                Mouse(dx, dy, MOVE_ABSOLUTE_VIRTUAL),
+                Mouse(dx, dy, MOVE_ABSOLUTE_VIRTUAL | (swapped ? RIGHT_DOWN : LEFT_DOWN)),
+                Mouse(dx, dy, MOVE_ABSOLUTE_VIRTUAL | (swapped ? RIGHT_UP : LEFT_UP))
+            }, () => {
+                if (GetAncestor(WindowFromPoint(p), GA_ROOT) != _main) {
+                    throw new SwitchStopException("covered", "微信窗口被其他窗口挡住，已停止");
+                }
+            });
+            if (restore) SetCursorPos(before.X, before.Y);
+        }
+
+        public void BackupClipboard() { _clipboard = ClipboardBackup.Capture(); }
+
+        public void PasteName(string name) {
+            _clipboard.PutTemporaryText(name);
+            SendChecked(new[] {
+                Key(VK_LCONTROL, SCAN_LCONTROL, false),
+                Key(VK_V, SCAN_V, false),
+                Key(VK_V, SCAN_V, true),
+                Key(VK_LCONTROL, SCAN_LCONTROL, true)
+            }, null);
+        }
+
+        public void RestoreClipboard() {
+            if (_clipboard != null) _clipboard.Restore();
+        }
+
+        public void CloseSearch() {
+            SendChecked(new[] { Key(VK_ESCAPE, SCAN_ESCAPE, false), Key(VK_ESCAPE, SCAN_ESCAPE, true) }, null);
+        }
+
+        public void Pause(int ms) { _step.WaitUntil(() => false, ms); }
+
+        public bool CursorMayBeInSearchBox() {
+            uint pid;
+            uint thread = GetWindowThreadProcessId(_main, out pid);
+            var gui = new GUITHREADINFO { cbSize = Marshal.SizeOf(typeof(GUITHREADINFO)) };
+            if (!GetGUIThreadInfo(thread, ref gui) || gui.hwndCaret == IntPtr.Zero || gui.rcCaret.Bottom <= gui.rcCaret.Top) return true;
+            var p = new POINT { X = gui.rcCaret.Left, Y = (gui.rcCaret.Top + gui.rcCaret.Bottom) / 2 };
+            if (!ClientToScreen(gui.hwndCaret, ref p)) return true;
+            return p.X <= _rect.Left + (_rect.Right - _rect.Left) * 0.45 && p.Y <= _rect.Top + (_rect.Bottom - _rect.Top) * 0.15;
+        }
+
+        private void RequireSameWindow() {
+            AppWindowBridge.RECT now;
+            if (!AppWindowBridge.IsInFront(_main)) throw new SwitchStopException("focus_lost", "微信窗口失去焦点，已停止");
+            if (!GetWindowRect(_main, out now) || now.Left != _rect.Left || now.Top != _rect.Top
+                || now.Right != _rect.Right || now.Bottom != _rect.Bottom) {
+                throw new SwitchStopException("window_moved", "微信窗口位置变了，已停止");
+            }
+        }
+
+        private void SendChecked(INPUT[] inputs, Action lastCheck) {
+            if (!_step.WaitUntil(() => !Array.Exists(HeldInputs, k => (GetAsyncKeyState(k) & 0x8000) != 0), 600)) {
+                throw new SwitchStopException("input_held", "请松开键盘和鼠标后重试");
+            }
+            _step.Check();
+            RequireSameWindow();
+            if (lastCheck != null) lastCheck();
+            if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))) != inputs.Length) {
+                throw new SwitchStopException("input_blocked", "系统拦截了操作，已停止");
+            }
+        }
+
+        private static INPUT Key(ushort vk, ushort scan, bool up) {
+            return new INPUT {
+                type = INPUT_KEYBOARD,
+                ki = new KEYBDINPUT { wVk = vk, wScan = scan, dwFlags = up ? KEYEVENTF_KEYUP : 0 }
+            };
+        }
+
+        private static INPUT Mouse(int dx, int dy, uint flags) {
+            return new INPUT { type = INPUT_MOUSE, mi = new MOUSEINPUT { dx = dx, dy = dy, dwFlags = flags } };
+        }
+    }
+}

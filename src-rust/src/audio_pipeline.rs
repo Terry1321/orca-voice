@@ -1,3 +1,4 @@
+use crate::app_retry::{worth_retry, AppRetry, UTTERANCE_CAP_SAMPLES};
 use crate::app_switch::{arbitrate_switch, SwitchArbitration, SwitchCatalog};
 use crate::audio::{AudioChunkStats, SmoothHoldAgc, FRAME_SAMPLES};
 use crate::card_arbitration::{
@@ -139,6 +140,9 @@ pub struct AudioPipeline {
     /// v6.3.0: app-switch KWS hit (`软件:<id>`); corroborates the final ASR text, never fires alone.
     pending_app_kws: Option<String>,
     pub switch_catalog: Arc<SwitchCatalog>,
+    /// v6.3.0: an unmatched short utterance waiting for the second transcription.
+    app_retry: Option<AppRetry>,
+    utterance_seq: u64,
     cmd_utterance_buf: Vec<f32>,
     cmd_speech_peak_rms: f32,
     listening_kws_muted_until: Option<Instant>,
@@ -190,6 +194,8 @@ impl AudioPipeline {
             pending_close_kws: None,
             pending_app_kws: None,
             switch_catalog: Arc::new(SwitchCatalog::default()),
+            app_retry: None,
+            utterance_seq: 0,
             cmd_utterance_buf: Vec::with_capacity(16000 * 3),
             cmd_speech_peak_rms: 0.0,
             listening_kws_muted_until: None,
@@ -214,7 +220,17 @@ impl AudioPipeline {
         self.cmd_speech_peak_rms = 0.0;
     }
 
+    pub fn take_app_retry(&mut self) -> Option<AppRetry> {
+        self.app_retry.take()
+    }
+
+    pub fn is_latest_utterance(&self, seq: u64) -> bool {
+        self.utterance_seq == seq
+    }
+
     pub fn reset_for_state_change(&mut self, reset_agc: bool) {
+        self.app_retry = None;
+        self.utterance_seq += 1;
         self.vad.reset();
         self.kws_cmd.reset_stream();
         if let Some(ref mut asr) = self.asr_live {
@@ -778,7 +794,7 @@ impl AudioPipeline {
             }
             self.cmd_silence_frames = 0;
             self.cmd_speech_peak_rms = self.cmd_speech_peak_rms.max(stats.raw_rms);
-            if self.cmd_utterance_buf.len() < 16000 * 3 {
+            if self.cmd_utterance_buf.len() < UTTERANCE_CAP_SAMPLES {
                 self.cmd_utterance_buf.extend_from_slice(raw_frame);
             }
             if kws_hit.is_none() {
@@ -803,7 +819,7 @@ impl AudioPipeline {
             }
         } else if self.cmd_in_speech {
             self.cmd_silence_frames += 1;
-            if self.cmd_utterance_buf.len() < 16000 * 3 {
+            if self.cmd_utterance_buf.len() < UTTERANCE_CAP_SAMPLES {
                 self.cmd_utterance_buf.extend_from_slice(raw_frame);
             }
             if let Some(h) = self.kws_cmd.accept_and_decode(agc_frame) {
@@ -919,6 +935,8 @@ impl AudioPipeline {
             self.cmd_speech_peak_rms = 0.0;
 
             let pend_app = self.pending_app_kws.take();
+            self.app_retry = None;
+            self.utterance_seq += 1;
             let switch_arb = arbitrate_switch(
                 &final_utterance,
                 pend_app.as_deref(),
@@ -1012,7 +1030,19 @@ impl AudioPipeline {
                         None,
                     );
                 }
-                CardArbitrationOutcome::None => {}
+                CardArbitrationOutcome::None => {
+                    if !switch_blocked
+                        && worth_retry(&final_utterance, state_str, utter_pcm.len())
+                    {
+                        self.app_retry = Some(AppRetry {
+                            seq: self.utterance_seq,
+                            state: ctx.state,
+                            heard: final_utterance,
+                            kws: pend_app,
+                            samples: utter_pcm,
+                        });
+                    }
+                }
             }
         }
 

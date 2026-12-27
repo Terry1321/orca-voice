@@ -1,4 +1,5 @@
 //! CE-V63-1..6 (docs/V63_APP_SWITCH_CONTRACT.md §四).
+use crate::app_retry::{resolve_retry, worth_retry, AppRetry};
 use crate::app_switch::{
     arbitrate_switch, builtin_targets, merge_app_targets, SwitchArbitration, SwitchCatalog,
     CONTACT_REJECTED_CMD, CONTACT_REJECTED_HINT,
@@ -163,6 +164,11 @@ fn ce_v63_2_negatives_and_kws_never_fire_alone() {
         ("接浏览器", "软件:browser"),
         ("打开鸥卡", "软件:orca"),
         ("打开文的", "软件:wps"),
+        ("切闻道", "软件:wps"),
+        ("切殴", "软件:orca"),
+        ("切换到欧", "软件:orca"),
+        ("切换道欧卡", "软件:orca"),
+        ("接回殴", "软件:orca"),
     ] {
         assert_eq!(command(heard, "command_palette"), None, "{heard}");
         assert!(
@@ -190,8 +196,14 @@ fn ce_v63_2b_shipped_kws_labels_map_to_targets_and_no_bare_nouns() {
         "切浏览器",
         "打开欧卡",
         "切欧卡",
+        "切回欧卡",
+        "切到欧卡",
+        "切换到欧卡",
         "打开文档",
+        "切文档",
+        "切到文档",
         "回到桌面",
+        "显示桌面",
     ] {
         assert!(labels.contains(&label), "{label} missing from the table");
         assert!(catalog().command_for_kws(label).is_some(), "{label}");
@@ -199,6 +211,73 @@ fn ce_v63_2b_shipped_kws_labels_map_to_targets_and_no_bare_nouns() {
     for bare in ["微信", "桌面", "浏览器", "欧卡", "文档"] {
         assert!(!labels.contains(&bare), "bare {bare} must not be a keyword");
     }
+}
+
+fn retry(heard: &str, kws: Option<&str>, state: VoiceState) -> AppRetry {
+    AppRetry {
+        seq: 1,
+        state,
+        heard: heard.to_string(),
+        kws: kws.map(str::to_string),
+        samples: vec![0.0; 16000],
+    }
+}
+
+/// CE-V63-7: the second transcription can only produce an app switch, and either model can veto.
+#[test]
+fn ce_v63_7_second_opinion_only_switches_apps() {
+    let bots = default_eval_bots(&AppConfig::default());
+    let ask = |heard: &str, kws: Option<&str>, state, text: &str| {
+        resolve_retry(text, &retry(heard, kws, state), &catalog(), &bots)
+    };
+    let palette = VoiceState::CommandPalette;
+    // (streaming text, second text) pairs measured on synthetic audio.
+    for (heard, text, want) in [
+        ("欧", "切欧卡。", "软件:orca"),
+        ("高卡", "切欧卡。", "软件:orca"),
+        ("回殴", "切回欧卡。", "软件:orca"),
+        ("文档", "切文档。", "软件:wps"),
+        ("打开张宝", "打开WUPS。", "软件:wps"),
+        ("鱼", "打开WPS。", "软件:wps"),
+        ("桌面", "显示桌面。", "软件:desktop"),
+        ("浏览器", "切浏览器。", "软件:browser"),
+    ] {
+        for state in [palette, VoiceState::ReadingOrcaChat, VoiceState::ChoosingBotToOpen] {
+            assert_eq!(ask(heard, None, state, text).as_deref(), Some(want), "{heard}");
+        }
+        for state in [
+            VoiceState::PreviewConfirm,
+            VoiceState::Listening,
+            VoiceState::ConfirmingNeedsYouReply,
+            VoiceState::ReviewingNeedsYou,
+            VoiceState::Standby,
+        ] {
+            assert_eq!(ask(heard, None, state, text), None, "{heard} @ {state:?}");
+        }
+    }
+    // A known mishearing needs the app verb from both models or the KWS hit.
+    assert_eq!(ask("鱼", None, palette, "打开WUPS"), None);
+    // Vetoes, bare nouns, and everything that is not an app switch.
+    for (heard, text) in [
+        ("别切浏览器", "切浏览器"),
+        ("切流览", "别切浏览器"),
+        ("切流览", "切浏览器？"),
+        ("桌面", "桌面"),
+        ("浏览器", "浏览器"),
+        ("找张三", "微信找张三"),
+        ("找张三", "打开和张三的聊天"),
+        ("发", "确认发送"),
+        ("关", "关闭"),
+        ("一", "第一个"),
+        ("打开", "打开主助理"),
+        ("打开微信文", "打开微信文件"),
+        ("", "打开微信"),
+    ] {
+        assert_eq!(ask(heard, Some("软件:browser"), palette, text), None, "{heard} / {text}");
+    }
+    assert!(worth_retry("切文", "command_palette", 16000));
+    assert!(!worth_retry("切文", "command_palette", 16000 * 3), "clipped recording");
+    assert!(!worth_retry("今天下午的会议改到几点", "command_palette", 16000));
 }
 
 #[test]
@@ -262,6 +341,19 @@ fn ce_v63_3b_loader_priority_missing_and_malformed() {
 
     std::fs::write(&primary, r#"{"contacts":{"张三":{}}}"#).expect("write primary");
     assert_eq!(ContactBook::load_from(&own, &compat).entries.len(), 1);
+
+    // Merging is opt-in; one person stays one entry, one alias for two people is refused.
+    let merged = r#"{"merge_daily_activity":true,"contacts":{"张三":{"alias":"阿三"},"钱七":{"alias":"李四"}}}"#;
+    std::fs::write(&primary, merged).expect("write merging");
+    let book = ContactBook::load_from(&own, &compat);
+    assert_eq!(book.entries.len(), 7);
+    for alias in ["阿三", "老张"] {
+        assert!(matches!(book.lookup(alias), ContactMatch::Unique(0)), "{alias}");
+    }
+    assert_eq!(book.lookup("李四"), ContactMatch::Ambiguous);
+    std::fs::write(&compat, "{broken").expect("break compat");
+    assert_eq!(ContactBook::load_from(&own, &compat).entries.len(), 2);
+    std::fs::write(&compat, CONTACTS_JSON).expect("restore compat");
 
     // A broken own list must not silently widen to the compat list.
     std::fs::write(&primary, "{broken").expect("write broken");
@@ -357,9 +449,8 @@ fn ce_v63_5_switch_flow_returns_to_continuous_or_standby_without_reading_leak() 
             assert!(sm.on_orca_action_result(4, action, true, "ok", "", "").0);
             assert_eq!(sm.state, VoiceState::Toast);
             assert!(sm.toast_ok && !sm.snapshot().toast_can_open_bot);
-            if !contact {
-                assert_eq!(sm.toast_text, "已切换到 微信");
-            }
+            let toast = if contact { "已切到微信 · 张三" } else { "已切换到 微信" };
+            assert_eq!(sm.toast_text, toast);
             sm.tick_at(Instant::now() + Duration::from_secs(3), false);
             assert_eq!(sm.state, want);
             assert_eq!(sm.continuous_mode, secs > 0);
@@ -379,6 +470,15 @@ fn ce_v63_5b_failure_timeout_and_late_result() {
     assert_eq!(sm.toast_text, "微信未打开");
     sm.tick_at(Instant::now() + Duration::from_secs(4), false);
     assert_eq!(sm.state, VoiceState::Standby);
+
+    // The WeChat flow may take 6s in the UI, so its watchdog is one second longer.
+    sm.wake_command_palette(8, false, "test");
+    let find = command("微信找张三", "command_palette").expect("cmd");
+    sm.on_kws_command(&find, 9);
+    sm.tick_at(Instant::now() + Duration::from_millis(6500), false);
+    assert_eq!(sm.state, VoiceState::SwitchingApp);
+    sm.tick_at(Instant::now() + Duration::from_millis(7200), false);
+    assert_eq!((sm.state, sm.toast_ok), (VoiceState::Toast, false));
 
     sm.wake_command_palette(10, false, "test");
     sm.on_kws_command("软件:browser", 11);
@@ -413,45 +513,61 @@ fn ce_v63_5c_rejected_contact_and_forbidden_states_do_nothing() {
     }
 }
 
-#[test]
-fn ce_v63_6_wechat_bridge_cannot_send_messages() {
-    let src = include_str!("../../src-ui/WeChatContactBridge.cs");
-    let code: String = src
-        .lines()
+/// C# source without line comments.
+fn code_of(src: &str) -> String {
+    src.lines()
         .map(|l| l.split("//").next().unwrap_or(""))
         .collect::<Vec<_>>()
-        .join("\n");
-    // One definition plus exactly one call site; the Enter key appears only as its constant and as
-    // the single down/up pair inside that definition.
-    assert_eq!(code.matches("PressEnterOnce(").count(), 2);
-    assert_eq!(code.matches("VK_RETURN").count(), 3);
-    assert_eq!(code.matches("0x0D").count(), 1);
-    for banned in [
-        "SendKeys",
-        "mouse_event",
-        "SetCursorPos",
-        "InvokePattern",
-        "MOUSEINPUT",
-        "\"发送\"",
-        "PostMessage",
-        "WM_CHAR",
-        "KEYEVENTF_UNICODE",
+        .join("\n")
+}
+
+/// The behaviour itself is covered by `OrcaVoice.exe --selftest-wechat`.
+#[test]
+fn ce_v63_6_wechat_flow_has_no_confirm_key_and_no_send() {
+    let flow = code_of(include_str!("../../src-ui/WeChatContactBridge.cs"));
+    let surface = code_of(include_str!("../../src-ui/WeChatLiveSurface.cs"));
+    let logic = code_of(include_str!("../../src-ui/WeChatSearchLogic.cs"));
+    let vision = code_of(include_str!("../../src-ui/WeChatVision.cs"));
+    let clipboard = code_of(include_str!("../../src-ui/ClipboardBackup.cs"));
+    for (file, code) in [
+        ("flow", &flow),
+        ("surface", &surface),
+        ("logic", &logic),
+        ("vision", &vision),
+        ("clipboard", &clipboard),
     ] {
-        assert!(!code.contains(banned), "{banned} must not appear in the WeChat bridge");
+        let lower = code.to_lowercase().replace("center", "");
+        for banned in [
+            "vk_return", "0x0d", "0x1c", "enter", "sendkeys", "mouse_event", "keybd_event",
+            "postmessage", "sendmessage", "wm_char", "wm_key", "keyeventf_unicode", "invokepattern",
+            "\"发送\"", "\\n\"", "\\r",
+        ] {
+            assert!(!lower.contains(banned), "{banned} must not appear in {file}");
+        }
     }
-    let enter = code.find("PressEnterOnce(step").expect("call site");
-    let gate = code[..enter]
-        .rfind("RequireSearchBoxFocus(step")
-        .expect("focus gate before Enter");
-    let paste = code[..enter]
-        .find("PressCtrl(step, VK_V")
-        .expect("paste before Enter");
-    assert!(paste < gate, "focus must be re-verified between paste and Enter");
-    assert!(
-        code[..paste].contains("RequireSearchBoxFocus(step"),
-        "focus gate before paste"
-    );
-    assert!(code[enter..].contains("finally"), "clipboard restore lives in finally");
+    // Input leaves through one checked place; the only virtual keys are Ctrl, V and Esc.
+    for code in [&flow, &logic, &vision, &clipboard] {
+        assert!(!code.contains("SendInput"));
+    }
+    assert_eq!(surface.matches("SendInput(").count(), 2, "declaration and one call");
+    let keys: std::collections::BTreeSet<&str> = surface
+        .match_indices("VK_")
+        .map(|(i, _)| {
+            let rest = &surface[i..];
+            let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+            &rest[..end.unwrap_or(rest.len())]
+        })
+        .collect();
+    assert_eq!(keys.into_iter().collect::<Vec<_>>(), ["VK_ESCAPE", "VK_LCONTROL", "VK_V"]);
+    assert_eq!(surface.matches("Key(VK_").count(), 6);
+    // Nothing may wait between the last check and the input call.
+    let send = &surface[surface.find("private void SendChecked").expect("SendChecked")..];
+    let tail = &send[send.find("RequireSameWindow();").expect("window check")..send.find("SendInput(").expect("call")];
+    assert!(!tail.contains("Wait") && !tail.contains("Sleep") && !tail.contains("Pause"));
+    // Clipboard restore sits in finally, before any result row is clicked.
+    let restore = flow.rfind("s.RestoreClipboard()").expect("restore");
+    assert!(flow[..restore].trim_end().ends_with("finally {"));
+    assert!(restore < flow.find("WaitForResult(s, box, name);").expect("result step"));
 }
 
 #[test]
@@ -472,6 +588,7 @@ fn ce_v63_6b_app_targets_override_and_extend() {
     };
     let wps = cat.match_app_phrase("打开文档").expect("wps");
     assert_eq!(wps.processes, vec!["demo-office".to_string()]);
+    assert!(wps.window_titles.is_empty(), "builtin title of another program");
     let notes = cat.match_app_phrase("打开记事本").map(|t| t.id.as_str());
     assert_eq!(notes, Some("notes"));
     assert!(cat.match_app_phrase("打开记").is_none());

@@ -105,8 +105,14 @@ pub fn run_ordinal_matrix_only(cfg: &AppConfig) -> Result<(), String> {
 }
 
 pub fn run_app_switch_audio_only(cfg: &AppConfig) -> Result<(), String> {
-    let (_lib, mut pipe) = build_production_pipeline(cfg)?;
-    crate::app_switch_eval::run_app_switch_audio(cfg, &mut pipe)
+    let (lib, mut pipe) = build_production_pipeline(cfg)?;
+    let mut second = LazySenseVoiceManager::new(
+        lib,
+        cfg.sensevoice_model.clone(),
+        cfg.sensevoice_tokens.clone(),
+        cfg.sensevoice_idle_unload_sec,
+    );
+    crate::app_switch_eval::run_app_switch_audio(cfg, &mut pipe, &mut second)
 }
 
 /// Gate 1 (CE-1 + CE-2 + AC-1 + AC-2 + SenseVoiceSmall):

@@ -4,7 +4,7 @@ use crate::llama::{LlamaServerManager, RouterDecision};
 use crate::logger;
 use crate::orca_cli::{BotEntry, NeedsYouItem};
 use crate::state_machine_reading::PostToastAction;
-use crate::state_machine_switch::{PendingSwitch, SWITCHING_APP_TIMEOUT_SECS};
+use crate::state_machine_switch::PendingSwitch;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
@@ -1110,7 +1110,7 @@ impl VoiceStateMachine {
                 return (true, None);
             }
             VoiceState::SwitchingApp
-                if state_age >= Duration::from_secs(SWITCHING_APP_TIMEOUT_SECS) =>
+                if state_age >= self.switching_app_timeout() =>
             {
                 self.on_switching_app_timeout(now);
                 return (true, None);

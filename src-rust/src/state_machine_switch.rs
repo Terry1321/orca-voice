@@ -1,5 +1,5 @@
 use crate::app_switch::{
-    is_contact_command, AppTarget, SwitchCatalog, CONTACT_CMD_PREFIX, CONTACT_REJECTED_CMD,
+    builtin_targets, is_contact_command, AppTarget, SwitchCatalog, CONTACT_CMD_PREFIX, CONTACT_REJECTED_CMD,
     CONTACT_REJECTED_HINT,
 };
 use crate::logger;
@@ -9,7 +9,9 @@ use serde_json::json;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// One second above the hard timeout of the matching UI bridge (5000ms and 6000ms).
 pub const SWITCHING_APP_TIMEOUT_SECS: u64 = 6;
+pub const WECHAT_CONTACT_TIMEOUT_SECS: u64 = 7;
 pub const ACTION_SWITCH_APP: &str = "switch_app";
 pub const ACTION_WECHAT_CONTACT: &str = "wechat_contact";
 
@@ -44,7 +46,8 @@ impl VoiceStateMachine {
                 .and_then(|s| s.parse::<usize>().ok())
                 .and_then(|i| self.switch_catalog.contacts.get(i))
                 .map(|c| c.wechat_name.clone());
-            let wechat = self.switch_catalog.target_by_id("wechat").cloned();
+            // The editable app list may point 「微信」 elsewhere; typing a name must only ever hit WeChat.
+            let wechat = builtin_targets().into_iter().find(|t| t.id == "wechat");
             if let (Some(name), Some(wechat)) = (name, wechat) {
                 self.enter_switching_app(
                     new_epoch,
@@ -120,7 +123,7 @@ impl VoiceStateMachine {
         let now = Instant::now();
         if ok {
             let text = if pending.action == ACTION_WECHAT_CONTACT {
-                format!("已切到微信「{}」，请核对聊天窗", pending.label)
+                format!("已切到微信 · {}", pending.label)
             } else {
                 format!("已切换到 {}", pending.label)
             };
@@ -141,7 +144,15 @@ impl VoiceStateMachine {
         true
     }
 
+    pub(crate) fn switching_app_timeout(&self) -> Duration {
+        Duration::from_secs(match &self.pending_switch {
+            Some(p) if p.action == ACTION_WECHAT_CONTACT => WECHAT_CONTACT_TIMEOUT_SECS,
+            _ => SWITCHING_APP_TIMEOUT_SECS,
+        })
+    }
+
     pub(crate) fn on_switching_app_timeout(&mut self, now: Instant) {
+        let secs = self.switching_app_timeout().as_secs();
         logger::log_event(
             "watchdog_recovered",
             json!({ "state": "switching_app", "epoch": self.epoch }),
@@ -149,7 +160,7 @@ impl VoiceStateMachine {
         self.pending_switch = None;
         self.show_switch_toast(
             false,
-            "切换软件超时（6s），请重试".to_string(),
+            format!("切换超时（{secs}s），请重试"),
             now + Duration::from_millis(2400),
             PostToastAction::Standby,
         );

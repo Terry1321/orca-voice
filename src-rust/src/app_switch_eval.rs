@@ -1,9 +1,11 @@
-use crate::app_switch::SwitchCatalog;
+use crate::app_retry::{resolve_retry, RETRY_SOURCE};
+use crate::app_switch::{SwitchCatalog, CONTACT_REJECTED_CMD};
 use crate::audio::{load_wav_16k, FRAME_SAMPLES};
 use crate::audio_pipeline::{AudioAction, AudioPipeline, AudioPipelineContext};
 use crate::config::AppConfig;
 use crate::e2e_harness::default_eval_bots;
 use crate::ordinal_eval::room_noise;
+use crate::sensevoice::LazySenseVoiceManager;
 use crate::state_machine::VoiceState;
 use crate::wechat_contacts::ContactBook;
 use std::sync::Arc;
@@ -11,6 +13,9 @@ use std::time::{Duration, Instant};
 
 const CONTACTS: &str =
     r#"{"contacts":[{"wechat_name":"张三","aliases":["三哥"]}],"groups":["示例研发群"]}"#;
+
+/// Of 32 positive clips.
+const MIN_HITS: usize = 30;
 
 /// (wav stem, expected command). `None` means no app or contact command may come out.
 const CASES: [(&str, Option<&str>); 22] = [
@@ -39,9 +44,14 @@ const CASES: [(&str, Option<&str>); 22] = [
 ];
 
 /// Runs `test_audio\app_switch\<stem>_{normal,fast}.wav` through the production pipeline.
-/// Fails on any wrong command, or when a target cannot be reached by any of its phrases.
-/// Recall is printed, not gated: the small streaming model clips several short phrases.
-pub fn run_app_switch_audio(cfg: &AppConfig, pipe: &mut AudioPipeline) -> Result<(), String> {
+/// Unmatched short utterances go through the second transcription exactly as in the daemon.
+/// Fails on any wrong command, any command at all in a forbidden state, total recall below
+/// `MIN_HITS`, or a phrase that is never recognised.
+pub fn run_app_switch_audio(
+    cfg: &AppConfig,
+    pipe: &mut AudioPipeline,
+    second: &mut LazySenseVoiceManager,
+) -> Result<(), String> {
     let dir = AppConfig::test_audio_dir().join("app_switch");
     pipe.switch_catalog = Arc::new(SwitchCatalog {
         contacts: ContactBook::parse(CONTACTS)?,
@@ -50,7 +60,8 @@ pub fn run_app_switch_audio(cfg: &AppConfig, pipe: &mut AudioPipeline) -> Result
     let bots = default_eval_bots(cfg);
     let mut now = Instant::now();
     let (mut total, mut hits, mut wrong) = (0usize, 0usize, 0usize);
-    let mut reached: Vec<&str> = Vec::new();
+    let mut missed: Vec<&str> = Vec::new();
+    let mut slowest_retry = Duration::ZERO;
     for state in [VoiceState::CommandPalette, VoiceState::PreviewConfirm] {
         let allowed = state == VoiceState::CommandPalette;
         let ctx = AudioPipelineContext {
@@ -85,25 +96,34 @@ pub fn run_app_switch_audio(cfg: &AppConfig, pipe: &mut AudioPipeline) -> Result
                     {
                         got.push((keyword, source));
                     }
+                    if let Some(retry) = pipe.take_app_retry() {
+                        let started = Instant::now();
+                        let text = second.transcribe(&retry.samples)?;
+                        slowest_retry = slowest_retry.max(started.elapsed());
+                        if let Some(cmd) = resolve_retry(&text, &retry, &pipe.switch_catalog, &bots) {
+                            got.push((cmd, RETRY_SOURCE));
+                        }
+                    }
                 }
                 let ours = got
                     .iter()
                     .find(|(k, _)| k.starts_with("软件:") || k.starts_with("微信找:"))
                     .map(|(k, _)| k.as_str())
-                    .filter(|k| *k != "微信找:?");
+                    .filter(|k| *k != CONTACT_REJECTED_CMD);
                 let want = expected.filter(|_| allowed);
-                let verdict = if ours == want && (want.is_some() || got.is_empty() || !allowed) {
+                let verdict = if ours == want && got.len() == usize::from(want.is_some()) {
                     "OK"
-                } else if ours.is_none() && want.is_some() {
+                } else if want.is_some() && got.iter().all(|(k, _)| k == CONTACT_REJECTED_CMD) {
                     "MISS"
                 } else {
                     "WRONG"
                 };
-                if let Some(w) = want {
+                if want.is_some() {
                     total += 1;
                     if verdict == "OK" {
                         hits += 1;
-                        reached.push(w);
+                    } else {
+                        missed.push(stem);
                     }
                 }
                 wrong += usize::from(verdict == "WRONG");
@@ -119,15 +139,18 @@ pub fn run_app_switch_audio(cfg: &AppConfig, pipe: &mut AudioPipeline) -> Result
             }
         }
     }
-    println!("  [AppSwitch Summary] recall={hits}/{total}, wrong={wrong}");
-    let unreachable: Vec<&str> = CASES
+    println!(
+        "  [AppSwitch Summary] recall={hits}/{total}, wrong={wrong}, slowest_retry={}ms",
+        slowest_retry.as_millis()
+    );
+    let never: Vec<&str> = CASES
         .iter()
-        .filter_map(|(_, e)| *e)
-        .filter(|e| !reached.contains(e))
+        .map(|(stem, _)| *stem)
+        .filter(|s| missed.iter().filter(|m| *m == s).count() >= 2)
         .collect();
-    if wrong > 0 || !unreachable.is_empty() {
+    if wrong > 0 || hits < MIN_HITS || !never.is_empty() {
         return Err(format!(
-            "APP SWITCH FAIL: wrong={wrong}, unreachable={unreachable:?}"
+            "APP SWITCH FAIL: wrong={wrong}, recall={hits}/{total} (min {MIN_HITS}), never recognised={never:?}"
         ));
     }
     Ok(())

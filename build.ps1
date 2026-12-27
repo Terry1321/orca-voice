@@ -111,7 +111,12 @@ if (-not $SkipUi) {
         "BubbleWindowWeType.cs",
         "OrcaMainWindowBridge.cs",
         "AppWindowBridge.cs",
+        "WeChatSearchLogic.cs",
+        "WeChatVision.cs",
+        "ClipboardBackup.cs",
+        "WeChatLiveSurface.cs",
         "WeChatContactBridge.cs",
+        "WeChatSelfTest.cs",
         "BubbleWindowAppSwitch.cs",
         "BubbleWindow.cs",
         "SettingsWindow.cs",
@@ -120,6 +125,22 @@ if (-not $SkipUi) {
     ) | ForEach-Object { Join-Path $uiDir $_ }
 
     $uiDst = Join-Path $OutputDir "OrcaVoice.exe"
+    # Text recognition built into Windows: runtime facades plus the Windows metadata (no NuGet, no download).
+    $winrtArgs = @("System.Runtime.dll", "System.Runtime.WindowsRuntime.dll") | ForEach-Object { "/r:$framework\$_" }
+    foreach ($facade in @("System.Runtime.dll", "System.Runtime.WindowsRuntime.dll")) {
+        if (-not (Test-Path "$framework\$facade")) { throw "$facade not found at $framework (.NET Framework 4.8 x64 required)." }
+    }
+    $winmdNames = @("Foundation", "Globalization", "Graphics", "Media", "Storage") | ForEach-Object { "$env:windir\System32\WinMetadata\Windows.$_.winmd" }
+    if (-not ($winmdNames | Where-Object { -not (Test-Path $_) })) {
+        $winrtArgs += $winmdNames | ForEach-Object { "/r:$_" }
+    } else {
+        $sdkWinmd = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\UnionMetadata\*\Windows.winmd" -ErrorAction SilentlyContinue |
+            Where-Object { $_.Directory.Name -match '^\d+(\.\d+)+$' } |
+            Sort-Object { [version]$_.Directory.Name } -Descending | Select-Object -First 1
+        if (-not $sdkWinmd) { throw "Windows metadata not found: need System32\WinMetadata or a Windows 10/11 SDK (UnionMetadata\Windows.winmd)." }
+        $winrtArgs += "/r:$($sdkWinmd.FullName)"
+    }
+
     & $csc `
         /nologo /utf8output /codepage:65001 /target:winexe /platform:x64 /optimize+ /warn:4 /warnaserror+ `
         @iconArgs `
@@ -135,6 +156,7 @@ if (-not $SkipUi) {
         /r:"$wpf\PresentationFramework.dll" `
         /r:"$wpf\UIAutomationClient.dll" `
         /r:"$wpf\UIAutomationTypes.dll" `
+        @winrtArgs `
         @sources
 
     if ($LASTEXITCODE -ne 0) {

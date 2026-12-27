@@ -117,7 +117,8 @@ namespace OrcaVoiceV5 {
         private const ushort SCAN_LCTRL = 0x1D;
 
         // P1-3: Serial mutual-exclusion gate + strict 5000ms total hard timeout across all bridge ops!
-        private static readonly SemaphoreSlim _opLock = new SemaphoreSlim(1, 1);
+        // v6.3.0: AppWindowBridge takes the same lock, so no two operations ever fight over the foreground.
+        internal static readonly SemaphoreSlim _opLock = new SemaphoreSlim(1, 1);
         private const int HardTimeoutMs = 5000;
 
         private static int RemainingBudgetMs(Stopwatch sw, int capMs, int minMs) {

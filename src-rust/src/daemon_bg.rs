@@ -1,3 +1,4 @@
+use crate::app_retry::AppRetry;
 use crate::app_switch::{is_app_command, is_contact_command, SwitchCatalog};
 use crate::audio_pipeline::AudioPipeline;
 use crate::config::AppConfig;
@@ -39,6 +40,12 @@ pub enum BgEvent {
     FallbackAsrFinished {
         epoch: u64,
         result: Result<String, String>,
+    },
+    AppRetryFinished {
+        epoch: u64,
+        retry: AppRetry,
+        text: String,
+        started: std::time::Instant,
     },
 }
 

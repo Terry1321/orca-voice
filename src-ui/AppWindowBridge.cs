@@ -15,20 +15,20 @@ namespace OrcaVoiceV5 {
 
     /// <summary>Deadline and cancellation of one switch request; checked before every visible action.</summary>
     internal sealed class SwitchStep {
-        // Leaves room for the clipboard restore inside the 5000ms hard timeout.
-        private const int WorkBudgetMs = 4300;
+        // Leaves room for the clipboard restore inside the hard timeout.
+        private const int ReserveMs = 700;
+        private readonly int _budgetMs;
         private readonly Stopwatch _sw;
         private readonly Func<bool> _cancelled;
 
-        internal SwitchStep(Stopwatch sw, Func<bool> cancelled) {
+        internal SwitchStep(Stopwatch sw, int hardTimeoutMs, Func<bool> cancelled) {
+            _budgetMs = hardTimeoutMs - ReserveMs;
             _sw = sw;
             _cancelled = cancelled;
         }
 
-        internal long ElapsedMs { get { return _sw.ElapsedMilliseconds; } }
-
         internal void Check() {
-            if (_sw.ElapsedMilliseconds >= WorkBudgetMs) throw new SwitchStopException("timeout", "操作超时（>5s）");
+            if (_sw.ElapsedMilliseconds >= _budgetMs) throw new SwitchStopException("timeout", "操作超时，已停止");
             if (_cancelled != null && _cancelled()) throw new SwitchStopException("cancelled", "已取消切换");
         }
 
@@ -45,12 +45,11 @@ namespace OrcaVoiceV5 {
 
     /// <summary>
     /// v6.3.0: raises an already running app window with Win32 only (no simulated keys, never launches
-    /// anything). One gate and one 5000ms hard timeout are shared with WeChatContactBridge, so two
+    /// anything). Shares one lock with OrcaMainWindowBridge and WeChatContactBridge, so two
     /// requests can never fight over the foreground. Never call from the WPF UI thread.
     /// </summary>
     internal static class AppWindowBridge {
         private const int HardTimeoutMs = 5000;
-        private static readonly SemaphoreSlim _gate = new SemaphoreSlim(1, 1);
 
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
@@ -87,29 +86,33 @@ namespace OrcaVoiceV5 {
         [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int index);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
+        [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hWnd);
         [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hWnd, int attr, out int value, int size);
 
+        private const int SW_SHOWNOACTIVATE = 4;
         private const int SW_SHOW = 5;
         private const int SW_RESTORE = 9;
         private const uint GW_OWNER = 4;
         private const uint GA_ROOTOWNER = 3;
+        private const int GWL_STYLE = -16;
+        private const long WS_MINIMIZEBOX = 0x20000;
         private const int GWL_EXSTYLE = -20;
         private const long WS_EX_TOOLWINDOW = 0x80;
         private const int DWMWA_CLOAKED = 14;
         private const int MinMainWindowPx = 300;
 
-        /// <summary>Serialises the work on a dedicated STA thread and always returns within 5000ms.</summary>
-        internal static OrcaBridgeResult RunSerialized(string action, Func<bool> cancelled, Action<SwitchStep> work) {
+        /// <summary>Serialises the work on a dedicated STA thread and always returns within the hard timeout.</summary>
+        internal static OrcaBridgeResult RunSerialized(string action, int hardTimeoutMs, Func<bool> cancelled, Action<SwitchStep> work) {
             var sw = Stopwatch.StartNew();
-            var result = new OrcaBridgeResult { Action = action, Status = "timeout", Detail = "操作超时（>5s）" };
+            var result = new OrcaBridgeResult { Action = action, Status = "timeout", Detail = "操作超时，已停止" };
             OrcaBridgeResult finished = null;
             var worker = new Thread(() => {
                 var r = new OrcaBridgeResult { Action = action };
                 bool entered = false;
                 try {
-                    entered = _gate.Wait(Math.Max(1, HardTimeoutMs - (int)sw.ElapsedMilliseconds));
-                    if (!entered) throw new SwitchStopException("timeout", "操作超时（>5s）");
-                    var step = new SwitchStep(sw, cancelled);
+                    entered = OrcaMainWindowBridge._opLock.Wait(Math.Max(1, hardTimeoutMs - (int)sw.ElapsedMilliseconds));
+                    if (!entered) throw new SwitchStopException("timeout", "上一个操作还没结束，请稍后重试");
+                    var step = new SwitchStep(sw, hardTimeoutMs, cancelled);
                     step.Check();
                     work(step);
                     r.Ok = true;
@@ -122,14 +125,14 @@ namespace OrcaVoiceV5 {
                     r.Status = "failed";
                     r.Detail = "切换失败，请重试";
                 } finally {
-                    if (entered) _gate.Release();
+                    if (entered) OrcaMainWindowBridge._opLock.Release();
                 }
                 Volatile.Write(ref finished, r);
             });
             worker.IsBackground = true;
             worker.SetApartmentState(ApartmentState.STA);
             worker.Start();
-            worker.Join(HardTimeoutMs);
+            worker.Join(hardTimeoutMs);
             result = Volatile.Read(ref finished) ?? result;
             UiLogger.Info("AppWindow", string.Format("{0} ok={1} status={2} elapsed={3}ms",
                 action, result.Ok, result.Status, sw.ElapsedMilliseconds));
@@ -137,7 +140,7 @@ namespace OrcaVoiceV5 {
         }
 
         internal static OrcaBridgeResult SwitchTo(SwitchAppDto dto, Func<bool> cancelled) {
-            return RunSerialized("switch_app", cancelled, step => {
+            return RunSerialized("switch_app", HardTimeoutMs, cancelled, step => {
                 if (dto.TargetId == "desktop") {
                     ShowDesktop(step);
                 } else {
@@ -148,7 +151,8 @@ namespace OrcaVoiceV5 {
 
         /// <summary>Finds, restores and raises the target, then verifies it really is in front.</summary>
         internal static IntPtr ActivateTarget(SwitchAppDto dto, SwitchStep step) {
-            IntPtr hwnd = dto.TargetId == "orca" ? OrcaMainWindowBridge.FindOrcaMainHwnd() : FindWindowFor(dto);
+            IntPtr hwnd = FindWindowFor(dto);
+            if (hwnd == IntPtr.Zero && Matches(dto.Processes, "Orca")) hwnd = OrcaMainWindowBridge.FindOrcaMainHwnd();
             if (hwnd == IntPtr.Zero) throw new SwitchStopException("not_running", dto.Label + "未打开");
             step.Check();
             if (IsHungAppWindow(hwnd)) throw new SwitchStopException("hung", dto.Label + "没有响应");
@@ -163,6 +167,10 @@ namespace OrcaVoiceV5 {
             if (!IsInFront(hwnd)) RaiseWindow(hwnd);
             if (!step.WaitUntil(() => IsInFront(hwnd) && !IsIconic(hwnd) && IsWindowVisible(hwnd), 600)) {
                 throw new SwitchStopException("foreground_denied", "系统未允许切到" + dto.Label + "，请手动点击");
+            }
+            // WeChat uses the same title and class for its login window.
+            if (dto.TargetId == "wechat" && !IsWeChatMainSize(hwnd)) {
+                throw new SwitchStopException("not_logged_in", "微信还没登录，请先登录");
             }
             return hwnd;
         }
@@ -189,7 +197,8 @@ namespace OrcaVoiceV5 {
 
         /// <summary>
         /// Processes are tried in priority order. If the target lists classes or titles, the window must
-        /// match one of them, and only then may it be a hidden (tray) window.
+        /// match one of them. Only WeChat and Orca live in the tray, so only they may be hidden windows;
+        /// helper windows such as browser prewarm or office shadow windows are never picked.
         /// </summary>
         private static IntPtr FindWindowFor(SwitchAppDto dto) {
             bool strict = dto.WindowClasses.Length > 0 || dto.WindowTitles.Length > 0;
@@ -229,17 +238,37 @@ namespace OrcaVoiceV5 {
                 else if (Matches(dto.WindowTitles, title)) rank = 1;
                 else return int.MaxValue;
             }
-            if (!IsWindowVisible(h)) return strict && HasMainWindowSize(h) ? rank + 20 : int.MaxValue;
+            bool tray = dto.TargetId == "wechat" || dto.TargetId == "orca";
+            if (!IsWindowVisible(h)) {
+                if (!tray || !strict || !HasMainWindowSize(h)) return int.MaxValue;
+                rank += 20;
+            }
+            if (IsIconic(h)) rank += 4;
+            if (dto.TargetId == "wechat" && !IsWeChatMainSize(h)) rank += 40;
             int cloaked;
             if (DwmGetWindowAttribute(h, DWMWA_CLOAKED, out cloaked, sizeof(int)) == 0 && cloaked != 0) rank += 10;
             return rank;
         }
 
         private static bool HasMainWindowSize(IntPtr h) {
+            return NormalSizeAtLeast(h, MinMainWindowPx, MinMainWindowPx);
+        }
+
+        // Measured at 150%: the login window is about 295x387 logical pixels, the main window 948x733.
+        private static bool IsWeChatMainSize(IntPtr h) {
+            double scale = DpiScale(h);
+            return NormalSizeAtLeast(h, 480 * scale, 400 * scale);
+        }
+
+        internal static double DpiScale(IntPtr h) {
+            return Math.Max(96u, GetDpiForWindow(h)) / 96.0;
+        }
+
+        private static bool NormalSizeAtLeast(IntPtr h, double width, double height) {
             var wp = new WINDOWPLACEMENT { length = Marshal.SizeOf(typeof(WINDOWPLACEMENT)) };
             if (!GetWindowPlacement(h, ref wp)) return false;
             RECT r = wp.rcNormalPosition;
-            return r.Right - r.Left >= MinMainWindowPx && r.Bottom - r.Top >= MinMainWindowPx;
+            return r.Right - r.Left >= width && r.Bottom - r.Top >= height;
         }
 
         private static string ReadText(IntPtr h, Func<IntPtr, StringBuilder, int, int> read) {
@@ -248,15 +277,16 @@ namespace OrcaVoiceV5 {
             return sb.ToString().Trim();
         }
 
-        private static bool Matches(string[] wanted, string actual) {
-            return Array.Exists(wanted, w => string.Equals(w, actual, StringComparison.OrdinalIgnoreCase));
+        /// <summary>Case-insensitive equality; a leading `*` means "ends with".</summary>
+        internal static bool Matches(string[] wanted, string actual) {
+            return Array.Exists(wanted, w => w.StartsWith("*", StringComparison.Ordinal)
+                ? w.Length > 1 && actual.EndsWith(w.Substring(1), StringComparison.OrdinalIgnoreCase)
+                : string.Equals(w, actual, StringComparison.OrdinalIgnoreCase));
         }
 
         // MinimizeAll is idempotent; ToggleDesktop would bring every window back if already on the desktop.
         private static void ShowDesktop(SwitchStep step) {
-            IntPtr before = GetForegroundWindow();
-            string cls = before == IntPtr.Zero ? "" : ReadText(before, GetClassName);
-            bool alreadyDesktop = before == IntPtr.Zero || cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd";
+            var own = OwnVisibleWindows();
             Type t = Type.GetTypeFromProgID("Shell.Application");
             if (t == null) throw new SwitchStopException("failed", "无法调用系统桌面功能");
             object shell = Activator.CreateInstance(t);
@@ -265,10 +295,41 @@ namespace OrcaVoiceV5 {
             } finally {
                 Marshal.FinalReleaseComObject(shell);
             }
-            if (alreadyDesktop) return;
-            if (!step.WaitUntil(() => GetForegroundWindow() != before || IsIconic(before), 900)) {
-                throw new SwitchStopException("failed", "当前窗口无法最小化，未能回到桌面");
+            bool clear = step.WaitUntil(() => !AnyOrdinaryWindowLeft(), 1500);
+            foreach (IntPtr h in own) {
+                if (IsIconic(h)) ShowWindowAsync(h, SW_SHOWNOACTIVATE);
             }
+            if (!clear) throw new SwitchStopException("failed", "仍有窗口无法最小化，未能完全回到桌面");
+        }
+
+        private static List<IntPtr> OwnVisibleWindows() {
+            uint self = (uint)Process.GetCurrentProcess().Id;
+            var found = new List<IntPtr>();
+            EnumWindows((h, l) => {
+                uint pid;
+                GetWindowThreadProcessId(h, out pid);
+                if (pid == self && IsWindowVisible(h) && !IsIconic(h)) found.Add(h);
+                return true;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        /// <summary>A normal window that could be minimised but still covers the desktop.</summary>
+        private static bool AnyOrdinaryWindowLeft() {
+            uint self = (uint)Process.GetCurrentProcess().Id;
+            bool left = false;
+            EnumWindows((h, l) => {
+                uint pid;
+                int cloaked;
+                GetWindowThreadProcessId(h, out pid);
+                if (pid == self || !IsWindowVisible(h) || IsIconic(h) || GetWindow(h, GW_OWNER) != IntPtr.Zero) return true;
+                if ((GetWindowLongPtr(h, GWL_EXSTYLE).ToInt64() & WS_EX_TOOLWINDOW) != 0) return true;
+                if ((GetWindowLongPtr(h, GWL_STYLE).ToInt64() & WS_MINIMIZEBOX) == 0 || ReadText(h, GetWindowText).Length == 0) return true;
+                if (DwmGetWindowAttribute(h, DWMWA_CLOAKED, out cloaked, sizeof(int)) == 0 && cloaked != 0) return true;
+                left = true;
+                return false;
+            }, IntPtr.Zero);
+            return left;
         }
     }
 }

@@ -44,7 +44,9 @@ namespace OrcaVoiceV5 {
             bool openEnroll = false;
 
             for (int i = 0; i < args.Length; i++) {
-                if (args[i] == "--e2e-gate2-wetype-live") {
+                if (args[i] == "--selftest-wechat") {
+                    return WeChatSelfTest.Run(i + 1 < args.Length ? args[i + 1] : "");
+                } else if (args[i] == "--e2e-gate2-wetype-live") {
                     gate2Wetype = true;
                 } else if (args[i] == "--e2e-gate4-ui-markdown") {
                     gate4UiMd = true;

@@ -22,7 +22,7 @@
 
 - **语音切换常用软件 + 白名单直达微信聊天窗（v6.3.0）**：
   - 说 **「打开微信 / 切浏览器 / 切回欧卡 / 打开 WPS / 回到桌面」** 直接把已打开的软件置前（纯 Win32，不模拟按键；软件没开就如实提示，不会代为启动）；
-  - 说 **「微信找张三」** 或 **「打开和张三的聊天」** 切到该聊天窗。**只认本机白名单、只切窗、绝不发送消息**；未命中或重名一律拒绝，无法确认焦点在微信搜索框时立即停止；
+  - 说 **「微信找张三」** 或 **「打开和张三的聊天」** 切到该聊天窗。**只认本机白名单、只切窗、绝不发送消息**：全程不按 `Enter`、不点发送，只点击与名字完全一致的那一行；读回聊天标题核对无误才显示成功，看不准就停下并说明。画面识别用 Windows 自带的中文 OCR，只在本机内存中进行；
   - 仅在指令面板与阅读小条生效（切软件另含切机器人选单），收音和确认发送时不响应。
 - **100% 离线流式「小冰小冰」唤醒 + 11 可逆导航口令个人 DTW 校准 + 个人词表外挂（v6.2.0）**：
   - 基于 `sherpa-onnx v2.0.4` Zipformer KWS + `Silero VAD` 解耦（12x 校准一致 AGC + ≤6x 低增益 VAD），待命 CPU 占用 `< 1%`；
@@ -172,8 +172,8 @@ orca-voice/
 │   ├── V611_INPLACE_SWITCH_AND_SCROLL_CONTRACT.md # v6.1.1~v6.1.3 原地切页、极简滚屏与口令校准契约
 │   ├── V62_XIAOBING_AND_CONTINUOUS_CONTRACT.md    # v6.2.0 小冰小冰唤醒、防误发根治与连续对话契约
 │   └── V63_APP_SWITCH_CONTRACT.md                 # v6.3.0 语音切换软件与白名单直达微信聊天窗契约
-├── src-rust/                                      # Rust 核心（Cargo.toml + 34 个聚焦模块 + 全套单元测试）
-└── src-ui/                                        # C# WPF 浮窗、UIA 主窗桥接、设置窗与独立 build.ps1（18 个源码模块，0 警告编译）
+├── src-rust/                                      # Rust 核心（Cargo.toml + 35 个聚焦模块 + 全套单元测试）
+└── src-ui/                                        # C# WPF 浮窗、UIA 主窗桥接、设置窗与独立 build.ps1（23 个源码模块，0 警告编译）
 ```
 
 ---
@@ -246,7 +246,7 @@ powershell -ExecutionPolicy Bypass -File .\apply-portable-update.ps1
 `apply-portable-update.ps1` 会自动完成：
 1. 严格逐项校验 `SHA256SUMS.txt`（任意哈希不符立即中止，零改动）；
 2. 将旧版 `OrcaVoice.exe` / `orcavoice-core.exe` 备份到 `<InstallDir>\backup-update-<时间戳>\`；
-3. 优雅停止旧进程并覆盖新版二进制与 v6.2.0 唤醒词表，**100% 保留 `settings.json`、`enrollment\`（含唤醒与 11 口令模板）、`keywords_custom.txt`、`api_key.dpapi`、`models\` 和桌面图标**；
+3. 优雅停止旧进程并覆盖新版二进制；默认同时更新口令词表 `keywords_cmd.txt`（安装目录和 `settings.json` 实际指向的那份，旧表先备份，您自己加的行会保留；加 `-UpdateKeywords` 则只留官方词表），**100% 保留 `settings.json`、`enrollment\`（含唤醒与 11 口令模板）、`keywords_custom.txt`、`api_key.dpapi`、`models\` 和桌面图标**；
 4. 经 `explorer.exe` 脱钩冷启唯一常驻实例。
 
 ---
@@ -271,10 +271,10 @@ powershell -ExecutionPolicy Bypass -File .\apply-portable-update.ps1
 
 以下文件只放在本机 `%LOCALAPPDATA%\OrcaVoice\`（或 `ORCAVOICE_HOME`），**不要提交到仓库**。每次唤醒时重新读取，无需重启。
 
-- `wechat_contacts.json`：参考 `config/wechat_contacts.example.json`。`wechat_name` 必须与微信备注名或群名完全一致，`aliases` 是口头称呼。语音识别常写成同音字，识别不中时看字幕写成了什么，把那个写法加进 `aliases`。没有此文件时，会只读兼容 `%LOCALAPPDATA%\DailyActivity\contacts-rules.json`（若存在）；都没有则不响应找人口令。
+- `wechat_contacts.json`：参考 `config/wechat_contacts.example.json`。`wechat_name` 必须与微信备注名或群名完全一致，`aliases` 是口头称呼。语音识别常写成同音字，识别不中时看字幕写成了什么，把那个写法加进 `aliases`。没有此文件时，会只读兼容 `%LOCALAPPDATA%\DailyActivity\contacts-rules.json`（若存在）；都没有则不响应找人口令。想两份一起用，在自己的文件里加 `"merge_daily_activity": true`；同一个称呼对应两个人时会拒绝。
 - `app_targets.json`：参考 `config/app_targets.example.json`。相同 `id`（`wechat / browser / orca / wps / desktop`）覆盖内置项，新 `id` 需要 `aliases` 与 `processes`。
-- 识别提示：「打开X」比两三个字的「切X」更稳；当前流式中文模型听不出英文字母，切 WPS 请说「打开文档」。
-- 旧机器热更新后，新增口令词需加 `-UpdateKeywords` 才写入 `keywords_cmd.txt`；不加也能用，只是同音误识时不会自动纠正。
+- 识别提示：「打开X」比两三个字的「切X」更快。流式模型没听清的短句（如「切欧卡」「打开 WPS」）会用本机 SenseVoiceSmall 再听一遍，首次加载约需 1~4 秒，之后约 0.1 秒。
+- 微信找人需要 Windows 已安装中文（简体）文字识别组件（中文系统默认自带），并且微信主窗口已登录、没有被其他窗口挡住。备注名里笔画极少的字（如「一」）可能认不出，这时会提示未找到，不会误点。
 
 ---
 

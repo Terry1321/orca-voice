@@ -39,19 +39,36 @@ impl ContactBook {
 
     /// The first existing own file wins, even when broken: a typo there must not silently switch
     /// to the read-only DailyActivity list. Any problem yields an empty (refuse-everything) book.
+    /// `"merge_daily_activity": true` in the own file adds the DailyActivity entries to it.
     pub fn load_from(own: &[PathBuf], compat: &Path) -> Self {
         for path in own.iter().map(PathBuf::as_path).chain([compat]) {
             let parsed = match read_small_text(path) {
                 Ok(None) => continue,
-                Ok(Some(text)) => Self::parse(&text),
+                Ok(Some(text)) => Self::parse(&text).map(|book| (book, wants_merge(&text))),
                 Err(e) => Err(e),
             };
-            return parsed.unwrap_or_else(|e| {
+            let (mut book, merge) = parsed.unwrap_or_else(|e| {
                 log_config_error("wechat_contacts", &e);
-                Self::default()
+                (Self::default(), false)
             });
+            if merge && path != compat {
+                match read_small_text(compat).and_then(|t| t.map_or(Ok(Self::default()), |t| Self::parse(&t))) {
+                    Ok(other) => book.merge(other),
+                    Err(e) => log_config_error("daily_activity_contacts", &e),
+                }
+            }
+            return book;
         }
         Self::default()
+    }
+
+    /// Same remark: spoken forms are joined. Different remarks sharing one spoken form stay
+    /// separate, so `lookup` reports them as ambiguous and the request is refused.
+    fn merge(&mut self, other: Self) {
+        for entry in other.entries {
+            let keys = entry.keys;
+            self.add(&entry.wechat_name, &keys);
+        }
     }
 
     /// Accepts `contacts` as a map keyed by remark or as an array of objects, plus `groups` /
@@ -142,6 +159,11 @@ impl ContactBook {
     pub fn get(&self, index: usize) -> Option<&Contact> {
         self.entries.get(index)
     }
+}
+
+fn wants_merge(json_text: &str) -> bool {
+    serde_json::from_str::<Value>(json_text)
+        .is_ok_and(|v| v.get("merge_daily_activity") == Some(&Value::Bool(true)))
 }
 
 fn aliases_of(v: &Value) -> Vec<String> {

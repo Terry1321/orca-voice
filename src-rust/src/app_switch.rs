@@ -19,10 +19,16 @@ const CONTACT_MAX_CHARS: usize = 18;
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 const DESKTOP_ID: &str = "desktop";
+/// The only card states in which an app switch may be spoken.
+pub const SWITCH_STATES: [&str; 3] = [
+    "command_palette",
+    "reading_orca_chat",
+    "choosing_bot_to_open",
+];
 const FILLERS: &[&str] = &["请帮我", "帮我", "给我", "我要", "我想", "请"];
 const APP_VERBS: &[&str] = &["切换到", "打开", "切到", "切回", "换到", "切"];
 /// What the streaming ASR tends to write for a clipped 「切」; only valid with a matching KWS hit.
-const WEAK_VERBS: &[&str] = &["接到", "接回", "接"];
+const WEAK_VERBS: &[&str] = &["切换道", "接到", "接回", "接"];
 const DESKTOP_VERBS: &[&str] = &["切换到", "回到", "切到", "切回", "显示", "切"];
 
 const CONTACT_PREFIXES: &[&str] = &[
@@ -78,29 +84,34 @@ pub fn builtin_targets() -> Vec<AppTarget> {
     );
     wechat.window_classes = strings(&["WeChatMainWndForPC"]);
     wechat.window_titles = strings(&["微信", "WeChat", "Weixin"]);
+    let mut orca = AppTarget::builtin(
+        "orca",
+        "欧卡",
+        &["欧卡", "orca"],
+        &["欧咖", "偶卡", "殴卡", "鸥卡", "呕卡", "殴", "欧"],
+        &["Orca"],
+    );
+    orca.window_titles = strings(&["Orca"]);
+    let mut wps = AppTarget::builtin(
+        "wps",
+        "WPS",
+        &["文档", "wps"],
+        &["文挡", "文当", "文的", "文道", "闻道", "wups"],
+        &["wps", "et", "wpp"],
+    );
+    // A leading `*` matches the end of the title; helper windows (shadow, cloud disk) never match.
+    wps.window_titles = strings(&["* - WPS Office", "WPS Office"]);
     vec![
         wechat,
         AppTarget::builtin(
             "browser",
             "浏览器",
             &["浏览器", "chrome", "谷歌浏览器"],
-            &["流览器", "游览器"],
+            &["流览器", "游览器", "流览气"],
             &["chrome", "msedge"],
         ),
-        AppTarget::builtin(
-            "orca",
-            "欧卡",
-            &["欧卡", "orca"],
-            &["欧咖", "偶卡", "殴卡", "鸥卡", "呕卡"],
-            &["Orca"],
-        ),
-        AppTarget::builtin(
-            "wps",
-            "WPS",
-            &["文档", "wps"],
-            &["文挡", "文当", "文的"],
-            &["wps", "et", "wpp"],
-        ),
+        orca,
+        wps,
         AppTarget::builtin("desktop", "桌面", &["桌面"], &[], &[]),
     ]
 }
@@ -183,6 +194,19 @@ impl SwitchCatalog {
         has_alias(&target.weak_aliases, nouns.app.as_deref())
             || has_alias(&target.weak_aliases, nouns.weak_app.as_deref())
             || has_alias(&target.aliases, nouns.weak_app.as_deref())
+    }
+
+    /// The single target whose known mishearing follows a strong app verb. Callers need other evidence.
+    pub fn command_for_near_homophone(&self, text: &str) -> Option<String> {
+        let nouns = app_nouns(text)?;
+        let mut hits = self
+            .targets
+            .iter()
+            .filter(|t| has_alias(&t.weak_aliases, nouns.app.as_deref()));
+        let first = hits.next()?;
+        hits.next()
+            .is_none()
+            .then(|| format!("{}{}", APP_CMD_PREFIX, first.id))
     }
 
     /// Maps a raw KWS label such as `打开微信` to its canonical `软件:<id>` command.
@@ -291,6 +315,12 @@ pub fn merge_app_targets(base: Vec<AppTarget>, json_text: &str) -> Result<Vec<Ap
                 t.weak_aliases.clear();
             }
             if !processes.is_empty() {
+                let kept = |p: &String| t.processes.iter().any(|old| old.eq_ignore_ascii_case(p));
+                if !processes.iter().any(kept) {
+                    // Another program altogether: the builtin window names cannot apply to it.
+                    t.window_classes.clear();
+                    t.window_titles.clear();
+                }
                 t.processes = processes;
             }
             if let Some(l) = label {
@@ -348,7 +378,13 @@ fn strip_particle(s: &str) -> &str {
     s.strip_suffix(['吧', '啊', '呀']).unwrap_or(s)
 }
 
-fn has_question_or_negation(raw: &str) -> bool {
+pub fn starts_with_app_verb(text: &str) -> bool {
+    let norm = normalize_name(text);
+    let body = strip_filler(&norm);
+    APP_VERBS.iter().any(|v| body.starts_with(v))
+}
+
+pub fn has_question_or_negation(raw: &str) -> bool {
     raw.contains(['?', '？']) || has_negation_or_edit_intent(raw)
 }
 
