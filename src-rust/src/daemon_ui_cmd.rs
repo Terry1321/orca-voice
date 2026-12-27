@@ -1,3 +1,4 @@
+use crate::app_control::{AppReadingMode, FOCUS_CMD};
 use crate::audio_pipeline::AudioPipeline;
 use crate::cloud_api;
 use crate::cmd_enrollment::{CmdEnrollSession, CommandEnrollmentProfile};
@@ -11,6 +12,7 @@ use crate::daemon_enroll::{make_cmd_enroll_status, EnrollmentSession};
 use crate::dpapi;
 use crate::enrollment::EnrollmentProfile;
 use crate::ipc::{
+    AppControlEvent,
     CloudModelsEvent, CloudTestEvent, DictationChannelEvent, EnrollStatusEvent, IpcBroadcaster,
     LiveCaptionEvent, OpenSettingsEvent, ReleaseWetypeEvent, ScrollOrcaChatEvent,
     SwitchOrcaBotInplaceEvent, UiCommand, PROTOCOL_VERSION,
@@ -19,7 +21,7 @@ use crate::llama::LlamaServerManager;
 use crate::logger;
 use crate::orca_cli::{BotEntry, OrcaCli};
 use crate::sensevoice::LazySenseVoiceManager;
-use crate::state_machine::{VoiceState, VoiceStateMachine};
+use crate::state_machine::{KwsDispatchAction, VoiceState, VoiceStateMachine};
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -757,6 +759,21 @@ pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
                 epoch: ctx.sm.epoch,
                 direction: dir.to_string(),
             });
+        }
+        UiCommand::AppBarAction { action } => {
+            let kw = match (ctx.sm.state, action.as_str()) {
+                (VoiceState::ReadingApp(_), "up") => "往上滚",
+                (VoiceState::ReadingApp(_), "down") => "往下滚",
+                (VoiceState::ReadingApp(_), "bottom") => "滚到底部",
+                (VoiceState::ReadingApp(AppReadingMode::Browser), "next") => "标签:next",
+                (VoiceState::ReadingApp(AppReadingMode::Browser), "prev") => "标签:prev",
+                (VoiceState::ReadingApp(AppReadingMode::WeChat), "focus") => FOCUS_CMD,
+                _ => return,
+            };
+            // A button always belongs to its own bar, so the epoch and the state stay.
+            if let (_, KwsDispatchAction::AppControl(request)) = ctx.sm.on_kws_command(kw, ctx.sm.epoch) {
+                ctx.ipc.broadcast_json(&AppControlEvent::from(request));
+            }
         }
         UiCommand::ReadingStartSpeak => {
             if ctx.sm.state != VoiceState::ReadingOrcaChat {

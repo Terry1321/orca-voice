@@ -27,6 +27,14 @@ namespace OrcaVoiceV5 {
             _cancelled = cancelled;
         }
 
+        internal string ResultStatus = "ok", ResultDetail = "";
+
+        /// <summary>The receipt of a request that went through; `status` other than "ok" shows it in amber.</summary>
+        internal void Finish(string status, string detail) {
+            ResultStatus = status;
+            ResultDetail = detail;
+        }
+
         internal void Check() {
             if (_sw.ElapsedMilliseconds >= _budgetMs) throw new SwitchStopException("timeout", "操作超时，已停止");
             if (_cancelled != null && _cancelled()) throw new SwitchStopException("cancelled", "已取消切换");
@@ -116,7 +124,8 @@ namespace OrcaVoiceV5 {
                     step.Check();
                     work(step);
                     r.Ok = true;
-                    r.Status = "ok";
+                    r.Status = step.ResultStatus;
+                    r.Detail = step.ResultDetail;
                 } catch (SwitchStopException stop) {
                     r.Status = stop.Status;
                     r.Detail = stop.Message;
@@ -171,6 +180,17 @@ namespace OrcaVoiceV5 {
             // WeChat uses the same title and class for its login window.
             if (dto.TargetId == "wechat" && !IsWeChatMainSize(hwnd)) {
                 throw new SwitchStopException("not_logged_in", "微信还没登录，请先登录");
+            }
+            return hwnd;
+        }
+
+        /// <summary>For requests that did not name the app: they never raise a window over the user's work.</summary>
+        internal static IntPtr RequireFront(SwitchAppDto dto, SwitchStep step) {
+            step.Check();
+            IntPtr hwnd = FindWindowFor(dto);
+            if (hwnd == IntPtr.Zero) throw new SwitchStopException("not_running", dto.Label + "未打开");
+            if (!IsInFront(hwnd) || IsIconic(hwnd)) {
+                throw new SwitchStopException("not_front", dto.Label + "不在最前，请先说「打开" + dto.Label + "」");
             }
             return hwnd;
         }

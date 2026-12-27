@@ -117,6 +117,12 @@ if (-not $SkipUi) {
         "WeChatDropdown.cs",
         "WeChatLiveSurface.cs",
         "WeChatContactBridge.cs",
+        "NativeInput.cs",
+        "WheelScroll.cs",
+        "WeChatChatLayout.cs",
+        "WeChatChatActions.cs",
+        "BrowserTabBridge.cs",
+        "ControlSelfTest.cs",
         "WeChatSelfTest.cs",
         "BubbleWindowAppSwitch.cs",
         "BubbleWindow.cs",
@@ -167,4 +173,4 @@ if (-not $SkipUi) {
     Write-Host "  -> UI OK: $uiDst ($uiKb KB)" -ForegroundColor Green
 }
 
-Write-Host "`nOrcaVoice v6.3.0 build complete: $OutputDir" -ForegroundColor Green
+Write-Host "`nOrcaVoice v6.3.1 build complete: $OutputDir" -ForegroundColor Green

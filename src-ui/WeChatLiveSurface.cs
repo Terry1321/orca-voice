@@ -83,16 +83,26 @@ namespace OrcaVoiceV5 {
         private WeChatDropdown _dropdown;
         private bool _pressed;
 
-        internal WeChatLiveSurface(IntPtr main, SwitchStep step) {
+        /// <summary>`readsText`: false when the caller only needs pictures and one click.</summary>
+        internal WeChatLiveSurface(IntPtr main, SwitchStep step, bool readsText = true) {
             _main = main;
             _step = step;
             if (!GetWindowRect(main, out _rect) || _rect.Right <= _rect.Left || _rect.Bottom <= _rect.Top) {
                 throw new SwitchStopException("capture_failed", "无法读取微信窗口位置，已停止");
             }
             _scale = AppWindowBridge.DpiScale(main);
+            if (!readsText) return;
             // A slow or hanging UI Automation tree only costs its time limit; OCR takes over.
             _useAutomation = HasAutomationSearch(AutomationLines() ?? new List<ScreenLine>());
             UiLogger.Info("WeChatContact", "text source=" + (_useAutomation ? "uia" : "ocr"));
+        }
+
+        internal AppWindowBridge.RECT Rect { get { return _rect; } }
+
+        internal Bitmap CaptureMain() {
+            _step.Check();
+            RequireSameWindow();
+            return WeChatVision.Capture(_main, _rect.Right - _rect.Left, _rect.Bottom - _rect.Top);
         }
 
         /// <summary>The app list is user-editable, so the contact flow checks the owner by itself.</summary>

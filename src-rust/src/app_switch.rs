@@ -1,6 +1,11 @@
 //! v6.3.0 voice app switching and whitelisted WeChat contact grammar (see docs/V63_APP_SWITCH_CONTRACT.md).
 //! Pure text and config logic: the UI bridges do the Win32 work.
-use crate::command_parser::{has_negation_or_edit_intent, parse_open_bot_command_with_bots};
+use crate::app_control::{
+    allows_control, arbitrate_control, control_for_kws, is_app_reading_state, READING_BROWSER, READING_WECHAT,
+};
+use crate::command_parser::{
+    has_negation_or_edit_intent, parse_open_bot_command_with_bots, parse_spoken_card_command,
+};
 use crate::config::AppConfig;
 use crate::logger;
 use crate::orca_cli::BotEntry;
@@ -20,10 +25,12 @@ const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 const DESKTOP_ID: &str = "desktop";
 /// The only card states in which an app switch may be spoken.
-pub const SWITCH_STATES: [&str; 3] = [
+pub const SWITCH_STATES: [&str; 5] = [
     "command_palette",
     "reading_orca_chat",
     "choosing_bot_to_open",
+    READING_WECHAT,
+    READING_BROWSER,
 ];
 const VETO_CHARS: &[char] = &[
     '别', '不', '没', '甭', '勿', '未', '莫', '休', '否', '吗', '么', '呢',
@@ -133,6 +140,8 @@ pub enum SwitchArbitration {
     Pass,
     /// Recognised as our grammar but refused: nothing else may act on this utterance.
     Block,
+    /// About our nouns but not understood: nothing may act on it except a second transcription.
+    Unclear,
     Command(String, &'static str),
 }
 
@@ -228,8 +237,11 @@ impl SwitchCatalog {
             .then(|| format!("{}{}", APP_CMD_PREFIX, first.id))
     }
 
-    /// Maps a raw KWS label such as `打开微信` to its canonical `软件:<id>` command.
+    /// Maps a raw KWS label such as `打开微信` or `下一个标签` to its canonical command.
     pub fn command_for_kws(&self, label: &str) -> Option<String> {
+        if let Some(cmd) = control_for_kws(label) {
+            return Some(cmd);
+        }
         self.match_app_phrase(label)
             .map(|t| format!("{}{}", APP_CMD_PREFIX, t.id))
     }
@@ -386,14 +398,14 @@ fn has_alias(aliases: &[String], noun: Option<&str>) -> bool {
     noun.is_some_and(|n| aliases.iter().any(|a| normalize_name(a) == n))
 }
 
-fn strip_filler(norm: &str) -> &str {
+pub fn strip_filler(norm: &str) -> &str {
     FILLERS
         .iter()
         .find_map(|f| norm.strip_prefix(f))
         .unwrap_or(norm)
 }
 
-fn strip_particle(s: &str) -> &str {
+pub fn strip_particle(s: &str) -> &str {
     s.strip_suffix(['吧', '啊', '呀']).unwrap_or(s)
 }
 
@@ -431,6 +443,10 @@ fn app_nouns(text: &str) -> Option<AppNouns> {
         weak_app: after(WEAK_VERBS),
         desktop: after(DESKTOP_VERBS),
     })
+}
+
+fn is_close_phrase(text: &str, state: &str) -> bool {
+    parse_spoken_card_command(text, state).as_deref() == Some("关闭")
 }
 
 enum ContactPhrase {
@@ -485,10 +501,10 @@ pub fn arbitrate_switch(
     catalog: &SwitchCatalog,
     bots: &[BotEntry],
 ) -> SwitchArbitration {
-    let contact_ok = matches!(state, "command_palette" | "reading_orca_chat");
-    if !contact_ok && state != "choosing_bot_to_open" {
+    if !SWITCH_STATES.contains(&state) {
         return SwitchArbitration::Pass;
     }
+    let contact_ok = allows_control(state);
     let rejected =
         || SwitchArbitration::Command(CONTACT_REJECTED_CMD.to_string(), "wechat_contact_rejected");
     let found = |i: usize| {
@@ -519,8 +535,18 @@ pub fn arbitrate_switch(
         _ => {}
     }
 
+    match arbitrate_control(asr_text, pending_app_kws, state, catalog, bots) {
+        SwitchArbitration::Pass => {}
+        ours => return ours,
+    }
     if catalog.is_vetoed(asr_text) {
-        return SwitchArbitration::Pass;
+        // In the app bars any negated sentence is inert; only a close may still come out of it.
+        let words = normalize_name(asr_text).chars().count() > 1;
+        return if words && is_app_reading_state(state) && !is_close_phrase(asr_text, state) {
+            SwitchArbitration::Block
+        } else {
+            SwitchArbitration::Pass
+        };
     }
     let nouns = match app_nouns(asr_text) {
         Some(n) => n,

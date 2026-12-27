@@ -1,3 +1,4 @@
+use crate::app_control::{correct_bar_scroll, is_app_reading_state};
 use crate::app_retry::{
     worth_retry, AppRetry, FinishedRetry, RetryGate, UTTERANCE_CAP_SAMPLES,
 };
@@ -387,6 +388,7 @@ impl AudioPipeline {
             | VoiceState::ReviewingNeedsYou
             | VoiceState::ConfirmingNeedsYouReply
             | VoiceState::ReadingOrcaChat
+            | VoiceState::ReadingApp(_)
             | VoiceState::Toast => {
                 let (act, cap) =
                     self.process_card_state(frame, &agc_frame, &stats, vad_sp, now, ctx);
@@ -707,7 +709,8 @@ impl AudioPipeline {
             // P1-2: Defer switch-bot KWS to tail_flushed so negation & CommandPalette "换一个" NEVER misfire!
             self.pending_switch_kws = Some(h);
             None
-        } else if matches!(state_str, "reading_orca_chat" | "reviewing_needs_you")
+        } else if (matches!(state_str, "reading_orca_chat" | "reviewing_needs_you")
+            || is_app_reading_state(state_str))
             && matches!(h.as_str(), "算了" | "退出" | "取消")
         {
             // v6.1.3: Defer 2-char close KWS in reading states to tail_flushed (prevents false exit!)
@@ -771,7 +774,7 @@ impl AudioPipeline {
         let defer_scroll_kws = matches!(
             state_str,
             "command_palette" | "reading_orca_chat" | "reviewing_needs_you"
-        );
+        ) || is_app_reading_state(state_str);
 
         if real_voice {
             if !self.cmd_in_speech {
@@ -968,10 +971,11 @@ impl AudioPipeline {
                 }
                 other => other,
             };
-            let switch_blocked = switch_arb == SwitchArbitration::Block;
+            let vetoed = switch_arb == SwitchArbitration::Block;
+            let switch_blocked = vetoed || switch_arb == SwitchArbitration::Unclear;
             let mut arb = match switch_arb {
                 SwitchArbitration::Command(cmd, src) => CardArbitrationOutcome::Command(cmd, src),
-                SwitchArbitration::Block => CardArbitrationOutcome::None,
+                SwitchArbitration::Block | SwitchArbitration::Unclear => CardArbitrationOutcome::None,
                 SwitchArbitration::Pass => arbitrate_card_final_command_v613_with_bots(
                     &final_utterance,
                     &pend_ords,
@@ -985,6 +989,11 @@ impl AudioPipeline {
                     ctx.bots,
                 ),
             };
+            if let CardArbitrationOutcome::Command(ref cmd, _) = arb {
+                if let Some(top) = correct_bar_scroll(cmd, pend_scroll.as_deref(), state_str) {
+                    arb = CardArbitrationOutcome::Command(top.to_string(), "kws_top_over_bottom");
+                }
+            }
             // v6.1.2 Single-char 上/下 room-hum energy guard (blocks 1-char noise artifacts < 0.0012 RMS)
             if let CardArbitrationOutcome::Command(ref cmd, "streaming_asr") = arb {
                 let norm = crate::llama::strip_punct_and_space(&final_utterance);
@@ -1055,7 +1064,7 @@ impl AudioPipeline {
                     );
                 }
                 CardArbitrationOutcome::None => {
-                    if !switch_blocked
+                    if !vetoed
                         && !self.retry_gate.is_held()
                         && worth_retry(
                             &final_utterance,

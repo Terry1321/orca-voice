@@ -107,7 +107,7 @@ if ($EnableAutostart) {
     Write-Host "Created startup shortcut -> $lnk" -ForegroundColor Green
 }
 
-Write-Host "`nInstalled OrcaVoice v6.3.0 -> $InstallDir" -ForegroundColor Green
+Write-Host "`nInstalled OrcaVoice v6.3.1 -> $InstallDir" -ForegroundColor Green
 Write-Host "Next steps:" -ForegroundColor Yellow
 Write-Host "  1. Place sherpa-onnx DLLs in $InstallDir\libs\ and open-source models in $InstallDir\models\ (see README.md)."
 Write-Host "  2. Launch $installedUi (double-click tray icon to run 3-pass voice wake enrollment)."

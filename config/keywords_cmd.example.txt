@@ -110,3 +110,25 @@ q iē w én d àng :2.4 #0.18 @切文档
 q iē d ào w én d àng :2.4 #0.18 @切到文档
 x iǎn sh ì zh uō m iàn :2.4 #0.18 @显示桌面
 x iǎn s ì zh uō m iàn :2.4 #0.18 @显示桌面
+x ià y í g è b iāo q iān :2.4 #0.18 @下一个标签
+x ià g è b iāo q iān :2.4 #0.18 @下个标签
+sh àng y í g è b iāo q iān :2.4 #0.18 @上一个标签
+sh àng g è b iāo q iān :2.4 #0.18 @上个标签
+y òu b iān b iāo q iān :2.4 #0.18 @右边标签
+z uǒ b iān b iāo q iān :2.4 #0.18 @左边标签
+d ì y í g è b iāo q iān :2.4 #0.18 @第一个标签
+d ì èr g è b iāo q iān :2.4 #0.18 @第二个标签
+d ì s ān g è b iāo q iān :2.4 #0.18 @第三个标签
+d ì s ì g è b iāo q iān :2.4 #0.18 @第四个标签
+d ì w ǔ g è b iāo q iān :2.4 #0.18 @第五个标签
+d ì l iù g è b iāo q iān :2.4 #0.18 @第六个标签
+d ì q ī g è b iāo q iān :2.4 #0.18 @第七个标签
+d ì b ā g è b iāo q iān :2.4 #0.18 @第八个标签
+z uì h òu y í g è b iāo q iān :2.4 #0.18 @最后一个标签
+j ù j iāo sh ū r ù k uàng :1.2 #0.25 @聚焦输入框
+d iǎn sh ū r ù k uàng :2.4 #0.18 @点输入框
+w ēi x ìn sh ū r ù k uàng :2.4 #0.18 @微信输入框
+w ēi x ìn w ǎng sh àng g ǔn :2.4 #0.18 @微信往上滚
+w ēi x ìn w ǎng x ià g ǔn :2.4 #0.18 @微信往下滚
+w ēi x ìn d ào d ǐ b ù :2.4 #0.18 @微信到底部
+w ēi x ìn d ào d ǐng b ù :2.4 #0.18 @微信到顶部

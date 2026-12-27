@@ -1,9 +1,11 @@
+use crate::app_control::AppReadingMode;
 use crate::app_switch::{AppTarget, SwitchCatalog};
 use crate::config::AppConfig;
 use crate::llama::{LlamaServerManager, RouterDecision};
 use crate::logger;
 use crate::orca_cli::{BotEntry, NeedsYouItem};
 use crate::state_machine_reading::PostToastAction;
+use crate::state_machine_control::AppControlRequest;
 use crate::state_machine_switch::PendingSwitch;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -42,6 +44,8 @@ pub enum VoiceState {
     OpeningBot,
     SwitchingApp,
     ReadingOrcaChat,
+    /// v6.3.1 compact bar operating WeChat or the browser.
+    ReadingApp(AppReadingMode),
     Sending,
     Toast,
 }
@@ -64,6 +68,7 @@ impl VoiceState {
             VoiceState::OpeningBot => "opening_bot",
             VoiceState::SwitchingApp => "switching_app",
             VoiceState::ReadingOrcaChat => "reading_orca_chat",
+            VoiceState::ReadingApp(mode) => mode.state_str(),
             VoiceState::Sending => "sending",
             VoiceState::Toast => "toast",
         }
@@ -176,6 +181,7 @@ pub enum KwsDispatchAction {
     ScrollOrcaChat(u64, &'static str),
     ScrollNeedsYou(&'static str),
     SwitchApp(u64, AppTarget),
+    AppControl(AppControlRequest),
     /// (epoch, exact whitelisted WeChat name, WeChat window target)
     OpenWechatContact(u64, String, AppTarget),
 }
@@ -1124,6 +1130,12 @@ impl VoiceStateMachine {
             VoiceState::ReadingOrcaChat => {
                 if idle_age >= Duration::from_secs(READING_ORCA_IDLE_SECS) {
                     self.cancel_to_standby(self.epoch + 1, "reading_orca_chat_35s_idle");
+                    return (true, None);
+                }
+            }
+            VoiceState::ReadingApp(_) => {
+                if idle_age >= self.app_reading_idle() {
+                    self.cancel_to_standby(self.epoch + 1, "reading_app_idle");
                     return (true, None);
                 }
             }

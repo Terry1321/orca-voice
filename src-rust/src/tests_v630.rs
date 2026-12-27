@@ -1,4 +1,5 @@
 //! CE-V63-1..6 (docs/V63_APP_SWITCH_CONTRACT.md §四).
+use crate::app_control::AppReadingMode;
 use crate::app_retry::{
     resolve_retry, worth_retry, AppRetry, FinishedRetry, RetryGate, QUIET_FRAMES,
 };
@@ -581,7 +582,8 @@ fn ce_v63_4_contact_grammar() {
 
 #[test]
 fn ce_v63_5_switch_flow_returns_to_continuous_or_standby_without_reading_leak() {
-    for (secs, want) in [(15, VoiceState::CommandPalette), (0, VoiceState::Standby)] {
+    // v6.3.1: with continuous listening on, WeChat opens its own bar instead of toast and palette.
+    for secs in [15, 0] {
         for contact in [false, true] {
             let mut sm = machine(secs);
             let bot = sm.bots[0].clone();
@@ -611,17 +613,30 @@ fn ce_v63_5_switch_flow_returns_to_continuous_or_standby_without_reading_leak() 
                 assert_eq!(sm.state, VoiceState::SwitchingApp);
             }
 
-            assert!(sm.on_orca_action_result(4, action, true, "ok", "", "").0);
+            let (changed, receipt, warn) = sm.on_orca_action_result(4, action, true, "ok", "", "");
+            assert!(changed && !warn);
+            let toast = if contact { "已切到微信 · 张三" } else { "已切换到 微信" };
+            if secs > 0 {
+                assert_eq!((sm.state, receipt.as_str()), (VoiceState::ReadingApp(AppReadingMode::WeChat), toast));
+                assert!(sm.return_to_reading_bot.is_none() && sm.reading_bot.is_none());
+                continue;
+            }
             assert_eq!(sm.state, VoiceState::Toast);
             assert!(sm.toast_ok && !sm.snapshot().toast_can_open_bot);
-            let toast = if contact { "已切到微信 · 张三" } else { "已切换到 微信" };
             assert_eq!(sm.toast_text, toast);
             sm.tick_at(Instant::now() + Duration::from_secs(3), false);
-            assert_eq!(sm.state, want);
-            assert_eq!(sm.continuous_mode, secs > 0);
-            assert!(sm.return_to_reading_bot.is_none());
+            assert_eq!(sm.state, VoiceState::Standby);
+            assert!(!sm.continuous_mode && sm.return_to_reading_bot.is_none());
         }
     }
+    // An app without a bar keeps the v6.3.0 way: toast, then the palette.
+    let mut sm = machine(15);
+    sm.wake_command_palette(1, false, "test");
+    sm.on_kws_command("软件:orca", 2);
+    assert!(sm.on_orca_action_result(2, "switch_app", true, "ok", "", "").0);
+    assert_eq!((sm.state, sm.toast_text.as_str()), (VoiceState::Toast, "已切换到 欧卡"));
+    sm.tick_at(Instant::now() + Duration::from_secs(3), false);
+    assert_eq!((sm.state, sm.continuous_mode), (VoiceState::CommandPalette, true));
 }
 
 #[test]

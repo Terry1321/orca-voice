@@ -110,6 +110,9 @@ namespace OrcaVoiceV5 {
         public string[] WindowClasses = new string[0];
         public string[] WindowTitles = new string[0];
         public string WechatName = "";
+        /// <summary>v6.3.1 `app_control` only: what to do, and whether the window may be raised for it.</summary>
+        public string Action = "";
+        public bool Raise = false;
     }
 
     internal sealed class ScrollOrcaChatDto {
@@ -119,7 +122,7 @@ namespace OrcaVoiceV5 {
 
     internal sealed class SettingsSnapshotDto {
         public int ProtocolVersion = 6;
-        public string CoreVersion = "6.3.0";
+        public string CoreVersion = "6.3.1";
         public string WakeWord = "小冰小冰";
         public string RouterBackend = "local_qwen3_0.6b";
         public string CloudWireApi = "responses";
@@ -221,6 +224,7 @@ namespace OrcaVoiceV5 {
         public event Action<ScrollOrcaChatDto> ScrollOrcaChatReceived;
         public event Action<SwitchAppDto> SwitchAppReceived;
         public event Action<SwitchAppDto> OpenWechatContactReceived;
+        public event Action<SwitchAppDto> AppControlReceived;
         public event Action<LiveCaptionDto> LiveCaptionReceived;
         public event Action<SettingsSnapshotDto> SettingsSnapshotReceived;
         public event Action<CloudModelsDto> CloudModelsReceived;
@@ -444,7 +448,7 @@ namespace OrcaVoiceV5 {
                     };
                     var h = SwitchOrcaBotInplaceReceived;
                     if (h != null) h(dto);
-                } else if (ev == "switch_app" || ev == "open_wechat_contact") {
+                } else if (ev == "switch_app" || ev == "open_wechat_contact" || ev == "app_control") {
                     var dto = new SwitchAppDto {
                         Epoch = GetUlong(dict, "epoch"),
                         TargetId = GetStr(dict, "target_id", ""),
@@ -452,9 +456,11 @@ namespace OrcaVoiceV5 {
                         Processes = GetStrings(dict, "processes"),
                         WindowClasses = GetStrings(dict, "window_classes"),
                         WindowTitles = GetStrings(dict, "window_titles"),
-                        WechatName = GetStr(dict, "wechat_name", "")
+                        WechatName = GetStr(dict, "wechat_name", ""),
+                        Action = GetStr(dict, "action", ""),
+                        Raise = GetBool(dict, "raise")
                     };
-                    var h = ev == "switch_app" ? SwitchAppReceived : OpenWechatContactReceived;
+                    var h = ev == "switch_app" ? SwitchAppReceived : ev == "app_control" ? AppControlReceived : OpenWechatContactReceived;
                     if (h != null) h(dto);
                 } else if (ev == "scroll_orca_chat") {
                     var dto = new ScrollOrcaChatDto {
@@ -477,7 +483,7 @@ namespace OrcaVoiceV5 {
                 } else if (ev == "settings_snapshot") {
                     var dto = new SettingsSnapshotDto {
                         ProtocolVersion = (int)GetDouble(dict, "protocol_version"),
-                        CoreVersion = GetStr(dict, "core_version", "6.3.0"),
+                        CoreVersion = GetStr(dict, "core_version", "6.3.1"),
                         WakeWord = GetStr(dict, "wake_word", "小冰小冰"),
                         RouterBackend = GetStr(dict, "router_backend", "local_qwen3_0.6b"),
                         CloudWireApi = GetStr(dict, "cloud_wire_api", "responses"),
@@ -707,7 +713,7 @@ namespace OrcaVoiceV5 {
             SendRaw(_json.Serialize(new Dictionary<string, object> {
                 { "cmd", "hello" },
                 { "protocol_version", ExpectedProtocolVersion },
-                { "client", "OrcaVoice-UI-6.3.0" }
+                { "client", "OrcaVoice-UI-6.3.1" }
             }));
         }
 
@@ -822,6 +828,10 @@ namespace OrcaVoiceV5 {
                 { "cmd", "scroll_orca_page" },
                 { "direction", direction ?? "down" }
             }));
+        }
+
+        public void SendAppBarAction(string action) {
+            SendRaw(_json.Serialize(new Dictionary<string, object> { { "cmd", "app_bar_action" }, { "action", action } }));
         }
 
         public void SendOrcaActionResult(ulong epoch, string action, bool ok, string status, string botName, string detail) {

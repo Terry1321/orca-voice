@@ -77,6 +77,36 @@ namespace OrcaVoiceV5 {
         }
 
         /// <summary>
+        /// OCR of everything darker than light grey or clearly green, as black ink on white at double size.
+        /// Measured: the pale green label of the idle send button is lost in every other reading.
+        /// </summary>
+        internal static List<ScreenLine> ReadInk(Bitmap image, RectangleF region) {
+            var src = ToPixels(image, region);
+            int stride;
+            byte[] p = Pixels(image, src, out stride);
+            for (int i = 0; i < p.Length; i += 4) {
+                bool ink = (p[i] * 29 + p[i + 1] * 150 + p[i + 2] * 77) >> 8 < 218 || p[i + 1] > p[i + 2] + 15;
+                p[i] = p[i + 1] = p[i + 2] = (byte)(ink ? 0 : 255);
+                p[i + 3] = 255;
+            }
+            using (var sheet = new Bitmap(src.Width, src.Height, PixelFormat.Format32bppArgb)) {
+                var data = sheet.LockBits(new Rectangle(0, 0, src.Width, src.Height), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+                try {
+                    for (int y = 0; y < src.Height; y++) Marshal.Copy(p, y * stride, data.Scan0 + y * data.Stride, stride);
+                } finally {
+                    sheet.UnlockBits(data);
+                }
+                return Read(sheet, new RectangleF(0, 0, 1, 1), false).Select(l => new ScreenLine {
+                    Text = l.Text,
+                    X = (src.X + l.X * src.Width) / image.Width,
+                    Y = (src.Y + l.Y * src.Height) / image.Height,
+                    W = l.W * src.Width / image.Width,
+                    H = l.H * src.Height / image.Height
+                }).ToList();
+            }
+        }
+
+        /// <summary>
         /// The natural colours and the stretched ones. Each reads text the other one misses: the plain
         /// picture keeps section headers, the stretched one the pale search placeholder.
         /// </summary>
@@ -300,9 +330,24 @@ namespace OrcaVoiceV5 {
                         Thread.Sleep(1);
                     }
                     if (op.Status != AsyncStatus.Completed) throw new SwitchStopException("ocr_failed", "识别微信窗口失败，已停止");
-                    return op.GetResults().Lines.Where(l => l.Words.Count > 0).Select(ToLine).ToList();
+                    var result = op.GetResults();
+                    var lines = result.Lines.Where(l => l.Words.Count > 0).Select(ToLine).ToList();
+                    if (result.TextAngle.HasValue) {
+                        foreach (var line in lines) TurnBack(line, result.TextAngle.Value, bmp.Width / 2.0, bmp.Height / 2.0);
+                    }
+                    return lines;
                 }
             }
+        }
+
+        /// <summary>
+        /// OCR may take a picture for slightly rotated and then reports places in the straightened one. On a
+        /// wide window half a degree moved the send button by 26 pixels, so the places are rotated back.
+        /// </summary>
+        internal static void TurnBack(ScreenLine line, double degrees, double centerX, double centerY) {
+            double a = degrees * Math.PI / 180, x = line.CenterX - centerX, y = line.CenterY - centerY;
+            line.X = centerX + x * Math.Cos(a) - y * Math.Sin(a) - line.W / 2;
+            line.Y = centerY + x * Math.Sin(a) + y * Math.Cos(a) - line.H / 2;
         }
 
         private static ScreenLine ToLine(OcrLine line) {

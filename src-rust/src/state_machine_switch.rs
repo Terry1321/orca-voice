@@ -1,3 +1,4 @@
+use crate::app_control::{allows_control, AppReadingMode};
 use crate::app_switch::{
     builtin_targets, is_contact_command, AppTarget, SwitchCatalog, CONTACT_CMD_PREFIX, CONTACT_REJECTED_CMD,
     CONTACT_REJECTED_HINT,
@@ -12,6 +13,8 @@ use std::time::{Duration, Instant};
 /// One second above the hard timeout of the matching UI bridge (5000ms and 6000ms).
 pub const SWITCHING_APP_TIMEOUT_SECS: u64 = 6;
 pub const WECHAT_CONTACT_TIMEOUT_SECS: u64 = 7;
+/// v6.3.1: every tab, focus and scroll request sent to `app_control`.
+pub const ACTION_APP_CONTROL: &str = "app_control";
 pub const ACTION_SWITCH_APP: &str = "switch_app";
 pub const ACTION_WECHAT_CONTACT: &str = "wechat_contact";
 
@@ -20,6 +23,8 @@ pub const ACTION_WECHAT_CONTACT: &str = "wechat_contact";
 pub struct PendingSwitch {
     pub action: &'static str,
     pub label: String,
+    /// The bar that opens on success.
+    pub opens: Option<AppReadingMode>,
 }
 
 impl VoiceStateMachine {
@@ -33,10 +38,7 @@ impl VoiceStateMachine {
         kw: &str,
         new_epoch: u64,
     ) -> (bool, KwsDispatchAction) {
-        let in_card = matches!(
-            self.state,
-            VoiceState::CommandPalette | VoiceState::ReadingOrcaChat
-        );
+        let in_card = allows_control(self.state.as_str());
         if is_contact_command(kw) {
             if !in_card || kw == CONTACT_REJECTED_CMD {
                 return (false, KwsDispatchAction::None);
@@ -53,6 +55,7 @@ impl VoiceStateMachine {
                     new_epoch,
                     ACTION_WECHAT_CONTACT,
                     name.clone(),
+                    Some(AppReadingMode::WeChat),
                     format!("正在打开微信「{}」...", name),
                 );
                 return (
@@ -71,6 +74,7 @@ impl VoiceStateMachine {
                 new_epoch,
                 ACTION_SWITCH_APP,
                 target.label.clone(),
+                AppReadingMode::for_target(&target.id),
                 format!("正在切换到 {}...", target.label),
             );
             return (true, KwsDispatchAction::SwitchApp(new_epoch, target));
@@ -78,11 +82,12 @@ impl VoiceStateMachine {
         (false, KwsDispatchAction::None)
     }
 
-    fn enter_switching_app(
+    pub(crate) fn enter_switching_app(
         &mut self,
         new_epoch: u64,
         action: &'static str,
         label: String,
+        opens: Option<AppReadingMode>,
         hint: String,
     ) {
         self.epoch = new_epoch;
@@ -98,35 +103,45 @@ impl VoiceStateMachine {
         self.wetype_release_requested_at = None;
         self.fallback_asr_transcribing = false;
         self.status_hint = hint;
-        self.pending_switch = Some(PendingSwitch { action, label });
+        self.pending_switch = Some(PendingSwitch { action, label, opens });
         self.set_state(VoiceState::SwitchingApp, action);
     }
 
-    /// Accepts a UI result only for the pending request in the current epoch.
+    /// Accepts a UI result only for the pending request in the current epoch. Returns whether the
+    /// state changed and the receipt for the bar that opened.
     pub(crate) fn on_switch_result(
         &mut self,
         epoch: u64,
         action: &str,
         ok: bool,
         detail: &str,
-    ) -> bool {
+    ) -> (bool, String) {
+        let ignored = (false, String::new());
         if epoch != self.epoch || self.state != VoiceState::SwitchingApp {
-            return false;
+            return ignored;
         }
         let pending = match self.pending_switch.take() {
             Some(p) if p.action == action => p,
             other => {
                 self.pending_switch = other;
-                return false;
+                return ignored;
             }
         };
         let now = Instant::now();
         if ok {
-            let text = if pending.action == ACTION_WECHAT_CONTACT {
-                format!("已切到微信 · {}", pending.label)
-            } else {
-                format!("已切换到 {}", pending.label)
+            let text = match pending.action {
+                ACTION_WECHAT_CONTACT => format!("已切到微信 · {}", pending.label),
+                ACTION_APP_CONTROL if !detail.trim().is_empty() => detail.trim().to_string(),
+                ACTION_APP_CONTROL => pending.label.clone(),
+                _ => format!("已切换到 {}", pending.label),
             };
+            // An operating command always opens its bar; a plain switch only while the user has
+            // continuous listening switched on.
+            let wants_bar = pending.action == ACTION_APP_CONTROL || self.cfg.continuous_listen_sec > 0;
+            if let Some(mode) = pending.opens.filter(|_| wants_bar) {
+                self.enter_reading_app(mode, "switch_ok");
+                return (true, text);
+            }
             let next = if self.cfg.continuous_listen_sec > 0 {
                 PostToastAction::ContinuousPalette
             } else {
@@ -135,13 +150,14 @@ impl VoiceStateMachine {
             self.show_switch_toast(true, text, now + Duration::from_millis(1500), next);
         } else {
             let text = match detail.trim() {
+                "" if pending.action == ACTION_APP_CONTROL => format!("{} 失败", pending.label),
                 "" => format!("切换到 {} 失败", pending.label),
                 d => d.to_string(),
             };
             let until = now + Duration::from_millis(2800);
             self.show_switch_toast(false, text, until, PostToastAction::Standby);
         }
-        true
+        (true, String::new())
     }
 
     pub(crate) fn switching_app_timeout(&self) -> Duration {
@@ -183,6 +199,9 @@ impl VoiceStateMachine {
             return (CONTACT_REJECTED_HINT.to_string(), -2);
         }
         match (&self.pending_switch, self.state) {
+            (Some(p), VoiceState::SwitchingApp) if p.action == ACTION_APP_CONTROL => {
+                (format!("正在{}", p.label), -1)
+            }
             (Some(p), VoiceState::SwitchingApp) => (format!("正在切换到 {}", p.label), -1),
             _ => ("未能切换，请重试".to_string(), -2),
         }

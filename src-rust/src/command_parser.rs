@@ -1,4 +1,8 @@
-use crate::app_switch::{is_app_command, is_contact_command};
+use crate::app_control::{
+    allows_control, control_for_kws, is_app_reading_state, is_control_command, READING_BROWSER,
+    READING_WECHAT,
+};
+use crate::app_switch::{is_app_command, is_contact_command, SWITCH_STATES};
 use crate::llama::{is_check_needs_you_intent, strip_punct_and_space};
 use crate::orca_cli::BotEntry;
 
@@ -239,6 +243,8 @@ pub fn is_bot_name_command(kw: &str) -> bool {
         || is_builtin_non_bot_command(kw)
         || is_app_command(kw)
         || is_contact_command(kw)
+        || is_control_command(kw)
+        || control_for_kws(kw).is_some()
     {
         return false;
     }
@@ -473,13 +479,10 @@ pub fn has_open_window_prefix(text: &str) -> bool {
 /// - In `preview_confirm` / `confirming_needs_you_reply`, ONLY full 4-char `确认发送` is allowed for voice send!
 pub fn is_command_allowed_in_state(kw: &str, state: &str) -> bool {
     if is_app_command(kw) {
-        return matches!(
-            state,
-            "command_palette" | "reading_orca_chat" | "choosing_bot_to_open"
-        );
+        return SWITCH_STATES.contains(&state);
     }
-    if is_contact_command(kw) {
-        return matches!(state, "command_palette" | "reading_orca_chat");
+    if is_contact_command(kw) || is_control_command(kw) {
+        return allows_control(state);
     }
     if matches!(kw, "关闭窗口" | "取消操作" | "退出小冰" | "退出小卡") {
         return matches!(
@@ -493,6 +496,8 @@ pub fn is_command_allowed_in_state(kw: &str, state: &str) -> bool {
                 | "reviewing_needs_you"
                 | "confirming_needs_you_reply"
                 | "reading_orca_chat"
+                | READING_WECHAT
+                | READING_BROWSER
                 | "toast"
         );
     }
@@ -506,10 +511,13 @@ pub fn is_command_allowed_in_state(kw: &str, state: &str) -> bool {
                 | "reviewing_needs_you"
                 | "confirming_needs_you_reply"
                 | "reading_orca_chat"
+                | READING_WECHAT
+                | READING_BROWSER
                 | "toast"
         );
     }
     match state {
+        READING_WECHAT | READING_BROWSER => is_scroll_command(kw),
         "command_palette" => {
             is_open_bot_command(kw)
                 || is_bot_name_command(kw)
@@ -669,7 +677,7 @@ pub fn parse_spoken_card_command_with_bots(
     // 0) Open-bot-window, two-step switch picker, minimal 上/下 & top/bottom scroll (v6.1.2):
     // - Single-char "上" / "下" strictly scoped to `reading_orca_chat` and `reviewing_needs_you` ONLY!
     // - "上一个" / "下一个" in `reviewing_needs_you` preserved intact for task navigation.
-    if matches!(state, "reading_orca_chat" | "reviewing_needs_you")
+    if (matches!(state, "reading_orca_chat" | "reviewing_needs_you") || is_app_reading_state(state))
         && !has_negation_or_edit_intent(&norm)
     {
         if norm.chars().count() <= 5 {

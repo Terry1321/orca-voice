@@ -1,7 +1,7 @@
 use crate::logger;
 use crate::orca_cli::{BotEntry, DispatchResult};
 use crate::state_machine::{VoiceState, VoiceStateMachine};
-use crate::state_machine_switch::{ACTION_SWITCH_APP, ACTION_WECHAT_CONTACT};
+use crate::state_machine_switch::{ACTION_APP_CONTROL, ACTION_SWITCH_APP, ACTION_WECHAT_CONTACT};
 use serde_json::json;
 use std::time::{Duration, Instant};
 
@@ -96,11 +96,11 @@ impl VoiceStateMachine {
         );
 
         if matches!(action, ACTION_SWITCH_APP | ACTION_WECHAT_CONTACT) {
-            return (
-                self.on_switch_result(epoch, action, ok, detail),
-                String::new(),
-                !ok,
-            );
+            let (changed, receipt) = self.on_switch_result(epoch, action, ok, detail);
+            return (changed, receipt, !ok);
+        }
+        if action == ACTION_APP_CONTROL {
+            return self.on_control_result(epoch, ok, status, detail);
         }
 
         if action == "switch_bot" {

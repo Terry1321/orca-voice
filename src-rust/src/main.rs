@@ -1,3 +1,5 @@
+mod app_control;
+mod app_control_eval;
 mod app_retry;
 mod app_switch;
 mod app_switch_eval;
@@ -23,6 +25,7 @@ mod ordinal_eval;
 mod sensevoice;
 mod sherpa_ffi;
 mod state_machine;
+mod state_machine_control;
 mod state_machine_kws;
 mod state_machine_needs_you;
 mod state_machine_reading;
@@ -35,6 +38,8 @@ mod tests_v612;
 mod tests_v62;
 #[cfg(test)]
 mod tests_v630;
+#[cfg(test)]
+mod tests_v631;
 mod wechat_contacts;
 
 use audio::{MicCapture, FRAME_SAMPLES};
@@ -53,7 +58,7 @@ use daemon_enroll::{
 use daemon_ui_cmd::{handle_ui_command, DaemonUiContext};
 use enrollment::EnrollmentProfile;
 use ipc::{
-    AudioLevelEvent, DictationChannelEvent, HideSettingsEvent, IpcBroadcaster, LiveCaptionEvent,
+    AppControlEvent, AudioLevelEvent, DictationChannelEvent, HideSettingsEvent, IpcBroadcaster, LiveCaptionEvent,
     ReleaseWetypeEvent, ScrollNeedsYouEvent, ScrollOrcaChatEvent, SwitchAppEvent,
     SwitchOrcaBotInplaceEvent, UiCommand, CORE_VERSION, PROTOCOL_VERSION,
 };
@@ -560,7 +565,8 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                             let selects_switch_picker = sm.state == VoiceState::ChoosingBotToOpen;
                             let starts_switch = app_switch::is_app_command(&keyword)
                                 || (app_switch::is_contact_command(&keyword)
-                                    && keyword != app_switch::CONTACT_REJECTED_CMD);
+                                    && keyword != app_switch::CONTACT_REJECTED_CMD)
+                                || sm.control_leaves_card(&keyword);
                             let next_ep = if selects_palette_bot
                                 || starts_switch
                                 || is_open_cmd
@@ -657,6 +663,12 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                                 }
                                 KwsDispatchAction::SwitchApp(ep, target) => {
                                     ipc.broadcast_json(&SwitchAppEvent::app(ep, target));
+                                }
+                                KwsDispatchAction::AppControl(request) => {
+                                    if !changed {
+                                        pipeline.reset_for_state_change(false);
+                                    }
+                                    ipc.broadcast_json(&AppControlEvent::from(request));
                                 }
                                 KwsDispatchAction::OpenWechatContact(ep, name, wechat) => {
                                     ipc.broadcast_json(&SwitchAppEvent::wechat_contact(
@@ -858,6 +870,13 @@ fn main() {
             }
             "--e2e-app-switch" => {
                 if let Err(e) = e2e_harness::run_app_switch_audio_only(&cfg) {
+                    eprintln!("{}", e);
+                    std::process::exit(1);
+                }
+                return;
+            }
+            "--e2e-v631" => {
+                if let Err(e) = e2e_harness::run_v631_audio_only(&cfg) {
                     eprintln!("{}", e);
                     std::process::exit(1);
                 }

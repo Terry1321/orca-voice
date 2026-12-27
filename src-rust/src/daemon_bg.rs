@@ -1,3 +1,4 @@
+use crate::app_control::{is_control_command, scroll_direction};
 use crate::app_retry::FinishedRetry;
 use crate::app_switch::{is_app_command, is_contact_command, SwitchCatalog};
 use crate::audio_pipeline::AudioPipeline;
@@ -12,7 +13,7 @@ use crate::llama::{IntentRouter, LlamaServerManager, RouterDecision};
 use crate::logger;
 use crate::orca_cli::{BotEntry, DispatchResult, NeedsYouFetchResult, NeedsYouItem, OrcaCli};
 use crate::sensevoice::LazySenseVoiceManager;
-use crate::state_machine::{VoiceStateMachine, WetypeFinalOutcome};
+use crate::state_machine::{VoiceState, VoiceStateMachine, WetypeFinalOutcome};
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -71,6 +72,11 @@ pub fn make_settings_snapshot(
 }
 
 pub fn describe_cmd_receipt(kw: &str, sm: &VoiceStateMachine) -> (String, i32) {
+    if is_control_command(kw)
+        || (matches!(sm.state, VoiceState::ReadingApp(_)) && scroll_direction(kw).is_some())
+    {
+        return sm.describe_control_receipt(kw);
+    }
     match kw {
         "关闭" | "取消" | "退出" | "算了" | "关闭窗口" | "取消发送" | "取消操作"
         | "退出小冰" | "退出小卡" => ("已关闭".to_string(), -1),

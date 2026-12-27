@@ -35,6 +35,12 @@ $sources = @(
     "WeChatDropdown.cs",
     "WeChatLiveSurface.cs",
     "WeChatContactBridge.cs",
+    "NativeInput.cs",
+    "WheelScroll.cs",
+    "WeChatChatLayout.cs",
+    "WeChatChatActions.cs",
+    "BrowserTabBridge.cs",
+    "ControlSelfTest.cs",
     "WeChatSelfTest.cs",
     "BubbleWindowAppSwitch.cs",
     "BubbleWindow.cs",
@@ -93,6 +99,6 @@ if (-not ($winmdNames | Where-Object { -not (Test-Path $_) })) {
     @sources
 
 if ($LASTEXITCODE -ne 0) {
-    throw "OrcaVoice v6.3.0 UI compilation failed with exit code $LASTEXITCODE"
+    throw "OrcaVoice v6.3.1 UI compilation failed with exit code $LASTEXITCODE"
 }
-Write-Host "UI v6.3.0 build succeeded (zero warnings): $outExe ($([math]::Round((Get-Item $outExe).Length/1KB,1)) KB)"
+Write-Host "UI v6.3.1 build succeeded (zero warnings): $outExe ($([math]::Round((Get-Item $outExe).Length/1KB,1)) KB)"

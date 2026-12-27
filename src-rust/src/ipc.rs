@@ -1,4 +1,5 @@
 use crate::app_switch::AppTarget;
+use crate::state_machine_control::AppControlRequest;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
@@ -9,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 pub const PROTOCOL_VERSION: u32 = 6;
-pub const CORE_VERSION: &str = "6.3.0";
+pub const CORE_VERSION: &str = "6.3.1";
 const CLIENT_QUEUE_CAPACITY: usize = 64;
 const LEVELS_WATERMARK: usize = 48;
 const CONTROL_HARD_LIMIT: usize = 128;
@@ -67,6 +68,10 @@ pub enum UiCommand {
     /// v6.1.1: Scroll active Orca Main Window chat page ("up" | "down" | "top" | "bottom")
     ScrollOrcaPage {
         direction: String,
+    },
+    /// v6.3.1: button of the WeChat / browser bar ("next" | "prev" | "focus" | "up" | "down" | "bottom")
+    AppBarAction {
+        action: String,
     },
     /// v6.1.2: Enter ChoosingBotToOpen (numbered 1..6 picker for in-place switch, NEVER Listening)
     EnterSwitchBotPicker,
@@ -249,6 +254,28 @@ impl SwitchAppEvent {
             event: "open_wechat_contact",
             wechat_name,
             ..Self::app(epoch, wechat)
+        }
+    }
+}
+
+/// v6.3.1: operate a browser tab, a page or the WeChat window.
+#[derive(Debug, Clone, Serialize)]
+pub struct AppControlEvent {
+    #[serde(flatten)]
+    pub target: SwitchAppEvent,
+    pub action: String,
+    pub raise: bool,
+}
+
+impl From<AppControlRequest> for AppControlEvent {
+    fn from(r: AppControlRequest) -> Self {
+        Self {
+            target: SwitchAppEvent {
+                event: "app_control",
+                ..SwitchAppEvent::app(r.epoch, r.target)
+            },
+            action: r.action,
+            raise: r.raise,
         }
     }
 }

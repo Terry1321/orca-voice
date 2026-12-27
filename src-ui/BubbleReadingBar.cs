@@ -14,6 +14,7 @@ namespace OrcaVoiceV5 {
         private StackPanel _readingPanel;
         private Border _readingBotBadge;
         private TextBlock _readingBotTitle;
+        private Button _barPrevTabBtn, _barNextTabBtn, _barInputBtn;
         private Button _readingUpBtn;
         private Button _readingDownBtn;
         private Button _readingBottomBtn;
@@ -56,16 +57,20 @@ namespace OrcaVoiceV5 {
                 Margin = new Thickness(6, 0, 0, 0)
             };
 
+            _barPrevTabBtn = CreateBarPill("上个标签", 60, "prev");
+            _barNextTabBtn = CreateBarPill("下个标签", 60, "next");
+            _barInputBtn = CreateBarPill("输入框", 50, "focus");
+
             _readingUpBtn = GlassTheme.CreateSecondaryPill("上页", 25, 11.5, 40);
-            _readingUpBtn.Click += (s, e) => { if (_ipc != null) _ipc.SendScrollOrcaPage("up"); };
+            _readingUpBtn.Click += (s, e) => ScrollFromBar("up");
 
             _readingDownBtn = GlassTheme.CreateSecondaryPill("下页", 25, 11.5, 40);
             _readingDownBtn.Margin = new Thickness(4, 0, 0, 0);
-            _readingDownBtn.Click += (s, e) => { if (_ipc != null) _ipc.SendScrollOrcaPage("down"); };
+            _readingDownBtn.Click += (s, e) => ScrollFromBar("down");
 
             _readingBottomBtn = GlassTheme.CreateSecondaryPill("到底", 25, 11.5, 40);
             _readingBottomBtn.Margin = new Thickness(4, 0, 0, 0);
-            _readingBottomBtn.Click += (s, e) => { if (_ipc != null) _ipc.SendScrollOrcaPage("bottom"); };
+            _readingBottomBtn.Click += (s, e) => ScrollFromBar("bottom");
 
             _readingSwitchBtn = GlassTheme.CreateSecondaryPill("切机器人", 25, 11.5, 60);
             _readingSwitchBtn.Margin = new Thickness(4, 0, 0, 0);
@@ -79,9 +84,12 @@ namespace OrcaVoiceV5 {
             _readingCloseBtn.Margin = new Thickness(4, 0, 0, 0);
             _readingCloseBtn.Click += (s, e) => OnCloseClicked("btn_close_reading");
 
+            btnRow.Children.Add(_barPrevTabBtn);
+            btnRow.Children.Add(_barNextTabBtn);
             btnRow.Children.Add(_readingUpBtn);
             btnRow.Children.Add(_readingDownBtn);
             btnRow.Children.Add(_readingBottomBtn);
+            btnRow.Children.Add(_barInputBtn);
             btnRow.Children.Add(_readingSwitchBtn);
             btnRow.Children.Add(_readingSpeakBtn);
             btnRow.Children.Add(_readingCloseBtn);
@@ -101,7 +109,37 @@ namespace OrcaVoiceV5 {
             _contentStack.Children.Add(_readingPanel);
         }
 
+        private Button CreateBarPill(string text, double minWidth, string action) {
+            var pill = GlassTheme.CreateSecondaryPill(text, 25, 11.5, minWidth);
+            pill.Margin = new Thickness(4, 0, 0, 0);
+            pill.Click += (s, e) => { if (_ipc != null) _ipc.SendAppBarAction(action); };
+            return pill;
+        }
+
+        private void ScrollFromBar(string direction) {
+            if (_ipc == null) return;
+            if (_current != null && IsAppBar(_current.State)) _ipc.SendAppBarAction(direction);
+            else _ipc.SendScrollOrcaPage(direction);
+        }
+
+        private static void Show(UIElement e, bool visible) { e.Visibility = visible ? Visibility.Visible : Visibility.Collapsed; }
+
         private void RenderReadingOrcaBar(StateDto st) {
+            bool wechat = st != null && st.State == "reading_wechat", browser = st != null && st.State == "reading_browser";
+            Show(_barPrevTabBtn, browser);
+            Show(_barNextTabBtn, browser);
+            Show(_barInputBtn, wechat);
+            Show(_readingSwitchBtn, !wechat && !browser);
+            Show(_readingSpeakBtn, !wechat && !browser);
+            if (wechat || browser) {
+                _readingBotBadge.Background = GlassTheme.BgBadgeBlue;
+                _readingBotTitle.Foreground = GlassTheme.Blue;
+                _readingBotTitle.Text = wechat ? "微信" : "浏览器";
+                BubbleUiHelpers.SetCaptionBarDefault(_readingCaptionBar, wechat
+                    ? "说「上 / 下 / 到底部 / 输入框 / 微信找… / 关闭」或点击"
+                    : "说「下一个标签 / 第三个标签 / 上 / 下 / 关闭」或点击");
+                return;
+            }
             if (st != null && st.ReadingBot != null && !string.IsNullOrWhiteSpace(st.ReadingBot.Name)) {
                 bool hr = st.ReadingBot.HighRisk;
                 _readingBotBadge.Background = hr ? GlassTheme.BgWarn : GlassTheme.BgBadgeBlue;

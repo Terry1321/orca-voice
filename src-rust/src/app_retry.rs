@@ -1,15 +1,16 @@
 //! v6.3.0 second opinion for app switching (docs/V63_APP_SWITCH_CONTRACT.md §一.4).
 //! The small streaming model clips short phrases such as 「切欧卡」 or spelled letters such as 「WPS」.
 //! When a short card utterance matched nothing, the same audio is transcribed once more by the
-//! already shipped SenseVoiceSmall on a background thread. Only an app switch may come out of it:
-//! never a contact, a bot, a send or a close.
+//! already shipped SenseVoiceSmall on a background thread. Only an app switch or (v6.3.1) a tab or WeChat
+//! window command may come out of it: never a contact, a bot, a send or a close.
+use crate::app_control::{allows_control, control_for_near_homophone, is_control_command, mentions_control};
 use crate::app_switch::{
     arbitrate_switch, is_app_command, is_lone_negation, normalize_name, starts_with_app_verb,
     SwitchArbitration, SwitchCatalog, SWITCH_STATES,
 };
 use crate::audio_pipeline::AudioPipeline;
 use crate::daemon_bg::{describe_cmd_receipt, sync_session_epoch, BgEvent};
-use crate::ipc::{IpcBroadcaster, LiveCaptionEvent, SwitchAppEvent};
+use crate::ipc::{AppControlEvent, IpcBroadcaster, LiveCaptionEvent, SwitchAppEvent};
 use crate::logger;
 use crate::orca_cli::BotEntry;
 use crate::sensevoice::LazySenseVoiceManager;
@@ -22,6 +23,7 @@ use std::time::{Duration, Instant};
 pub const RETRY_SOURCE: &str = "sensevoice_retry";
 /// Longer speech is not one of our phrases; it also bounds the decode cost.
 const MAX_HEARD_CHARS: usize = 6;
+const MAX_HEARD_CONTROL_CHARS: usize = 9;
 const MIN_SAMPLES: usize = 16000 / 4;
 /// The pipeline caps the utterance buffer here, so a full buffer may have lost its ending.
 pub const UTTERANCE_CAP_SAMPLES: usize = 16000 * 3;
@@ -143,14 +145,17 @@ impl RetryGate {
 
 /// The streaming text keeps its veto: a negation or question heard by either model stops the switch.
 pub fn worth_retry(heard: &str, state: &str, samples: usize, catalog: &SwitchCatalog) -> bool {
-    let chars = normalize_name(heard).chars().count();
+    let norm = normalize_name(heard);
+    let chars = norm.chars().count();
+    // Our longer phrases (「聚焦微信输入框」) are only worth it when one of our nouns came through.
+    let limit = if mentions_control(&norm, &[]) { MAX_HEARD_CONTROL_CHARS } else { MAX_HEARD_CHARS };
     SWITCH_STATES.contains(&state)
-        && (1..=MAX_HEARD_CHARS).contains(&chars)
+        && (1..=limit).contains(&chars)
         && (MIN_SAMPLES..UTTERANCE_CAP_SAMPLES).contains(&samples)
         && !catalog.is_vetoed(heard)
 }
 
-/// `Some("软件:<id>")` only when the second transcript is a complete switch phrase.
+/// Some app switch or control command only when the second transcript is a complete phrase of ours.
 pub fn resolve_retry(
     text: &str,
     retry: &AppRetry,
@@ -164,7 +169,13 @@ pub fn resolve_retry(
     if let SwitchArbitration::Command(cmd, _) =
         arbitrate_switch(text, retry.kws.as_deref(), state, catalog, bots)
     {
-        return is_app_command(&cmd).then_some(cmd);
+        return (is_app_command(&cmd) || is_control_command(&cmd)).then_some(cmd);
+    }
+    // Both models misheard 「标签」, or one did and the keyword spotter names the same command.
+    if let Some(cmd) = control_for_near_homophone(text, state) {
+        let agrees = retry.kws.as_deref() == Some(cmd.as_str())
+            || control_for_near_homophone(&retry.heard, state).as_deref() == Some(cmd.as_str());
+        return (agrees && allows_control(state)).then_some(cmd);
     }
     // Both models heard 「打开/切…」 and the noun is a known mishearing of exactly one target.
     if starts_with_app_verb(&retry.heard) {
@@ -232,7 +243,12 @@ pub fn apply_app_retry(
     let Some(cmd) = resolve_retry(text, retry, &pipeline.switch_catalog, &sm.bots) else {
         return;
     };
-    let next_ep = session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    // An action inside the open bar keeps its epoch, so a slower earlier result still counts.
+    let next_ep = if is_app_command(&cmd) || sm.control_leaves_card(&cmd) {
+        session_epoch.fetch_add(1, Ordering::SeqCst) + 1
+    } else {
+        sm.epoch
+    };
     let (changed, act) = sm.on_kws_command(&cmd, next_ep);
     sync_session_epoch(session_epoch, sm);
     logger::log_event(
@@ -253,7 +269,9 @@ pub fn apply_app_retry(
         pipeline.arm_entry_guard_for_state(sm.state, Instant::now());
         ipc.broadcast_json(&sm.snapshot());
     }
-    if let KwsDispatchAction::SwitchApp(ep, target) = act {
-        ipc.broadcast_json(&SwitchAppEvent::app(ep, target));
+    match act {
+        KwsDispatchAction::SwitchApp(ep, target) => ipc.broadcast_json(&SwitchAppEvent::app(ep, target)),
+        KwsDispatchAction::AppControl(request) => ipc.broadcast_json(&AppControlEvent::from(request)),
+        _ => {}
     }
 }

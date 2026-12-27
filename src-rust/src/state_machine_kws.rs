@@ -42,6 +42,9 @@ impl VoiceStateMachine {
         if is_app_command(kw) || is_contact_command(kw) {
             return self.on_switch_command(kw, new_epoch_for_cancel);
         }
+        if let Some(control) = self.on_control_command(kw, new_epoch_for_cancel) {
+            return control;
+        }
         match kw {
             "关闭" | "取消" | "退出" | "算了" | "关闭窗口" | "取消发送" | "取消操作"
             | "退出小冰" | "退出小卡" => {

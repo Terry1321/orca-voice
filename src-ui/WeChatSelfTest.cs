@@ -136,6 +136,7 @@ namespace OrcaVoiceV5 {
             Case("ocr: names at the top of the messages are not the chat title, in tall windows too", OcrSpeakerIsNoTitle);
             Case("ocr: separate results window with web results first", OcrReadsDropdown);
             Case("ocr: finds the search box and section rows at the drawn place", OcrFindsDrawnText);
+            ControlSelfTest.AddCases();
             Report.AppendLine(_failed == 0 ? "PASS" : "FAIL " + _failed);
             if (!string.IsNullOrEmpty(reportPath)) File.WriteAllText(reportPath, Report.ToString(), new UTF8Encoding(false));
             return _failed == 0 ? 0 : 1;
@@ -392,7 +393,9 @@ namespace OrcaVoiceV5 {
             }
         }
 
-        private static void Case(string name, Action body) {
+        internal static void Note(string text) { Report.AppendLine("  " + text); }
+
+        internal static void Case(string name, Action body) {
             int before = _failed;
             try {
                 body();
@@ -403,7 +406,7 @@ namespace OrcaVoiceV5 {
             Report.AppendLine((_failed == before ? "ok   " : "FAIL ") + name);
         }
 
-        private static void Expect(bool ok, string detail) {
+        internal static void Expect(bool ok, string detail) {
             if (ok) return;
             _failed++;
             Report.AppendLine("  unexpected: " + detail);

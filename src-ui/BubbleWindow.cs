@@ -556,7 +556,7 @@ namespace OrcaVoiceV5 {
             } else if (s == "choosing_bot_to_open") {
                 Width = Math.Min(432, wa.Width - 64);
                 MaxHeight = wa.Height * 0.76;
-            } else if (s == "reading_orca_chat") {
+            } else if (s == "reading_orca_chat" || IsAppBar(s)) {
                 Width = Math.Min(516, wa.Width - 48);
                 MaxHeight = wa.Height * 0.35;
             } else {
@@ -649,6 +649,8 @@ namespace OrcaVoiceV5 {
                     break;
 
                 case "reading_orca_chat":
+                case "reading_wechat":
+                case "reading_browser":
                     _stabilizeTimer.Stop();
                     _waitingForStableText = false;
                     if (_weType != null) _weType.ReleaseHold("enter_reading_orca_chat");
