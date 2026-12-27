@@ -200,16 +200,31 @@ pub fn correct_bar_scroll(cmd: &str, kws: Option<&str>, state: &str) -> Option<&
 /// The utterance is about our nouns, so no other command may be guessed from it.
 pub fn mentions_control(norm: &str, bots: &[BotEntry]) -> bool {
     let norm = &unweaken(norm).unwrap_or_else(|| norm.to_string());
-    let named_bot = || {
-        bots.iter().any(|b| {
-            let name = normalize_name(&b.name);
-            name.contains("标签") && norm.contains(&name)
-        })
-    };
+    has_our_nouns(norm) && without_bot_name(norm, bots).is_none()
+}
+
+fn has_our_nouns(norm: &str) -> bool {
     let scrolls = ["滚", "翻", "底", "顶", "页", "往上", "往下", "向上", "向下"];
-    (norm.contains("标签") && !named_bot())
+    norm.contains("标签")
         || norm.contains("输入框")
         || (norm.contains("微信") && scrolls.iter().any(|w| norm.contains(w)))
+}
+
+/// What is left of the sentence when our nouns came only from the full name of a bot, such as 「微信翻译」.
+/// `None` when they did not, or when a number is left over that could select another bot.
+fn without_bot_name(norm: &str, bots: &[BotEntry]) -> Option<String> {
+    bots.iter()
+        .map(|b| normalize_name(&b.name))
+        .filter(|name| has_our_nouns(name) && norm.contains(name.as_str()))
+        .map(|name| norm.replacen(&name, "", 1))
+        .find(|rest| !has_our_nouns(rest) && !rest.contains(['第', '号']))
+}
+
+/// 「打开微信翻译」, or just the name: the bot is meant, as before v6.3.1, whatever else the words could say.
+fn opens_named_bot(norm: &str, state: &str, bots: &[BotEntry]) -> bool {
+    const VERBS: &[&str] = &["", "打开", "切到", "切换到", "切换道", "跳到", "跳转到", "换到", "换成", "看看", "查看", "进入"];
+    !is_app_reading_state(state)
+        && without_bot_name(norm, bots).is_some_and(|rest| VERBS.contains(&strip_particle(strip_filler(&rest))))
 }
 
 /// Maps a KWS label such as `第一个标签` to its canonical command.
@@ -231,6 +246,9 @@ pub fn arbitrate_control(
     bots: &[BotEntry],
 ) -> SwitchArbitration {
     let norm = normalize_name(text);
+    if opens_named_bot(&norm, state, bots) {
+        return SwitchArbitration::Pass;
+    }
     let kws = kws.filter(|k| is_control_command(k));
     if allows_control(state) && !catalog.is_vetoed(text) {
         if let Some(cmd) = parse(&norm, state) {

@@ -41,19 +41,28 @@ namespace OrcaVoiceV5 {
             NativeInput.WaitForFreeHands(Step);
             Bitmap before = Look();
             try {
-                bool moved = false;
-                for (int i = 0; i < (edge ? EdgeBursts : 1); i++) {
-                    if (i > 0) Step.WaitUntil(() => false, GapMs);
-                    Post(notches);
-                    if (!edge || !UntilStill) continue;
-                    if (!Moved(ref before)) return moved;
-                    moved = true;
-                }
-                if (moved || Moved(ref before)) return true;
-                return NativeInput.TurnWheelAt(Window, Rect.Left + At.X, Rect.Top + At.Y, notches * Notch, Step) && Moved(ref before);
+                return Turns(edge ? EdgeBursts : 1, edge && UntilStill,
+                    () => Step.WaitUntil(() => false, GapMs), () => Post(notches), () => Moved(ref before),
+                    () => NativeInput.TurnWheelAt(Window, Rect.Left + At.X, Rect.Top + At.Y, notches * Notch, Step));
             } finally {
                 before.Dispose();
             }
+        }
+
+        /// <summary>
+        /// Posted turns first. When not one of them moved anything, the real wheel gets one try, whatever the
+        /// direction: some windows ignore posted messages.
+        /// </summary>
+        internal static bool Turns(int bursts, bool untilStill, Action pause, Action post, Func<bool> moved, Func<bool> realTurn) {
+            for (int i = 0; i < bursts; i++) {
+                if (i > 0) pause();
+                post();
+                if (untilStill && !moved()) {
+                    if (i > 0) return true;
+                    return realTurn() && moved();
+                }
+            }
+            return untilStill || moved() || realTurn() && moved();
         }
 
         private Bitmap Look() {

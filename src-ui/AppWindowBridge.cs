@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -108,6 +109,7 @@ namespace OrcaVoiceV5 {
         private const long WS_EX_TOOLWINDOW = 0x80;
         private const int DWMWA_CLOAKED = 14;
         private const int MinMainWindowPx = 300;
+        private const int MinimisedRank = 4;
 
         /// <summary>Serialises the work on a dedicated STA thread and always returns within the hard timeout.</summary>
         internal static OrcaBridgeResult RunSerialized(string action, int hardTimeoutMs, Func<bool> cancelled, Action<SwitchStep> work) {
@@ -216,34 +218,41 @@ namespace OrcaVoiceV5 {
         }
 
         /// <summary>
-        /// Processes are tried in priority order. If the target lists classes or titles, the window must
+        /// The window the user is working in wins when it belongs to the target, so with two browsers open the
+        /// one in front is meant. Otherwise processes are tried in priority order. If the target lists classes or titles, the window must
         /// match one of them. Only WeChat and Orca live in the tray, so only they may be hidden windows;
         /// helper windows such as browser prewarm or office shadow windows are never picked.
         /// </summary>
         private static IntPtr FindWindowFor(SwitchAppDto dto) {
             bool strict = dto.WindowClasses.Length > 0 || dto.WindowTitles.Length > 0;
-            foreach (string name in dto.Processes) {
+            IntPtr fg = GetForegroundWindow();
+            return Choose(dto.Processes, fg == IntPtr.Zero ? fg : GetAncestor(fg, GA_ROOTOWNER), name => {
+                var found = new List<KeyValuePair<IntPtr, int>>();
                 var pids = new HashSet<uint>();
                 foreach (var p in Process.GetProcessesByName(name)) {
                     using (p) pids.Add((uint)p.Id);
                 }
-                if (pids.Count == 0) continue;
-                IntPtr best = IntPtr.Zero;
-                int bestRank = int.MaxValue;
+                if (pids.Count == 0) return found;
                 EnumWindows((h, l) => {
                     uint pid;
                     GetWindowThreadProcessId(h, out pid);
-                    if (!pids.Contains(pid)) return true;
-                    int rank = RankWindow(h, dto, strict);
-                    if (rank < bestRank) {
-                        bestRank = rank;
-                        best = h;
-                    }
+                    if (pids.Contains(pid)) found.Add(new KeyValuePair<IntPtr, int>(h, RankWindow(h, dto, strict)));
                     return true;
                 }, IntPtr.Zero);
-                if (best != IntPtr.Zero) return best;
+                return found;
+            });
+        }
+
+        /// <summary>`windowsOf` lists the windows of one process from top to bottom with their rank.</summary>
+        internal static IntPtr Choose(string[] processes, IntPtr front, Func<string, List<KeyValuePair<IntPtr, int>>> windowsOf) {
+            IntPtr first = IntPtr.Zero;
+            foreach (string name in processes) {
+                var usable = windowsOf(name).Where(w => w.Value != int.MaxValue).ToList();
+                // Minimised, hidden and login windows rank lower and never count as the one in use.
+                if (front != IntPtr.Zero && usable.Any(w => w.Key == front && w.Value < MinimisedRank)) return front;
+                if (first == IntPtr.Zero && usable.Count > 0) first = usable.OrderBy(w => w.Value).First().Key;
             }
-            return IntPtr.Zero;
+            return first;
         }
 
         // Lower is better; int.MaxValue means "not a candidate". Ties keep the topmost window.
@@ -263,7 +272,7 @@ namespace OrcaVoiceV5 {
                 if (!tray || !strict || !HasMainWindowSize(h)) return int.MaxValue;
                 rank += 20;
             }
-            if (IsIconic(h)) rank += 4;
+            if (IsIconic(h)) rank += MinimisedRank;
             if (dto.TargetId == "wechat" && !IsWeChatMainSize(h)) rank += 40;
             int cloaked;
             if (DwmGetWindowAttribute(h, DWMWA_CLOAKED, out cloaked, sizeof(int)) == 0 && cloaked != 0) rank += 10;

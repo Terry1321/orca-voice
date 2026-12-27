@@ -25,25 +25,66 @@ namespace OrcaVoiceV5 {
         /// <summary>Null unless exactly one send button was found and every distance is safe.</summary>
         internal static WeChatChatLayout Find(Bitmap image, double dpiScale) {
             var send = FindSend(image, dpiScale);
-            return send == null ? null : From(send.Value, TitleLeft(image), image.Width, image.Height, dpiScale);
+            if (send == null) return null;
+            var layout = From(send.Value, TitleLeft(image), image.Width, image.Height, dpiScale);
+            return layout == null || layout.CrossesDivider(image, dpiScale / MeasuredScale) ? null : layout;
         }
 
+        /// <summary>
+        /// The one send button, or null when there is none. Several stop the action: a side panel can bring
+        /// its own, and either reading may miss one of them, so both readings are always counted together.
+        /// </summary>
         internal static Rectangle? FindSend(Bitmap image, double dpiScale) {
             var region = new RectangleF(0.2f, 0.7f, 0.8f, 0.3f);
             // The idle button is pale green on light grey, so it is turned into black ink first. The active one
             // is white on green, which the ordinary reading handles.
-            var send = PickSend(WeChatVision.ReadInk(image, region), image.Width, image.Height, dpiScale);
-            return send ?? PickSend(WeChatVision.ReadBoth(image, region), image.Width, image.Height, dpiScale);
+            var send = PickSend(Readings(image, region), image.Width, image.Height, dpiScale);
+            if (send != null) return send;
+            // A lone pale label is sometimes lost in a large empty area, so the bottom strip is read once more
+            // in overlapping pieces.
+            double k = dpiScale / MeasuredScale;
+            float strip = (float)Math.Min(0.3, 100 * k / image.Height), piece = (float)(700 * k / image.Width), step = (float)(500 * k / image.Width);
+            var lines = new List<ScreenLine>();
+            for (float x = 0.2f; x < 1; x += step) {
+                lines.AddRange(WeChatVision.ReadInk(image, new RectangleF(x, 1 - strip, Math.Min(piece, 1 - x), strip)));
+                if (x + piece >= 1) break;
+            }
+            return PickSend(lines, image.Width, image.Height, dpiScale);
+        }
+
+        /// <summary>
+        /// Kept apart, unlike ReadBoth: merging would put the text 「O发送」 of one reading on the box of the
+        /// icon alone from another, and the button would seem to end 78 pixels too far left.
+        /// </summary>
+        private static List<ScreenLine> Readings(Bitmap image, RectangleF region) {
+            return WeChatVision.ReadInk(image, region).Concat(WeChatVision.Read(image, region, false))
+                .Concat(WeChatVision.Read(image, region, true)).ToList();
         }
 
         internal static Rectangle? PickSend(IEnumerable<ScreenLine> lines, int width, int height, double dpiScale) {
             double k = dpiScale / MeasuredScale;
             var hits = lines.Where(l => l.X > 0.2 && l.Y > 0.7 && l.Bottom * height >= height - 90 * k && l.Texts.Any(IsSendLabel)).ToList();
-            if (hits.Count != 1) return null;
-            var h = hits[0];
-            // The icon is sometimes read on its own; the button starts where the icon does.
-            double left = Math.Min(h.X * width, h.Right * width - 102 * k);
-            return Rectangle.FromLTRB((int)Math.Round(left), (int)Math.Round(h.Y * height), (int)Math.Round(h.Right * width), (int)Math.Round(h.Bottom * height));
+            var buttons = new List<Rectangle>();
+            foreach (var h in hits) {
+                // The icon is sometimes read on its own; the button starts where the icon does.
+                double left = Math.Min(h.X * width, h.Right * width - 102 * k);
+                var r = Rectangle.FromLTRB((int)Math.Round(left), (int)Math.Round(h.Y * height), (int)Math.Round(h.Right * width), (int)Math.Round(h.Bottom * height));
+                // The same button in another reading.
+                if (!buttons.Any(b => b.IntersectsWith(r))) buttons.Add(r);
+            }
+            if (buttons.Count > 1) throw new SwitchStopException("two_send_buttons", "识别到不止一个「发送」按钮，已停止");
+            return buttons.Count == 0 ? (Rectangle?)null : buttons[0];
+        }
+
+        /// <summary>
+        /// A border running down both the messages and the input area between the click point and the button:
+        /// the button belongs to a side panel, or the left edge was guessed wrong.
+        /// </summary>
+        private bool CrossesDivider(Bitmap image, double k) {
+            int gap = (int)(10 * k), from = ChatLeft + (int)(48 * k), to = Send.X - (int)(20 * k);
+            return WeChatVision.HasVerticalEdge(image,
+                Rectangle.FromLTRB(from, HeaderBottom + gap, to, InputTop - gap),
+                Rectangle.FromLTRB(from, InputTop + gap, to, image.Height - gap));
         }
 
         /// <summary>The label alone, or behind one misread icon. 「已发送」 and 「不发送」 are ordinary text.</summary>

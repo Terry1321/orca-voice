@@ -238,6 +238,37 @@ fn ce_v631_3_ordinals_belong_to_the_bots() {
     assert!(!mentions_control("打开标签助理", &bots) && mentions_control("打开标签", &bots));
 }
 
+/// Bots whose names contain our words stay reachable, as in v6.3.0.
+#[test]
+fn ce_v631_3c_bots_named_with_our_words() {
+    let kws = [None, Some("微信操作:down"), Some(FOCUS_CMD), Some("标签:next")];
+    for name in ["微信翻译", "微信首页助手", "输入框测试", "标签助理", "微信输入框"] {
+        let mut bots = default_eval_bots(&AppConfig::default());
+        bots[0].name = name.to_string();
+        for text in [format!("打开{name}"), format!("切到{name}"), format!("帮我打开{name}吧"), name.to_string()] {
+            for state in [PALETTE, ORCA, PICKER] {
+                for hit in kws {
+                    let got = arbitrate_switch(&text, hit, state, &catalog(), &bots);
+                    assert_eq!(got, SwitchArbitration::Pass, "{text} {hit:?} @ {state}");
+                }
+            }
+        }
+        let opened = arbitrate_card_final_command_v613_with_bots(
+            &format!("打开{name}"), &[], &[], None, None, None, None, None, PALETTE, &bots,
+        );
+        assert!(matches!(&opened, CardArbitrationOutcome::Command(c, _) if *c == format!("打开:{name}")), "{opened:?}");
+        // The app bars know no bots, and our own commands still work next to such a bot.
+        let run = |text: &str, state| arbitrate_switch(text, None, state, &catalog(), &bots);
+        for (text, want) in [("下一个标签", "标签:next"), ("打开第一个标签", "标签:1"), ("微信往下滚", "微信操作:down")] {
+            assert!(matches!(run(text, PALETTE), SwitchArbitration::Command(c, _) if c == want), "{text} beside {name}");
+        }
+        for text in ["第九个标签", "第一个标千", "微信往上呃滚", "别的输入框"] {
+            let got = run(text, PALETTE);
+            assert!(matches!(got, SwitchArbitration::Unclear | SwitchArbitration::Block), "{text} beside {name}: {got:?}");
+        }
+    }
+}
+
 /// The scroll and picker words of the existing cards, and the tasks card in particular.
 #[test]
 fn ce_v631_3b_existing_cards_are_unchanged() {

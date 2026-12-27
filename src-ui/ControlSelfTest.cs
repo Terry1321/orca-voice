@@ -17,10 +17,14 @@ namespace OrcaVoiceV5 {
             WeChatSelfTest.Case("layout: none, two or misplaced buttons are refused", OnlyOneButton);
             WeChatSelfTest.Case("layout: chat title, not the plus button or a speaker", TitleIsPicked);
             WeChatSelfTest.Case("ocr: pale and active send button in both window sizes", OcrFindsButton);
+            WeChatSelfTest.Case("ocr: a second send button in the side panel is never used", SidePanelButton);
+            WeChatSelfTest.Case("layout: a border inside the claimed chat is noticed", DividerIsNoticed);
             WeChatSelfTest.Case("ocr: places in a picture taken for rotated are turned back", RotatedPlaces);
             WeChatSelfTest.Case("flow: focus is one click at the safe point and nothing else", FocusFlow);
             WeChatSelfTest.Case("flow: scrolling needs the input box and reports the end", ScrollFlow);
             WeChatSelfTest.Case("wheel: message parameters and picture comparison", WheelNumbers);
+            WeChatSelfTest.Case("wheel: one real turn whenever posted ones move nothing", WheelFallback);
+            WeChatSelfTest.Case("window: the browser in front is the one that is meant", FrontWindowWins);
             WeChatSelfTest.Case("tabs: page elements with a tab role never count", PageTabsAreIgnored);
             WeChatSelfTest.Case("tabs: shortcuts, wrap-around and verdicts", TabNumbers);
             WeChatSelfTest.Case("tabs: keys are released in reverse, also when focus is lost", ChordReleases);
@@ -98,8 +102,19 @@ namespace OrcaVoiceV5 {
             Expect(Pick() == null && Pick(LineAt("已发送", NormalSend, Normal)) == null, "no button");
             // A message and a draft that consist of the same word lie higher.
             Expect(Pick(button, LineAt("发送", new Rectangle(450, 800, 60, 27), Normal), LineAt("发送", new Rectangle(440, 880, 60, 27), Normal)) == NormalSend, "message or draft");
-            Expect(Pick(button, LineAt("发送", new Rectangle(1450, 1022, 60, 27), Normal)) == null, "two buttons");
+            Expect(Stopped(() => Pick(button, LineAt("发送", new Rectangle(1450, 1022, 60, 27), Normal))) == "two_send_buttons", "two buttons");
+            // Two readings of one button, one of them without its icon.
+            Expect(Pick(button, LineAt("发送", new Rectangle(860, 1024, 42, 21), Normal)) == NormalSend, "same button twice");
             Expect(Pick(LineAt("发送", new Rectangle(200, 1022, 60, 27), Normal)) == null, "left column");
+        }
+
+        private static string Stopped(Action work) {
+            try {
+                work();
+                return "";
+            } catch (SwitchStopException stop) {
+                return stop.Status;
+            }
         }
 
         private static void TitleIsPicked() {
@@ -111,16 +126,13 @@ namespace OrcaVoiceV5 {
         }
 
         /// <summary>The lower part of a chat with a message list, an input box, a toolbar and a side panel.</summary>
-        private static Bitmap DrawChat(Size window, Rectangle send, bool active, bool button, string draft) {
+        private static Bitmap DrawChat(Size window, Rectangle send, bool active, bool button, string draft, int sideButton = 0, bool sideActive = false) {
             var image = new Bitmap(window.Width, window.Height);
             using (var g = Graphics.FromImage(image))
             using (var pane = new SolidBrush(Color.FromArgb(245, 245, 245)))
             using (var white = new SolidBrush(Color.White))
             using (var ink = new SolidBrush(Color.FromArgb(25, 25, 25)))
             using (var bubble = new SolidBrush(Color.FromArgb(149, 236, 105)))
-            using (var fill = new SolidBrush(active ? Color.FromArgb(7, 193, 96) : Color.FromArgb(240, 240, 240)))
-            using (var label = new SolidBrush(active ? Color.White : Color.FromArgb(206, 232, 216)))
-            using (var icon = new Pen(label.Color, 2.5f))
             using (var font = new Font("Microsoft YaHei UI", 21, GraphicsUnit.Pixel)) {
                 g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -136,21 +148,112 @@ namespace OrcaVoiceV5 {
                 g.DrawString("好的，已发送", font, ink, right - 255, inputTop - 122);
                 g.DrawLine(Pens.LightGray, 412, inputTop, right, inputTop);
                 g.DrawString(draft, font, ink, 440, inputTop + 50);
-                if (button) {
-                    g.FillRectangle(fill, send.X - 16, send.Y - 10, send.Width + 32, send.Height + 20);
-                    g.DrawEllipse(icon, send.X + 2, send.Y + 3, 20, 20);
-                    g.DrawString("发送", font, label, send.X + 56, send.Y - 1);
-                }
+                if (button) DrawButton(g, font, send, active);
                 if (right < window.Width) {
                     g.FillRectangle(white, right, 0, window.Width - right, window.Height);
                     for (int i = 0; i < 9; i++) g.DrawString("群公告示例文字 " + i, font, ink, right + 40, 90 + i * 110);
                 }
+                if (sideButton > 0) DrawButton(g, font, new Rectangle(sideButton, send.Y, send.Width, send.Height), sideActive);
             }
             return image;
         }
 
-        private static void OcrFindsButton() {
+        private static void DrawButton(Graphics g, Font font, Rectangle at, bool active) {
+            using (var fill = new SolidBrush(active ? Color.FromArgb(7, 193, 96) : Color.FromArgb(240, 240, 240)))
+            using (var label = new SolidBrush(active ? Color.White : Color.FromArgb(206, 232, 216)))
+            using (var icon = new Pen(label.Color, 2.5f)) {
+                g.FillRectangle(fill, at.X - 16, at.Y - 10, at.Width + 32, at.Height + 20);
+                g.DrawEllipse(icon, at.X + 2, at.Y + 3, 20, 20);
+                g.DrawString("发送", font, label, at.X + 56, at.Y - 1);
+            }
+        }
+
+        private static void SidePanelButton() {
+            int stopped = 0, refused = 0;
             foreach (var window in new[] { new { Size = Normal, Send = NormalSend }, new { Size = Maximised, Send = MaximisedSend } }) {
+                int chatRight = window.Send.Right + 48;
+                foreach (int side in new[] { chatRight + 180, window.Size.Width - 150 }) {
+                    foreach (bool sideActive in new[] { false, true }) {
+                        foreach (int main in new[] { 0, 1, 2 }) {
+                            // main: no input box in the chat, idle button, active button.
+                            using (var image = DrawChat(window.Size, window.Send, main == 2, main > 0, "", side, sideActive)) {
+                                string tag = window.Size.Width + " main=" + main + " side=" + side + (sideActive ? " active" : " idle");
+                                WeChatChatLayout layout = null;
+                                if (Stopped(() => layout = WeChatChatLayout.Find(image, 1.5)) == "two_send_buttons") stopped++;
+                                else if (layout == null) refused++;
+                                // Only the button of the chat itself may ever be used.
+                                Expect(layout == null || main > 0 && Math.Abs(layout.Send.Right - window.Send.Right) <= 12,
+                                    "used " + (layout == null ? "" : layout.Send + " chat " + layout.ChatLeft + ".." + layout.ChatRight) + " " + tag);
+                                Expect(layout == null || layout.Scroll.X < chatRight, "scrolls the side panel " + tag);
+                            }
+                        }
+                    }
+                }
+            }
+            WeChatSelfTest.Note("side panel: two buttons seen " + stopped + ", refused otherwise " + refused + " of 24");
+            Expect(stopped >= 14, "only " + stopped + " of 16 pairs were seen as two buttons");
+        }
+
+        private static void DividerIsNoticed() {
+            var upper = new Rectangle(50, 20, 500, 300);
+            var lower = new Rectangle(50, 340, 500, 100);
+            Func<Action<Graphics>, bool> edge = draw => {
+                using (var image = new Bitmap(600, 460)) {
+                    using (var g = Graphics.FromImage(image)) {
+                        g.Clear(Color.FromArgb(245, 245, 245));
+                        draw(g);
+                    }
+                    return WeChatVision.HasVerticalEdge(image, upper, lower);
+                }
+            };
+            using (var line = new Pen(Color.FromArgb(240, 240, 240))) {
+                Expect(!edge(g => { }), "plain");
+                Expect(edge(g => g.DrawLine(line, 300, 0, 300, 460)), "thin pale line");
+                Expect(edge(g => g.FillRectangle(Brushes.White, 300, 0, 300, 460)), "other background");
+                Expect(!edge(g => g.DrawLine(line, 0, 330, 600, 330)), "line above the input box");
+                Expect(!edge(g => g.FillRectangle(Brushes.White, 100, 0, 200, 325)), "tall picture in the messages");
+                Expect(!edge(g => g.FillRectangle(Brushes.White, 40, 335, 300, 125)), "framed input box");
+            }
+        }
+
+        private static void WheelFallback() {
+            // After how many posted turns the picture stops changing; 0 is a window that ignores them.
+            Func<int, bool, int, bool, string> run = (bursts, untilStill, works, realWorks) => {
+                int posts = 0, real = 0;
+                bool changed = false;
+                bool result = WheelScroll.Turns(bursts, untilStill, () => { },
+                    () => { if (++posts <= works) changed = true; },
+                    () => { bool was = changed; changed = false; return was; },
+                    () => { real++; changed = realWorks; return true; });
+                return result + " " + posts + " " + real;
+            };
+            foreach (bool untilStill in new[] { false, true }) {
+                Expect(run(1, untilStill, 0, true) == "True 1 1" && run(1, untilStill, 0, false) == "False 1 1", "page " + untilStill);
+                Expect(run(1, untilStill, 1, true) == "True 1 0", "page moved " + untilStill);
+            }
+            Expect(run(6, true, 0, true) == "True 1 1", "browser edge ignored: " + run(6, true, 0, true));
+            Expect(run(6, true, 0, false) == "False 1 1", "browser edge reached");
+            Expect(run(6, true, 2, true) == "True 3 0" && run(6, true, 9, true) == "True 6 0", "browser edge " + run(6, true, 2, true));
+            Expect(run(3, false, 0, true) == "True 3 1" && run(3, false, 3, true) == "True 3 0", "chat edge");
+        }
+
+        private static void FrontWindowWins() {
+            var none = int.MaxValue;
+            Func<int, int, int, int> choose = (front, rankA, rankB) => (int)AppWindowBridge.Choose(new[] { "first", "second" }, (IntPtr)front,
+                name => name == "first"
+                    ? new List<KeyValuePair<IntPtr, int>> { new KeyValuePair<IntPtr, int>((IntPtr)10, none), new KeyValuePair<IntPtr, int>((IntPtr)11, rankA), new KeyValuePair<IntPtr, int>((IntPtr)12, rankA) }
+                    : new List<KeyValuePair<IntPtr, int>> { new KeyValuePair<IntPtr, int>((IntPtr)21, rankB), new KeyValuePair<IntPtr, int>((IntPtr)22, 0) });
+            Expect(choose(21, 0, 0) == 21 && choose(22, 0, 0) == 22, "second browser in front");
+            Expect(choose(12, 0, 0) == 12 && choose(11, 0, 0) == 11, "lower window of the first browser");
+            Expect(choose(99, 0, 0) == 11 && choose(0, 0, 0) == 11, "another app in front keeps the order");
+            Expect(choose(10, 0, 0) == 11 && choose(21, 0, none) == 11 && choose(21, 0, 40) == 11, "helper or login window in front");
+            Expect(choose(99, none, 0) == 21 && choose(99, 4, 0) == 11, "priority without a front window");
+        }
+
+        private static void OcrFindsButton() {
+            foreach (var window in new[] { new { Size = Normal, Send = NormalSend }, new { Size = Maximised, Send = MaximisedSend },
+                // No side panel: little other text, so the pale button is harder to read.
+                new { Size = new Size(1477, 1134), Send = new Rectangle(1327, 1057, 102, 27) }, new { Size = new Size(1864, 1136), Send = new Rectangle(1714, 1059, 102, 27) } }) {
                 foreach (bool active in new[] { false, true }) {
                     string tag = " " + window.Size.Width + (active ? " active" : " idle");
                     using (var image = DrawChat(window.Size, window.Send, active, true, active ? "发送" : "")) {

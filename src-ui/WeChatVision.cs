@@ -106,6 +106,29 @@ namespace OrcaVoiceV5 {
             }
         }
 
+        /// <summary>True when one column of both areas (same left and right) shows a colour step in nearly every row.</summary>
+        internal static bool HasVerticalEdge(Bitmap image, Rectangle upper, Rectangle lower) {
+            const int Reach = 4, Step = 3;
+            var all = Rectangle.Union(upper, lower);
+            all.Intersect(new Rectangle(0, 0, image.Width, image.Height));
+            if (all.Width <= Reach || all.Height <= 0) return false;
+            int stride;
+            byte[] p = Pixels(image, all, out stride);
+            Func<int, Rectangle, bool> edge = (x, area) => {
+                int rows = 0, steps = 0;
+                for (int y = Math.Max(area.Top, all.Top) - all.Top; y < Math.Min(area.Bottom, all.Bottom) - all.Top; y += 3) {
+                    int a = y * stride + x * 4, b = a + Reach * 4;
+                    rows++;
+                    if (Math.Abs(p[a] - p[b]) >= Step || Math.Abs(p[a + 1] - p[b + 1]) >= Step || Math.Abs(p[a + 2] - p[b + 2]) >= Step) steps++;
+                }
+                return rows > 0 && steps >= rows * 0.9;
+            };
+            for (int x = 0; x + Reach < all.Width; x++) {
+                if (edge(x, lower) && edge(x, upper)) return true;
+            }
+            return false;
+        }
+
         /// <summary>
         /// The natural colours and the stretched ones. Each reads text the other one misses: the plain
         /// picture keeps section headers, the stretched one the pale search placeholder.
