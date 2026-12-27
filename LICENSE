@@ -1,0 +1,91 @@
+OrcaVoice（小卡同学）非商业个人自用与本机测试开源许可协议
+OrcaVoice Non-Commercial Personal Use & Local Testing Source-Available License
+
+================================================================================
+中文版本（以中文条款为核心意旨，中英文版本具有同等约束意图）
+================================================================================
+
+1. 免费源码开放（Source-Available）
+本软件及相关源码、脚本与文档（以下统称“本软件”）以免费、公开源码的方式提供，
+允许个人用户在严格遵守本协议全部条款的前提下，免费获取、阅读、编译和修改源码。
+
+2. 严禁任何商业用途（Strictly Non-Commercial）
+严禁将本软件（无论原始形式、编译产物或修改后的衍生版本）用于任何直接或间接的
+商业用途，包括但不限于：
+- 出售、转售、出租、收费分发或捆绑销售；
+- 集成到任何商业产品、闭源软件、企业内部商业系统或商业服务中；
+- 以 SaaS、云服务、托管服务、代运营或咨询交付等方式向第三方提供服务；
+- 用于任何直接或间接营利目的。
+
+3. 仅限个人自用与本机测试（Personal Self-Use & Local Testing Only）
+本软件仅授权您本人在您自己拥有并实际控制的本地计算机设备上，用于：
+- 个人学习、技术研究与本机功能测试；
+- 个人日常免手语音交互与本地 AI 工具辅助。
+
+4. 禁止用于任何其他用途（No Other Uses Permitted）
+除第 3 条明确允许的“个人自用与本机测试”之外，严禁将本软件用于任何其他用途。
+尤其严禁以下行为：
+- 在未经明确知情同意与合法授权的情况下，对他人设备或他人的语音、通话、聊天
+  或隐私信息进行监听、录音、识别、留存或传播；
+- 用于任何违反适用法律法规、侵犯隐私权、商业秘密、知识产权或其他第三方合法
+  权益的用途。
+
+5. 完全免责声明（AS-IS / 无担保 / 作者不承担任何法律责任）
+本软件按“现状”（AS-IS）提供，不附带任何明示或暗示的担保，包括但不限于适销性、
+特定用途适用性、准确性、稳定性、完整性或不侵权的担保。
+
+在法律允许的最大范围内，作者及贡献者不对因下载、编译、运行、使用、误用、无法
+使用、二次修改或分发本软件所产生的任何直接、间接、偶然、特殊、惩罚性或附带性
+损害（包括但不限于数据丢失、指令误发、业务中断、隐私纠纷、设备故障或任何民事、
+行政、刑事法律后果）承担任何法律责任或赔偿义务。
+
+使用本软件所产生的一切风险及合规责任均由使用者本人自行承担。若您不同意本协议
+任何条款，请立即停止下载、编译、安装及使用本软件，并删除全部副本。
+
+================================================================================
+English Version (Source-Available / Non-Commercial Personal Use License)
+================================================================================
+
+1. Free Source-Available Access
+This software, including its source code, scripts, and documentation (collectively,
+the "Software"), is made publicly available free of charge. Individuals may view,
+compile, and modify the source code strictly subject to all terms below.
+
+2. Strictly Non-Commercial Use
+Any direct or indirect commercial use of the Software (in original, compiled, or
+modified form) is strictly prohibited, including but not limited to:
+- Selling, reselling, licensing for a fee, leasing, or commercially distributing
+  the Software;
+- Integrating the Software into commercial products, proprietary/enterprise systems,
+  or commercial services;
+- Hosting or offering the Software as SaaS, managed services, or paid deliverables;
+- Using the Software for any direct or indirect commercial or profit-making purpose.
+
+3. Personal Self-Use and Local Testing Only
+Permission is granted solely to use the Software on local computer devices that you
+personally own and control, exclusively for:
+- Personal study, technical research, and local testing;
+- Personal hands-free voice interaction with local AI tools.
+
+4. No Other Uses Permitted
+You may NOT use the Software for any purpose other than personal self-use and local
+testing as specified in Section 3. In particular, you are strictly prohibited from:
+- Listening to, recording, transcribing, storing, or distributing another person's
+  voice, calls, messages, or private data without explicit informed consent and
+  lawful authorization;
+- Using the Software for any unlawful purpose or in any manner that violates
+  applicable laws, privacy rights, trade secrets, or third-party rights.
+
+5. Complete Disclaimer of Warranty and Liability (AS-IS)
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE, ACCURACY, RELIABILITY, OR NON-INFRINGEMENT.
+
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE AUTHOR(S) SHALL NOT BE LIABLE
+FOR ANY CLAIM, DAMAGES, OR OTHER LEGAL LIABILITY—WHETHER IN CONTRACT, TORT, STATUTE,
+OR OTHERWISE—ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE, ITS USE,
+MISUSE, MODIFICATION, OR INABILITY TO USE. ALL RISKS AND LEGAL/COMPLIANCE
+RESPONSIBILITIES REST SOLELY WITH THE USER.
+
+If you do not agree to every term of this License, do not download, compile,
+install, or use the Software.

@@ -1,0 +1,796 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+namespace OrcaVoiceV5 {
+    internal sealed class BotDto {
+        public int Index;
+        public string Name;
+        public string LocationLabel;
+        public string Specialty;
+        public bool HighRisk;
+    }
+
+    internal sealed class NeedsYouOptionDto {
+        public int Index;
+        public string Label = "";
+        public string Detail = "";
+        public bool Recommended = false;
+    }
+
+    internal sealed class NeedsYouDecisionDto {
+        public string Question = "";
+        public bool Multi = false;
+        public List<NeedsYouOptionDto> Options = new List<NeedsYouOptionDto>();
+    }
+
+    internal sealed class NeedsYouItemDto {
+        public string Environment = "local";
+        public string HostLabel = "本机";
+        public string BotName = "";
+        public bool HighRisk = false;
+        public ulong Number = 0;
+        public string EventId = "";
+        public string Title = "";
+        public string Context = "";
+        public string Prompt = "";
+        public bool Multi = false;
+        public List<NeedsYouOptionDto> Options = new List<NeedsYouOptionDto>();
+        public List<NeedsYouDecisionDto> Decisions = new List<NeedsYouDecisionDto>();
+    }
+
+    internal sealed class StateDto {
+        public string State = "standby";
+        public ulong Epoch = 0;
+        public string LiveText = "";
+        public string PendingPrompt = "";
+        public string StatusHint = "";
+        public BotDto SelectedBot = null;
+        public List<BotDto> Bots = new List<BotDto>();
+        public string ToastText = "";
+        public bool ToastOk = true;
+        public bool ToastCanOpenBot = false;
+        public bool WetypeActive = false;
+        public bool WakeViaHotkey = false;
+        public List<NeedsYouItemDto> NeedsYouItems = new List<NeedsYouItemDto>();
+        public int NeedsYouIndex = 0;
+        public string NeedsYouReplyText = "";
+        public int NeedsYouReplyOptionIndex = 0;
+        public List<string> FailedHosts = new List<string>();
+        public string DictationChannel = "pending";
+        public string DictationChannelNote = "";
+        public bool RetryPromptOnly = false;
+    }
+
+    internal sealed class ReleaseWetypeDto {
+        public ulong Epoch = 0;
+        public string Reason = "";
+    }
+
+    internal sealed class DictationChannelDto {
+        public ulong Epoch = 0;
+        public string Channel = "pending";
+        public string Message = "";
+    }
+
+    internal sealed class LiveCaptionDto {
+        public string Text = "";
+        public bool IsFinal = false;
+        public string MatchedAction = "";
+        public int HighlightIndex = -1;
+        public bool SpeechActive = false;
+        public double RmsLevel = 0;
+    }
+
+    internal sealed class FocusOrcaWindowDto {
+        public string BotName = "";
+        public string WindowKey = "";
+    }
+
+    internal sealed class SettingsSnapshotDto {
+        public int ProtocolVersion = 6;
+        public string CoreVersion = "6.0.0";
+        public string WakeWord = "小卡同学";
+        public string RouterBackend = "local_qwen3_0.6b";
+        public string CloudWireApi = "responses";
+        public string CloudBaseUrl = "";
+        public string CloudModel = "";
+        public string CloudReasoningEffort = "none";
+        public bool HasApiKey = false;
+        public bool Enrolled = false;
+        public int EnrolledCount = 0;
+        public double DtwThreshold = 0;
+        public int KwsSelfCheckHits = 0;
+        public bool LlmLoaded = false;
+        public string WakeHotkey = "ctrl_alt_space";
+    }
+
+    internal sealed class CloudModelsDto {
+        public bool Ok = false;
+        public List<string> Models = new List<string>();
+        public string Error = "";
+    }
+
+    internal sealed class CloudTestDto {
+        public bool Ok = false;
+        public ulong LatencyMs = 0;
+        public string Model = "";
+        public string Message = "";
+    }
+
+    internal sealed class EnrollStatusDto {
+        public bool Active = false;
+        public int Step = 0;
+        public int Total = 3;
+        public string Hint = "";
+        public bool Completed = false;
+        public bool Ok = true;
+        public int KwsHits = 0;
+        public double Threshold = 0;
+        public double MedianRms = 0;
+    }
+
+    /// <summary>
+    /// v6.0 Resilient IPC client (P1):
+    /// - Protocol version 6 handshake (`hello` / `hello_ack`)
+    /// - Exponential backoff reconnect (200ms -> 500ms -> 1s -> 2s -> cap 5s; silent during 3s cold boot)
+    /// - Core crash self-healing: after >= 3 disconnects, checks process liveness & restarts Core (max 3/min)
+    /// </summary>
+    internal sealed class CoreIpcClient : IDisposable {
+        internal const int ExpectedProtocolVersion = 6;
+
+        private readonly string _coreExePath;
+        private readonly int _port;
+        private readonly bool _dryRun;
+        private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
+        private Process _coreProc;
+        private TcpClient _tcp;
+        private StreamWriter _writer;
+        private readonly object _writeLock = new object();
+        private volatile bool _disposed;
+        private volatile bool _connected;
+        private volatile bool _allowAutoRespawn = true;
+        private Thread _readThread;
+        private DateTime _startedUtc;
+        private readonly Queue<DateTime> _restartTimestamps = new Queue<DateTime>();
+
+        public bool IsConnected { get { return _connected; } }
+        public int CoreProtocolVersion { get; private set; }
+        public string CoreVersion { get; private set; }
+
+        public event Action<StateDto> StateReceived;
+        public event Action<double[]> LevelsReceived;
+        public event Action<ReleaseWetypeDto> ReleaseWetypeReceived;
+        public event Action<DictationChannelDto> DictationChannelReceived;
+        public event Action<string> OpenSettingsReceived;
+        public event Action<string> HideSettingsReceived;
+        public event Action<string> ScrollNeedsYouReceived;
+        public event Action<FocusOrcaWindowDto> FocusOrcaWindowReceived;
+        public event Action<LiveCaptionDto> LiveCaptionReceived;
+        public event Action<SettingsSnapshotDto> SettingsSnapshotReceived;
+        public event Action<CloudModelsDto> CloudModelsReceived;
+        public event Action<CloudTestDto> CloudTestReceived;
+        public event Action<EnrollStatusDto> EnrollStatusReceived;
+        public event Action<bool> ConnectionStateChanged;
+
+        public CoreIpcClient(string coreExePath, int port = 18742, bool dryRun = false) {
+            _coreExePath = coreExePath;
+            _port = port;
+            _dryRun = dryRun;
+            CoreVersion = "";
+        }
+
+        public void Start(bool spawnCore = true) {
+            _allowAutoRespawn = spawnCore;
+            _startedUtc = DateTime.UtcNow;
+            if (spawnCore && File.Exists(_coreExePath)) {
+                EnsureCoreRunning("initial_boot");
+            }
+            _readThread = new Thread(ReadLoop) { IsBackground = true, Name = "CoreIpcRead" };
+            _readThread.Start();
+        }
+
+        private bool IsCoreProcessAlive() {
+            try {
+                if (_coreProc != null && !_coreProc.HasExited) return true;
+                var procs = Process.GetProcessesByName("orcavoice-core");
+                bool alive = procs != null && procs.Length > 0;
+                if (procs != null) {
+                    foreach (var p in procs) {
+                        try { p.Dispose(); } catch { }
+                    }
+                }
+                return alive;
+            } catch {
+                return false;
+            }
+        }
+
+        private bool CanRestartCoreRateLimited() {
+            var now = DateTime.UtcNow;
+            while (_restartTimestamps.Count > 0 && (now - _restartTimestamps.Peek()).TotalSeconds > 60.0) {
+                _restartTimestamps.Dequeue();
+            }
+            if (_restartTimestamps.Count >= 3) {
+                UiLogger.Warn("IPC", "Core auto-restart rate limit reached (3/min); backing off");
+                return false;
+            }
+            _restartTimestamps.Enqueue(now);
+            return true;
+        }
+
+        private void EnsureCoreRunning(string reason) {
+            try {
+                using (var probe = new TcpClient()) {
+                    var ar = probe.BeginConnect("127.0.0.1", _port, null, null);
+                    if (ar.AsyncWaitHandle.WaitOne(180) && probe.Connected) {
+                        probe.EndConnect(ar);
+                        UiLogger.Info("IPC", "Existing orcavoice-core detected on port " + _port);
+                        return;
+                    }
+                }
+            } catch {
+                // Expected while core is not listening yet
+            }
+
+            if (IsCoreProcessAlive()) {
+                return;
+            }
+            if (!File.Exists(_coreExePath)) {
+                UiLogger.Warn("IPC", "orcavoice-core.exe not found at " + _coreExePath);
+                return;
+            }
+            if (!CanRestartCoreRateLimited()) {
+                return;
+            }
+
+            try {
+                var psi = new ProcessStartInfo {
+                    FileName = _coreExePath,
+                    Arguments = _dryRun ? "--dry-run" : "",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden,
+                    WorkingDirectory = Path.GetDirectoryName(_coreExePath)
+                };
+                _coreProc = Process.Start(psi);
+                UiLogger.Info("IPC", "Spawned orcavoice-core.exe (" + reason + ") pid=" + (_coreProc != null ? _coreProc.Id.ToString() : "null"));
+            } catch (Exception ex) {
+                UiLogger.Error("IPC", "Failed to spawn orcavoice-core.exe", ex);
+            }
+        }
+
+        private void ReadLoop() {
+            int[] backoffMs = new int[] { 200, 500, 1000, 2000, 5000 };
+            int failCount = 0;
+
+            while (!_disposed) {
+                try {
+                    var client = new TcpClient();
+                    client.NoDelay = true;
+                    client.Connect("127.0.0.1", _port);
+                    _tcp = client;
+                    var stream = client.GetStream();
+                    lock (_writeLock) {
+                        _writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
+                    }
+                    failCount = 0;
+                    _connected = true;
+                    NotifyConnection(true);
+                    UiLogger.Info("IPC", "Connected to core 127.0.0.1:" + _port);
+                    SendHello();
+
+                    using (var reader = new StreamReader(stream, Encoding.UTF8)) {
+                        string line;
+                        while (!_disposed && (line = reader.ReadLine()) != null) {
+                            if (string.IsNullOrWhiteSpace(line)) continue;
+                            DispatchLine(line);
+                        }
+                    }
+                } catch (Exception ex) {
+                    failCount++;
+                    bool inColdBootGrace = (DateTime.UtcNow - _startedUtc).TotalSeconds < 3.5;
+                    if (!_disposed && !inColdBootGrace) {
+                        UiLogger.Warn("IPC", "Disconnected / retry #" + failCount + ": " + ex.Message);
+                    }
+                } finally {
+                    if (_connected) {
+                        _connected = false;
+                        NotifyConnection(false);
+                    }
+                    lock (_writeLock) { _writer = null; }
+                    try { if (_tcp != null) _tcp.Close(); } catch { }
+                    _tcp = null;
+                }
+
+                if (_disposed) break;
+
+                // Core crash self-healing: after >= 3 failures (or sudden disconnect when Core died), relaunch Core!
+                if (_allowAutoRespawn && failCount >= 3 && !IsCoreProcessAlive()) {
+                    UiLogger.Warn("IPC", "Detected orcavoice-core.exe exited; auto-restarting Core");
+                    EnsureCoreRunning("crash_recovery");
+                }
+
+                int delay = backoffMs[Math.Min(failCount > 0 ? failCount - 1 : 0, backoffMs.Length - 1)];
+                Thread.Sleep(delay);
+            }
+        }
+
+        private void NotifyConnection(bool ok) {
+            var h = ConnectionStateChanged;
+            if (h != null) h(ok);
+        }
+
+        private void DispatchLine(string line) {
+            try {
+                var dict = _json.Deserialize<Dictionary<string, object>>(line);
+                if (dict == null || !dict.ContainsKey("event")) return;
+                string ev = Convert.ToString(dict["event"]);
+
+                if (ev == "hello_ack") {
+                    CoreProtocolVersion = (int)GetDouble(dict, "protocol_version");
+                    CoreVersion = GetStr(dict, "core_version", "");
+                    bool compat = GetBool(dict, "compatible") && (CoreProtocolVersion == ExpectedProtocolVersion);
+                    if (!compat) {
+                        UiLogger.Warn("IPC", "Protocol version mismatch! core=" + CoreVersion + " proto=" + CoreProtocolVersion + " expected=" + ExpectedProtocolVersion);
+                    } else {
+                        UiLogger.Info("IPC", "Handshake hello_ack core=" + CoreVersion + " proto=" + CoreProtocolVersion + " compat=True");
+                    }
+                } else if (ev == "levels") {
+                    var arr = dict.ContainsKey("bars") ? dict["bars"] as System.Collections.ArrayList : null;
+                    if (arr != null && arr.Count == 7) {
+                        var bars = new double[7];
+                        for (int i = 0; i < 7; i++) bars[i] = Convert.ToDouble(arr[i]);
+                        var h = LevelsReceived;
+                        if (h != null) h(bars);
+                    }
+                } else if (ev == "release_wetype") {
+                    var dto = new ReleaseWetypeDto {
+                        Epoch = GetUlong(dict, "epoch"),
+                        Reason = GetStr(dict, "reason", "")
+                    };
+                    var h = ReleaseWetypeReceived;
+                    if (h != null) h(dto);
+                } else if (ev == "dictation_channel") {
+                    var dto = new DictationChannelDto {
+                        Epoch = GetUlong(dict, "epoch"),
+                        Channel = GetStr(dict, "channel", "pending"),
+                        Message = GetStr(dict, "message", "")
+                    };
+                    var h = DictationChannelReceived;
+                    if (h != null) h(dto);
+                } else if (ev == "open_settings") {
+                    string tab = GetStr(dict, "tab", "enroll");
+                    UiLogger.Info("IPC", "Received open_settings tab=" + tab);
+                    var h = OpenSettingsReceived;
+                    if (h != null) h(tab);
+                } else if (ev == "hide_settings") {
+                    string reason = GetStr(dict, "reason", "voice");
+                    UiLogger.Info("IPC", "Received hide_settings reason=" + reason);
+                    var h = HideSettingsReceived;
+                    if (h != null) h(reason);
+                } else if (ev == "scroll_needs_you") {
+                    string dir = GetStr(dict, "direction", "down");
+                    var h = ScrollNeedsYouReceived;
+                    if (h != null) h(dir);
+                } else if (ev == "focus_orca_window") {
+                    var dto = new FocusOrcaWindowDto {
+                        BotName = GetStr(dict, "bot_name", ""),
+                        WindowKey = GetStr(dict, "window_key", "")
+                    };
+                    var h = FocusOrcaWindowReceived;
+                    if (h != null) h(dto);
+                } else if (ev == "live_caption") {
+                    var dto = new LiveCaptionDto {
+                        Text = GetStr(dict, "text", ""),
+                        IsFinal = GetBool(dict, "is_final"),
+                        MatchedAction = GetStr(dict, "matched_action", ""),
+                        HighlightIndex = (int)GetDouble(dict, "highlight_index"),
+                        SpeechActive = GetBool(dict, "speech_active"),
+                        RmsLevel = GetDouble(dict, "rms_level")
+                    };
+                    var h = LiveCaptionReceived;
+                    if (h != null) h(dto);
+                } else if (ev == "settings_snapshot") {
+                    var dto = new SettingsSnapshotDto {
+                        ProtocolVersion = (int)GetDouble(dict, "protocol_version"),
+                        CoreVersion = GetStr(dict, "core_version", "6.0.0"),
+                        WakeWord = GetStr(dict, "wake_word", "小卡同学"),
+                        RouterBackend = GetStr(dict, "router_backend", "local_qwen3_0.6b"),
+                        CloudWireApi = GetStr(dict, "cloud_wire_api", "responses"),
+                        CloudBaseUrl = GetStr(dict, "cloud_base_url", ""),
+                        CloudModel = GetStr(dict, "cloud_model", ""),
+                        CloudReasoningEffort = GetStr(dict, "cloud_reasoning_effort", "none"),
+                        HasApiKey = GetBool(dict, "has_api_key"),
+                        Enrolled = GetBool(dict, "enrolled"),
+                        EnrolledCount = (int)GetDouble(dict, "enrolled_count"),
+                        DtwThreshold = GetDouble(dict, "dtw_threshold"),
+                        KwsSelfCheckHits = (int)GetDouble(dict, "kws_self_check_hits"),
+                        LlmLoaded = GetBool(dict, "llm_loaded"),
+                        WakeHotkey = GetStr(dict, "wake_hotkey", "ctrl_alt_space")
+                    };
+                    var h = SettingsSnapshotReceived;
+                    if (h != null) h(dto);
+                } else if (ev == "cloud_models") {
+                    var dto = new CloudModelsDto {
+                        Ok = GetBool(dict, "ok"),
+                        Error = GetStr(dict, "error", "")
+                    };
+                    if (dict.ContainsKey("models") && dict["models"] is System.Collections.ArrayList) {
+                        foreach (var m in (System.Collections.ArrayList)dict["models"]) {
+                            if (m != null) dto.Models.Add(m.ToString());
+                        }
+                    }
+                    var h = CloudModelsReceived;
+                    if (h != null) h(dto);
+                } else if (ev == "cloud_test") {
+                    var dto = new CloudTestDto {
+                        Ok = GetBool(dict, "ok"),
+                        LatencyMs = GetUlong(dict, "latency_ms"),
+                        Model = GetStr(dict, "model", ""),
+                        Message = GetStr(dict, "message", "")
+                    };
+                    var h = CloudTestReceived;
+                    if (h != null) h(dto);
+                } else if (ev == "enroll_status") {
+                    var dto = new EnrollStatusDto {
+                        Active = GetBool(dict, "active"),
+                        Step = (int)GetDouble(dict, "step"),
+                        Total = (int)GetDouble(dict, "total"),
+                        Hint = GetStr(dict, "hint", ""),
+                        Completed = GetBool(dict, "completed"),
+                        Ok = GetBool(dict, "ok"),
+                        KwsHits = (int)GetDouble(dict, "kws_hits"),
+                        Threshold = GetDouble(dict, "threshold"),
+                        MedianRms = GetDouble(dict, "median_rms")
+                    };
+                    var h = EnrollStatusReceived;
+                    if (h != null) h(dto);
+                } else if (ev == "state") {
+                    var st = new StateDto {
+                        State = GetStr(dict, "state", "standby"),
+                        Epoch = GetUlong(dict, "epoch"),
+                        LiveText = GetStr(dict, "live_text", ""),
+                        PendingPrompt = GetStr(dict, "pending_prompt", ""),
+                        StatusHint = GetStr(dict, "status_hint", ""),
+                        ToastText = GetStr(dict, "toast_text", ""),
+                        ToastOk = GetBool(dict, "toast_ok"),
+                        ToastCanOpenBot = GetBool(dict, "toast_can_open_bot"),
+                        WetypeActive = GetBool(dict, "wetype_active"),
+                        WakeViaHotkey = GetBool(dict, "wake_via_hotkey"),
+                        NeedsYouIndex = (int)GetDouble(dict, "needs_you_index"),
+                        NeedsYouReplyText = GetStr(dict, "needs_you_reply_text", ""),
+                        NeedsYouReplyOptionIndex = (int)GetDouble(dict, "needs_you_reply_option_index"),
+                        DictationChannel = GetStr(dict, "dictation_channel", "pending"),
+                        DictationChannelNote = GetStr(dict, "dictation_channel_note", ""),
+                        RetryPromptOnly = GetBool(dict, "retry_prompt_only")
+                    };
+                    if (dict.ContainsKey("selected_bot") && dict["selected_bot"] is Dictionary<string, object>) {
+                        st.SelectedBot = ParseBot((Dictionary<string, object>)dict["selected_bot"]);
+                    }
+                    if (dict.ContainsKey("bots") && dict["bots"] is System.Collections.ArrayList) {
+                        foreach (var item in (System.Collections.ArrayList)dict["bots"]) {
+                            var bd = item as Dictionary<string, object>;
+                            if (bd != null) st.Bots.Add(ParseBot(bd));
+                        }
+                    }
+                    if (dict.ContainsKey("needs_you_items") && dict["needs_you_items"] is System.Collections.ArrayList) {
+                        foreach (var it in (System.Collections.ArrayList)dict["needs_you_items"]) {
+                            var idict = it as Dictionary<string, object>;
+                            if (idict != null) st.NeedsYouItems.Add(ParseNeedsYouItem(idict));
+                        }
+                    }
+                    if (dict.ContainsKey("failed_hosts") && dict["failed_hosts"] is System.Collections.ArrayList) {
+                        foreach (var fh in (System.Collections.ArrayList)dict["failed_hosts"]) {
+                            if (fh != null) st.FailedHosts.Add(fh.ToString());
+                        }
+                    }
+                    var h = StateReceived;
+                    if (h != null) h(st);
+                }
+            } catch (Exception ex) {
+                UiLogger.Error("IPC", "DispatchLine parse failed", ex);
+            }
+        }
+
+        private static List<NeedsYouOptionDto> ParseOptions(object raw) {
+            var res = new List<NeedsYouOptionDto>();
+            var arr = raw as System.Collections.ArrayList;
+            if (arr == null) return res;
+            foreach (var o in arr) {
+                var od = o as Dictionary<string, object>;
+                if (od != null) {
+                    res.Add(new NeedsYouOptionDto {
+                        Index = (int)GetDouble(od, "index"),
+                        Label = GetStr(od, "label", ""),
+                        Detail = GetStr(od, "detail", ""),
+                        Recommended = GetBool(od, "recommended")
+                    });
+                }
+            }
+            return res;
+        }
+
+        private static NeedsYouItemDto ParseNeedsYouItem(Dictionary<string, object> d) {
+            var item = new NeedsYouItemDto {
+                Environment = GetStr(d, "environment", "local"),
+                HostLabel = GetStr(d, "host_label", "本机"),
+                BotName = GetStr(d, "bot_name", ""),
+                HighRisk = GetBool(d, "high_risk"),
+                Number = GetUlong(d, "number"),
+                EventId = GetStr(d, "event_id", ""),
+                Title = GetStr(d, "title", ""),
+                Context = GetStr(d, "context", ""),
+                Prompt = GetStr(d, "prompt", ""),
+                Multi = GetBool(d, "multi")
+            };
+            if (d.ContainsKey("options")) {
+                item.Options = ParseOptions(d["options"]);
+            }
+            if (d.ContainsKey("decisions") && d["decisions"] is System.Collections.ArrayList) {
+                foreach (var dec in (System.Collections.ArrayList)d["decisions"]) {
+                    var dd = dec as Dictionary<string, object>;
+                    if (dd != null) {
+                        item.Decisions.Add(new NeedsYouDecisionDto {
+                            Question = GetStr(dd, "question", ""),
+                            Multi = GetBool(dd, "multi"),
+                            Options = dd.ContainsKey("options") ? ParseOptions(dd["options"]) : new List<NeedsYouOptionDto>()
+                        });
+                    }
+                }
+            }
+            return item;
+        }
+
+        private static BotDto ParseBot(Dictionary<string, object> d) {
+            return new BotDto {
+                Index = (int)GetDouble(d, "index"),
+                Name = GetStr(d, "name", ""),
+                LocationLabel = GetStr(d, "location_label", ""),
+                Specialty = GetStr(d, "specialty", ""),
+                HighRisk = GetBool(d, "high_risk")
+            };
+        }
+
+        private static string GetStr(Dictionary<string, object> d, string k, string def) {
+            object v;
+            return (d.TryGetValue(k, out v) && v != null) ? v.ToString() : def;
+        }
+
+        private static double GetDouble(Dictionary<string, object> d, string k) {
+            object v;
+            if (d.TryGetValue(k, out v) && v != null) {
+                try { return Convert.ToDouble(v); } catch (Exception ex) { UiLogger.Warn("IPC", "GetDouble(" + k + "): " + ex.Message); }
+            }
+            return 0.0;
+        }
+
+        private static ulong GetUlong(Dictionary<string, object> d, string k) {
+            object v;
+            if (d.TryGetValue(k, out v) && v != null) {
+                try { return Convert.ToUInt64(v); } catch (Exception ex) { UiLogger.Warn("IPC", "GetUlong(" + k + "): " + ex.Message); }
+            }
+            return 0;
+        }
+
+        private static bool GetBool(Dictionary<string, object> d, string k) {
+            object v;
+            if (d.TryGetValue(k, out v) && v != null) {
+                try { return Convert.ToBoolean(v); } catch (Exception ex) { UiLogger.Warn("IPC", "GetBool(" + k + "): " + ex.Message); }
+            }
+            return false;
+        }
+
+        public void SendHello() {
+            SendRaw(_json.Serialize(new Dictionary<string, object> {
+                { "cmd", "hello" },
+                { "protocol_version", ExpectedProtocolVersion },
+                { "client", "OrcaVoice-UI-6.1.0" }
+            }));
+        }
+
+        public void SendCommand(string cmdName) {
+            SendRaw(_json.Serialize(new Dictionary<string, object> { { "cmd", cmdName } }));
+        }
+
+        public void SendWetypeProbeResult(ulong epoch, string status, string reason) {
+            SendRaw(_json.Serialize(new Dictionary<string, object> {
+                { "cmd", "wetype_probe_result" },
+                { "epoch", epoch },
+                { "status", status ?? "failed" },
+                { "reason", reason ?? "" }
+            }));
+        }
+
+        public void SendUpdateDraftText(string text, ulong epoch) {
+            SendRaw(_json.Serialize(new Dictionary<string, object> {
+                { "cmd", "update_draft_text" },
+                { "text", text ?? "" },
+                { "epoch", epoch }
+            }));
+        }
+
+        public void SendHotkeyStatus(string mode, bool registered, string error) {
+            SendRaw(_json.Serialize(new Dictionary<string, object> {
+                { "cmd", "hotkey_status" },
+                { "mode", mode ?? "" },
+                { "registered", registered },
+                { "error", error ?? "" }
+            }));
+        }
+
+        public void SendWetypePartial(string text, ulong epoch) {
+            SendRaw(_json.Serialize(new Dictionary<string, object> {
+                { "cmd", "wetype_partial" },
+                { "text", text ?? "" },
+                { "epoch", epoch }
+            }));
+        }
+
+        public void SendWetypeProgress(int len, ulong epoch) {
+            SendRaw(_json.Serialize(new Dictionary<string, object> {
+                { "cmd", "wetype_progress" },
+                { "len", len },
+                { "epoch", epoch }
+            }));
+        }
+
+        public void SendWetypeFinal(string text, ulong epoch) {
+            SendRaw(_json.Serialize(new Dictionary<string, object> {
+                { "cmd", "wetype_final" },
+                { "text", text ?? "" },
+                { "epoch", epoch }
+            }));
+        }
+
+        public void SendManualFinishListening(ulong epoch) {
+            SendRaw(_json.Serialize(new Dictionary<string, object> {
+                { "cmd", "manual_finish_listening" },
+                { "epoch", epoch }
+            }));
+        }
+
+        public void SendConfirmSend(string text, ulong epoch) {
+            SendRaw(_json.Serialize(new Dictionary<string, object> {
+                { "cmd", "confirm_send" },
+                { "text", text ?? "" },
+                { "epoch", epoch }
+            }));
+        }
+
+        public void SendSelectBot(int index) {
+            SendRaw(_json.Serialize(new Dictionary<string, object> {
+                { "cmd", "select_bot" },
+                { "index", index }
+            }));
+        }
+
+        public void SendOpenBotWindow(int index) {
+            SendRaw(_json.Serialize(new Dictionary<string, object> {
+                { "cmd", "open_bot_window" },
+                { "index", index }
+            }));
+        }
+
+        public void SendOpenActiveBotWindow() {
+            SendCommand("open_active_bot_window");
+        }
+
+        public void SendSelectNeedsYouOption(int index) {
+            SendRaw(_json.Serialize(new Dictionary<string, object> {
+                { "cmd", "select_needs_you_option" },
+                { "index", index }
+            }));
+        }
+
+        public void SendConfirmNeedsYouReply(string text, ulong epoch) {
+            SendRaw(_json.Serialize(new Dictionary<string, object> {
+                { "cmd", "confirm_needs_you_reply" },
+                { "text", text ?? "" },
+                { "epoch", epoch }
+            }));
+        }
+
+        public void SendSettingsVisibility(bool visible) {
+            SendRaw(_json.Serialize(new Dictionary<string, object> {
+                { "cmd", "settings_visibility" },
+                { "visible", visible }
+            }));
+        }
+
+        public void SendUpdateSettings(
+            string routerBackend,
+            string wireApi,
+            string baseUrl,
+            string model,
+            string reasoningEffort,
+            string apiKeyOrNull,
+            string wakeHotkeyOrNull = null) {
+            var d = new Dictionary<string, object> {
+                { "cmd", "update_settings" },
+                { "router_backend", routerBackend ?? "local_qwen3_0.6b" },
+                { "cloud_wire_api", wireApi ?? "responses" },
+                { "cloud_base_url", baseUrl ?? "" },
+                { "cloud_model", model ?? "" },
+                { "cloud_reasoning_effort", reasoningEffort ?? "none" }
+            };
+            if (!string.IsNullOrWhiteSpace(apiKeyOrNull)) {
+                d["api_key"] = apiKeyOrNull;
+            }
+            if (!string.IsNullOrWhiteSpace(wakeHotkeyOrNull)) {
+                d["wake_hotkey"] = wakeHotkeyOrNull;
+            }
+            SendRaw(_json.Serialize(d));
+        }
+
+        public void SendFetchCloudModels(string baseUrl, string apiKeyOrNull) {
+            var d = new Dictionary<string, object> {
+                { "cmd", "fetch_cloud_models" },
+                { "base_url", baseUrl ?? "" }
+            };
+            if (!string.IsNullOrWhiteSpace(apiKeyOrNull)) {
+                d["api_key"] = apiKeyOrNull;
+            }
+            SendRaw(_json.Serialize(d));
+        }
+
+        public void SendTestCloudConnection(
+            string baseUrl,
+            string wireApi,
+            string model,
+            string reasoningEffort,
+            string apiKeyOrNull) {
+            var d = new Dictionary<string, object> {
+                { "cmd", "test_cloud_connection" },
+                { "base_url", baseUrl ?? "" },
+                { "wire_api", wireApi ?? "responses" },
+                { "model", model ?? "" },
+                { "reasoning_effort", reasoningEffort ?? "none" }
+            };
+            if (!string.IsNullOrWhiteSpace(apiKeyOrNull)) {
+                d["api_key"] = apiKeyOrNull;
+            }
+            SendRaw(_json.Serialize(d));
+        }
+
+        private void SendRaw(string jsonLine) {
+            lock (_writeLock) {
+                try {
+                    if (_writer != null) {
+                        _writer.WriteLine(jsonLine);
+                    } else {
+                        UiLogger.Warn("IPC", "SendRaw skipped (not connected): " + jsonLine);
+                    }
+                } catch (Exception ex) {
+                    UiLogger.Warn("IPC", "SendRaw failed: " + ex.Message);
+                }
+            }
+        }
+
+        public void Dispose() {
+            if (_disposed) return;
+            if (_allowAutoRespawn) {
+                try { SendCommand("shutdown_core"); } catch { }
+            }
+            _disposed = true;
+            if (_allowAutoRespawn) {
+                Thread.Sleep(150);
+            }
+            lock (_writeLock) {
+                try { if (_writer != null) _writer.Dispose(); } catch { }
+                _writer = null;
+            }
+            try { if (_tcp != null) _tcp.Close(); } catch { }
+            try {
+                if (_coreProc != null && !_coreProc.HasExited) {
+                    _coreProc.Kill();
+                }
+            } catch { }
+        }
+    }
+}

@@ -1,0 +1,53 @@
+# Rust & C# build outputs
+target/
+src-rust/target/
+build/
+dist/
+bin/
+obj/
+
+# Compiled binaries, libraries, weights & archives
+*.exe
+*.dll
+*.lib
+*.pdb
+*.onnx
+*.gguf
+*.wav
+*.mp3
+*.flac
+*.zip
+*.7z
+*.tar
+*.gz
+*.bz2
+*.msi
+*.ico
+
+# Local runtime state, models, personal enrollment & secrets
+models/
+libs/
+llama/
+downloads/
+enrollment/
+test_audio/
+logs/
+tmp/
+screenshots/
+settings.json
+api_key.dpapi
+profile.json
+*.jsonl
+*.log
+*.png
+*.jpg
+*.jpeg
+*.bmp
+
+# Editor / IDE / OS files
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store

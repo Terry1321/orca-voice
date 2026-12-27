@@ -1,0 +1,134 @@
+<#
+.SYNOPSIS
+    Build OrcaVoice (Rust audio/state-machine core + C# WPF UI + minimalist vector icon).
+.EXAMPLE
+    .\build.ps1
+    powershell -ExecutionPolicy Bypass -File .\build.ps1
+#>
+param(
+    [string]$OutputDir = "",
+    [switch]$SkipRust,
+    [switch]$SkipUi,
+    [switch]$DebugBuild
+)
+
+$ErrorActionPreference = "Stop"
+$repoRoot = $PSScriptRoot
+if ([string]::IsNullOrWhiteSpace($OutputDir)) {
+    $OutputDir = Join-Path $repoRoot "build"
+}
+New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
+
+# 1) Build Rust Core (orcavoice-core.exe)
+if (-not $SkipRust) {
+    $cargo = Get-Command cargo -ErrorAction SilentlyContinue
+    if (-not $cargo) {
+        $candidates = @()
+        if (-not [string]::IsNullOrWhiteSpace($env:CARGO_HOME)) {
+            $candidates += (Join-Path $env:CARGO_HOME "bin\cargo.exe")
+        }
+        $candidates += (Join-Path $env:USERPROFILE ".cargo\bin\cargo.exe")
+        $cargoExe = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+        if (-not $cargoExe) {
+            throw "cargo not found. Install Rust toolchain from https://rustup.rs/ (or ensure CARGO_HOME\bin is in PATH)."
+        }
+    } else {
+        $cargoExe = $cargo.Source
+    }
+
+    $rustDir = Join-Path $repoRoot "src-rust"
+    $profile = if ($DebugBuild) { "debug" } else { "release" }
+    Write-Host "[1/3] Building Rust core ($profile)..." -ForegroundColor Cyan
+
+    Push-Location $rustDir
+    try {
+        if ($DebugBuild) {
+            & $cargoExe build
+        } else {
+            & $cargoExe build --release
+        }
+        if ($LASTEXITCODE -ne 0) {
+            throw "Rust core build failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        Pop-Location
+    }
+
+    $coreSrc = Join-Path $rustDir "target\$profile\orcavoice-core.exe"
+    $coreDst = Join-Path $OutputDir "orcavoice-core.exe"
+    Copy-Item -Force $coreSrc $coreDst
+    $coreKb = [math]::Round((Get-Item $coreDst).Length / 1KB, 1)
+    Write-Host "  -> Core OK: $coreDst ($coreKb KB)" -ForegroundColor Green
+}
+
+# 2) Generate minimalist multi-size .ico + build WPF UI (OrcaVoice.exe)
+if (-not $SkipUi) {
+    $framework = "$env:windir\Microsoft.NET\Framework64\v4.0.30319"
+    $csc = Join-Path $framework "csc.exe"
+    $wpf = Join-Path $framework "WPF"
+    if (-not (Test-Path $csc)) {
+        throw "csc.exe not found at $csc (.NET Framework 4.x x64 required)."
+    }
+
+    $icoPath = Join-Path $OutputDir "app-icon-xiaoka.ico"
+    $iconSrc = Join-Path $repoRoot "scripts\generate-icon.cs"
+    $iconArgs = @()
+    if (Test-Path $iconSrc) {
+        Write-Host "[2/3] Generating minimalist app icon..." -ForegroundColor Cyan
+        $iconGenExe = Join-Path $OutputDir "_gen_icon_tmp.exe"
+        & $csc /nologo /utf8output /codepage:65001 /target:exe /platform:x64 /optimize+ /warn:4 /warnaserror+ `
+            /out:$iconGenExe /r:System.dll /r:System.Drawing.dll $iconSrc
+        if ($LASTEXITCODE -ne 0) {
+            throw "Icon generator compilation failed with exit code $LASTEXITCODE"
+        }
+        & $iconGenExe $icoPath
+        if ($LASTEXITCODE -ne 0) {
+            throw "Icon generation failed with exit code $LASTEXITCODE"
+        }
+        Remove-Item -Force -ErrorAction SilentlyContinue $iconGenExe
+        if (Test-Path $icoPath) {
+            $iconArgs = @("/win32icon:$icoPath")
+        }
+    }
+
+    Write-Host "[3/3] Building WPF UI (zero warnings)..." -ForegroundColor Cyan
+    $uiDir = Join-Path $repoRoot "src-ui"
+    $sources = @(
+        "UiLogger.cs",
+        "WeTypeController.cs",
+        "GlassTheme.cs",
+        "MarkdownRenderer.cs",
+        "IpcClient.cs",
+        "BubbleCaptionBar.cs",
+        "BubblePanels.cs",
+        "BubbleNeedsYouView.cs",
+        "BubbleWindowWeType.cs",
+        "BubbleWindow.cs",
+        "SettingsWindow.cs",
+        "Program.cs"
+    ) | ForEach-Object { Join-Path $uiDir $_ }
+
+    $uiDst = Join-Path $OutputDir "OrcaVoice.exe"
+    & $csc `
+        /nologo /utf8output /codepage:65001 /target:winexe /platform:x64 /optimize+ /warn:4 /warnaserror+ `
+        @iconArgs `
+        /out:$uiDst `
+        /r:System.dll `
+        /r:System.Core.dll `
+        /r:System.Drawing.dll `
+        /r:System.Windows.Forms.dll `
+        /r:System.Web.Extensions.dll `
+        /r:System.Xaml.dll `
+        /r:"$wpf\WindowsBase.dll" `
+        /r:"$wpf\PresentationCore.dll" `
+        /r:"$wpf\PresentationFramework.dll" `
+        @sources
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "WPF UI build failed with exit code $LASTEXITCODE"
+    }
+    $uiKb = [math]::Round((Get-Item $uiDst).Length / 1KB, 1)
+    Write-Host "  -> UI OK: $uiDst ($uiKb KB)" -ForegroundColor Green
+}
+
+Write-Host "`nOrcaVoice v6.1.0 build complete: $OutputDir" -ForegroundColor Green

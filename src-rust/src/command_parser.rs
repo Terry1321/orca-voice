@@ -1,0 +1,737 @@
+use crate::llama::{is_check_needs_you_intent, strip_punct_and_space};
+use crate::orca_cli::BotEntry;
+
+/// Shared negation / modification / ambiguity blockers (v6.0.1).
+pub fn has_negation_or_edit_intent(text: &str) -> bool {
+    let norm = strip_punct_and_space(text);
+    const BLOCKERS: &[&str] = &[
+        "之前", "先别", "不要", "别发", "不发", "改一下", "改改", "修改", "等一下", "等会",
+        "等等", "慢点", "先看", "确认一下", "检查一下", "不是", "不对", "取消", "算了", "重新",
+        "重说", "换一个", "再改", "再看", "还是", "或者", "别选", "不选", "别打", "不开",
+        "别开", "别看", "别切", "不打", "不看", "不切", "不用开", "不用打", "别进", "不进",
+        "别查", "不查", "别跳", "不跳",
+    ];
+    BLOCKERS.iter().any(|w| norm.contains(w))
+}
+
+/// Extract all distinct digits `0..=6` mentioned in a normalized Chinese utterance.
+pub fn extract_mentioned_digits(norm: &str) -> Vec<usize> {
+    let mut digits = Vec::new();
+    for ch in norm.chars() {
+        let d = match ch {
+            '零' | '0' => Some(0),
+            '一' | '1' => Some(1),
+            '二' | '两' | '2' => Some(2),
+            '三' | '3' => Some(3),
+            '四' | '4' => Some(4),
+            '五' | '5' => Some(5),
+            '六' | '6' => Some(6),
+            _ => None,
+        };
+        if let Some(v) = d {
+            if !digits.contains(&v) {
+                digits.push(v);
+            }
+        }
+    }
+    digits
+}
+
+/// Map an ordinal keyword to its canonical index `0..=6`.
+pub fn ordinal_keyword_index(kw: &str) -> Option<usize> {
+    match kw {
+        "第零个" | "第零" | "选零" | "零号" => Some(0),
+        "第一" | "第一个" | "选一" | "一号" => Some(1),
+        "第二" | "第二个" | "选二" | "二号" => Some(2),
+        "第三" | "第三个" | "选三" | "三号" => Some(3),
+        "第四" | "第四个" | "选四" | "四号" => Some(4),
+        "第五" | "第五个" | "选五" | "五号" => Some(5),
+        "第六" | "第六个" | "选六" | "六号" => Some(6),
+        _ => None,
+    }
+}
+
+/// Check whether non-empty `StreamingAsr` text contains a digit or close phonetic homophone
+/// corroborating `target_idx` (v6.0.2):
+/// - Rejects unsupported ASR like `"这个"` / `"那个"` when KWS guesses `@第二个` (prevents 19:32 misfire!).
+/// - Allows genuine homophone ASR like `"选医"` corroborating `#1` (`选一`).
+pub fn asr_supports_ordinal_index(asr_text: &str, target_idx: usize) -> bool {
+    let norm = strip_punct_and_space(asr_text);
+    if norm.is_empty() {
+        return false;
+    }
+    let chars: &[char] = match target_idx {
+        0 => &['零', '0', '灵', '铃', '林', '临'],
+        1 => &['一', '1', '医', '衣', '依', '伊', '以', '已', '意', '易', '义', '移', '仪', '宜'],
+        2 => &['二', '2', '两', '儿', '而', '尔', '耳', '饵'],
+        3 => &['三', '3', '山', '散', '伞', '删', '参'],
+        4 => &['四', '4', '是', '事', '试', '市', '室', '世', '似'],
+        5 => &['五', '5', '午', '武', '舞', '无', '吴', '屋', '误', '物'],
+        6 => &['六', '6', '流', '留', '刘', '柳', '陆', '录', '路'],
+        _ => return false,
+    };
+    norm.chars().any(|c| chars.contains(&c))
+}
+
+/// Tolerant ordinal extraction for short utterances (`<= 7` chars) with leading/trailing ASR bleed
+/// (e.g. `个第一个`, `其第一个`, `嗯第一个`, `要第一个`, `啊第二个`, `一号`~`六号`).
+/// Strictly rejects negation/edit phrases and dual-number conflicts (e.g. `第一个还是第二个`).
+fn extract_unique_ordinal(norm: &str) -> Option<usize> {
+    if norm.chars().count() > 7 || has_negation_or_edit_intent(norm) {
+        return None;
+    }
+    const PATTERNS: &[(usize, &[&str])] = &[
+        (0, &["第零个", "第零", "第0个", "第0", "选零", "选0", "零号", "0号"]),
+        (1, &["第一个", "第一", "第1个", "第1", "选一", "选1", "一号", "1号"]),
+        (2, &["第二个", "第二", "第2个", "第2", "选二", "选2", "选两", "二号", "2号", "两号"]),
+        (3, &["第三个", "第三", "第3个", "第3", "选三", "选3", "三号", "3号"]),
+        (4, &["第四个", "第四", "第4个", "第4", "选四", "选4", "四号", "4号"]),
+        (5, &["第五个", "第五", "第5个", "第5", "选五", "选5", "五号", "5号"]),
+        (6, &["第六个", "第六", "第6个", "第6", "选六", "选6", "六号", "6号"]),
+    ];
+    let mut matched_idx: Option<usize> = None;
+    for &(idx, pats) in PATTERNS {
+        if pats.iter().any(|p| norm.contains(p)) {
+            if let Some(prev) = matched_idx {
+                if prev != idx {
+                    return None;
+                }
+            }
+            matched_idx = Some(idx);
+        }
+    }
+    let idx = matched_idx?;
+    // Reject if ANY conflicting digit also appears in the utterance
+    let digits = extract_mentioned_digits(norm);
+    if digits.iter().any(|&d| d != idx) {
+        return None;
+    }
+    Some(idx)
+}
+
+/// True for v6.1 open-bot-window commands (`打开:1`..`打开:6`, `打开:<bot>`, `打开窗口`).
+pub fn is_open_bot_command(kw: &str) -> bool {
+    kw == "打开窗口" || (kw.starts_with("打开:") && kw.len() > "打开:".len())
+}
+
+/// Built-in non-bot UI/control keywords (used to distinguish dynamic KWS bot keywords).
+fn is_builtin_non_bot_command(kw: &str) -> bool {
+    matches!(
+        kw,
+        "关闭"
+            | "取消"
+            | "退出"
+            | "算了"
+            | "关闭窗口"
+            | "取消发送"
+            | "取消操作"
+            | "查看待处理"
+            | "第零个"
+            | "往下翻"
+            | "往上翻"
+            | "下一个"
+            | "上一个"
+            | "重选"
+            | "重说"
+            | "发送"
+            | "发出去"
+            | "确认发送"
+            | "说完了"
+            | "换机器人"
+            | "切换机器人"
+            | "打开窗口"
+            | "其他"
+            | "第一"
+            | "第一个"
+            | "选一"
+            | "第二"
+            | "第二个"
+            | "选二"
+            | "第三"
+            | "第三个"
+            | "选三"
+            | "第四"
+            | "第四个"
+            | "选四"
+            | "第五"
+            | "第五个"
+            | "选五"
+            | "第六"
+            | "第六个"
+            | "选六"
+    )
+}
+
+/// True for direct bot-name selection keywords (deferred to tail_flushed in CommandPalette
+/// so `"打开开发助手"` never prematurely fires `@开发助手` mid-sentence!).
+pub fn is_bot_name_command(kw: &str) -> bool {
+    if kw.is_empty() || is_open_bot_command(kw) || is_builtin_non_bot_command(kw) {
+        return false;
+    }
+    kw.starts_with("机器人:")
+        || matches!(
+            kw,
+            "本机" | "主助理" | "开发助手" | "运维助手" | "研究助手" | "助理"
+        )
+        || !kw.trim().is_empty()
+}
+
+/// Generic example aliases used when a user hasn't customized `keywords_cmd.txt` or in unit tests.
+fn generic_example_aliases() -> &'static [(&'static str, &'static [&'static str])] {
+    &[
+        ("主助理", &["主助理", "assistantbot", "assistant"]),
+        ("开发助手", &["开发助手", "devbot", "研发助手"]),
+        ("运维助手", &["运维助手", "opsbot"]),
+        ("研究助手", &["研究助手", "researchbot"]),
+        ("助理", &["助理"]),
+        ("本机", &["本机", "本机机器人", "笔记本"]),
+    ]
+}
+
+/// Match a unique bot target inside `text` against dynamic `orca bot list` entries first,
+/// falling back to generic example aliases when `bots` is empty.
+/// Longer bot names take priority and are stripped before matching shorter names (so `"主助理"`
+/// never falsely collides with `"助理"`), while genuine dual-bot ambiguity returns `None`.
+fn match_unique_bot_target(text: &str, bots: &[BotEntry]) -> Option<String> {
+    let norm = strip_punct_and_space(text).to_lowercase();
+    if norm.is_empty() {
+        return None;
+    }
+
+    let mut matched: Vec<String> = Vec::new();
+    let mut remaining = norm.clone();
+
+    if !bots.is_empty() {
+        // Sort bots by normalized name length descending so longer names claim substrings first
+        let mut sorted: Vec<&BotEntry> = bots.iter().collect();
+        sorted.sort_by(|a, b| {
+            strip_punct_and_space(&b.name)
+                .chars()
+                .count()
+                .cmp(&strip_punct_and_space(&a.name).chars().count())
+        });
+
+        // Pass 1: Exact bot.name matches ALWAYS take precedence over generic aliases!
+        for bot in &sorted {
+            let b_norm = strip_punct_and_space(&bot.name).to_lowercase();
+            if !b_norm.is_empty() && remaining.contains(&b_norm) {
+                remaining = remaining.replace(&b_norm, "");
+                if !matched.contains(&bot.name) {
+                    matched.push(bot.name.clone());
+                }
+            }
+        }
+
+        // Pass 2: Generic bilingual alias fallback on remaining unmatched text
+        for bot in &sorted {
+            if matched.contains(&bot.name) {
+                continue;
+            }
+            let b_norm = strip_punct_and_space(&bot.name).to_lowercase();
+            for &(canon, aliases) in generic_example_aliases() {
+                if canon == "本机" {
+                    continue;
+                }
+                let bot_is_family = bot.name.eq_ignore_ascii_case(canon)
+                    || aliases.iter().any(|a| b_norm == *a);
+                if bot_is_family {
+                    let mut hit = false;
+                    for &alias in aliases {
+                        if !alias.is_empty() && remaining.contains(alias) {
+                            remaining = remaining.replace(alias, "");
+                            hit = true;
+                            break;
+                        }
+                    }
+                    if hit {
+                        matched.push(bot.name.clone());
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Pass 3: Local-machine alias ("本机" / "笔记本") maps to the local bot if not already matched
+        if remaining.contains("本机") || remaining.contains("笔记本") {
+            if let Some(local_bot) = bots.iter().find(|b| b.server_on.is_none()) {
+                if !matched.contains(&local_bot.name) {
+                    matched.push(local_bot.name.clone());
+                }
+            } else if !matched.iter().any(|m| m == "本机") {
+                matched.push("本机".to_string());
+            }
+        }
+    } else {
+        for &(canon, aliases) in generic_example_aliases() {
+            let mut hit = false;
+            for &alias in aliases {
+                if !alias.is_empty() && remaining.contains(alias) {
+                    remaining = remaining.replace(alias, "");
+                    hit = true;
+                    break;
+                }
+            }
+            if hit && !matched.iter().any(|m| m == canon) {
+                matched.push(canon.to_string());
+            }
+        }
+    }
+
+    if matched.len() == 1 {
+        matched.into_iter().next()
+    } else {
+        None
+    }
+}
+
+/// Map an open-bot action prefix + target (e.g. `打开开发助手的主聊天窗口`, `打开第一个`, `看看研究助手`)
+/// to a canonical `打开:<target>` command. Strictly rejects bare `打开`, negation, and ambiguous dual targets!
+pub fn parse_open_bot_command_with_bots(norm: &str, bots: &[BotEntry]) -> Option<String> {
+    if norm.is_empty() || norm.chars().count() > 24 || has_negation_or_edit_intent(norm) {
+        return None;
+    }
+    // Strip optional polite leading filler ("帮我", "请", "给我", "我要", "我想", "去")
+    let mut s = norm;
+    for filler in &["帮我", "给我", "我要", "我想", "请你", "请", "去"] {
+        if let Some(rest) = s.strip_prefix(filler) {
+            s = rest;
+            break;
+        }
+    }
+    // Require explicit open/view/switch action verb prefix
+    let mut after_verb: Option<&str> = None;
+    for verb in &["切换到", "跳转到", "打开", "查看", "切到", "跳到", "看看", "进入"] {
+        if let Some(rest) = s.strip_prefix(verb) {
+            after_verb = Some(rest);
+            break;
+        }
+    }
+    let rest = after_verb?.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    // Bare "打开窗口" / "打开主聊天窗" has no bot target in CommandPalette -> refuse!
+    if matches!(
+        rest,
+        "窗口" | "聊天窗" | "聊天窗口" | "主聊天窗" | "主聊天窗口" | "主窗口" | "列表" | "一下"
+    ) {
+        return None;
+    }
+
+    // Strip optional trailing window nouns ("的主聊天窗口", "聊天窗", "窗口") before matching
+    let mut target_part = rest;
+    for suf in &[
+        "的主聊天窗口",
+        "的主聊天窗",
+        "主聊天窗口",
+        "主聊天窗",
+        "的聊天窗口",
+        "的聊天窗",
+        "聊天窗口",
+        "聊天窗",
+        "的窗口",
+        "窗口",
+        "的",
+    ] {
+        if let Some(p) = target_part.strip_suffix(suf) {
+            target_part = p;
+            break;
+        }
+    }
+    if target_part.is_empty() {
+        return None;
+    }
+
+    // 1) Match explicit bot name/alias dynamically from `orca bot list` (or generic examples)
+    if let Some(bot_key) = match_unique_bot_target(target_part, bots) {
+        return Some(format!("打开:{}", bot_key));
+    }
+
+    // 2) Match unique ordinal 1..=6 (e.g. "打开第一个", "打开一号", "看看第三个", "打开6号")
+    if let Some(idx) = extract_unique_ordinal(target_part) {
+        return match idx {
+            1 => Some("打开:1".to_string()),
+            2 => Some("打开:2".to_string()),
+            3 => Some("打开:3".to_string()),
+            4 => Some("打开:4".to_string()),
+            5 => Some("打开:5".to_string()),
+            6 => Some("打开:6".to_string()),
+            _ => None, // Never open #0 (Needs-You) as a bot window!
+        };
+    }
+    match target_part {
+        "1" => Some("打开:1".to_string()),
+        "2" => Some("打开:2".to_string()),
+        "3" => Some("打开:3".to_string()),
+        "4" => Some("打开:4".to_string()),
+        "5" => Some("打开:5".to_string()),
+        "6" => Some("打开:6".to_string()),
+        _ => None,
+    }
+}
+
+/// Check whether non-empty `StreamingAsr` text contains an explicit open-window action prefix.
+pub fn has_open_window_prefix(text: &str) -> bool {
+    let norm = strip_punct_and_space(text);
+    if norm.is_empty() || has_negation_or_edit_intent(&norm) {
+        return false;
+    }
+    let mut s = norm.as_str();
+    for filler in &["帮我", "给我", "我要", "我想", "请你", "请", "去"] {
+        if let Some(rest) = s.strip_prefix(filler) {
+            s = rest;
+            break;
+        }
+    }
+    ["切换到", "跳转到", "打开", "查看", "切到", "跳到", "看看", "进入"]
+        .iter()
+        .any(|v| s.starts_with(v))
+}
+
+/// State-scoped command whitelist (P0-2 + v6.0.1 Bug 1 + v6.1 OpenBotWindow):
+/// - Ensures out-of-state keywords are strictly ignored BEFORE consuming cooldown or resetting streams.
+/// - In `listening` / `listening_needs_you_custom`, 2-char `取消 / 关闭 / 退出 / 算了` are STRICTLY
+///   FORBIDDEN to prevent 0.9s flash-exits on WeType chime or speech like "帮我取消会议"!
+///   Only unambiguous 4-char escape phrases (`关闭窗口 / 取消发送 / 取消操作 / 切换机器人`) are allowed.
+pub fn is_command_allowed_in_state(kw: &str, state: &str) -> bool {
+    if matches!(kw, "关闭窗口" | "取消发送" | "取消操作") {
+        return matches!(
+            state,
+            "command_palette"
+                | "listening"
+                | "listening_needs_you_custom"
+                | "choosing_bot"
+                | "preview_confirm"
+                | "reviewing_needs_you"
+                | "confirming_needs_you_reply"
+        );
+    }
+    if matches!(kw, "关闭" | "取消" | "退出" | "算了") {
+        return matches!(
+            state,
+            "command_palette"
+                | "choosing_bot"
+                | "preview_confirm"
+                | "reviewing_needs_you"
+                | "confirming_needs_you_reply"
+        );
+    }
+    match state {
+        "command_palette" => {
+            is_open_bot_command(kw)
+                || is_bot_name_command(kw)
+                || matches!(
+                    kw,
+                    "查看待处理"
+                        | "第零个"
+                        | "其他"
+                        | "第一"
+                        | "第一个"
+                        | "选一"
+                        | "第二"
+                        | "第二个"
+                        | "选二"
+                        | "第三"
+                        | "第三个"
+                        | "选三"
+                        | "第四"
+                        | "第四个"
+                        | "选四"
+                        | "第五"
+                        | "第五个"
+                        | "选五"
+                        | "第六"
+                        | "第六个"
+                        | "选六"
+                )
+        }
+        "choosing_bot" => {
+            is_bot_name_command(kw)
+                || matches!(
+                    kw,
+                    "查看待处理"
+                        | "第零个"
+                        | "重说"
+                        | "其他"
+                        | "第一"
+                        | "第一个"
+                        | "选一"
+                        | "第二"
+                        | "第二个"
+                        | "选二"
+                        | "第三"
+                        | "第三个"
+                        | "选三"
+                        | "第四"
+                        | "第四个"
+                        | "选四"
+                        | "第五"
+                        | "第五个"
+                        | "选五"
+                        | "第六"
+                        | "第六个"
+                        | "选六"
+                )
+        }
+        "preview_confirm" => matches!(
+            kw,
+            "查看待处理" | "第零个" | "发送" | "发出去" | "确认发送" | "换机器人" | "切换机器人" | "重选" | "重说" | "打开窗口"
+        ),
+        "toast" => matches!(kw, "打开窗口" | "关闭" | "关闭窗口"),
+        "reviewing_needs_you" => matches!(
+            kw,
+            "下一个"
+                | "上一个"
+                | "往下翻"
+                | "往上翻"
+                | "其他"
+                | "第一"
+                | "第一个"
+                | "选一"
+                | "第二"
+                | "第二个"
+                | "选二"
+                | "第三"
+                | "第三个"
+                | "选三"
+                | "第四"
+                | "第四个"
+                | "选四"
+                | "第五"
+                | "第五个"
+                | "选五"
+                | "第六"
+                | "第六个"
+                | "选六"
+        ),
+        "confirming_needs_you_reply" => matches!(
+            kw,
+            "发送" | "发出去" | "确认发送" | "重选" | "上一个" | "换机器人" | "切换机器人" | "重说"
+        ),
+        "listening" => matches!(
+            kw,
+            "查看待处理"
+                | "切换机器人"
+                | "发出去"
+                | "确认发送"
+                | "说完了"
+        ),
+        "listening_needs_you_custom" => matches!(kw, "发出去" | "确认发送" | "说完了"),
+        _ => false,
+    }
+}
+
+/// v6.0 Natural Spoken Command Parser for interactive card states.
+/// MUST ONLY be invoked on finalized utterances (`is_ep || tail_flushed`), NEVER on unstable partials
+/// (prevents "确认一下" premature send; bare "确认" is explicitly disallowed as "发送"!).
+pub fn parse_spoken_card_command(text: &str, state: &str) -> Option<String> {
+    parse_spoken_card_command_with_bots(text, state, &[])
+}
+
+pub fn parse_spoken_card_command_with_bots(
+    text: &str,
+    state: &str,
+    bots: &[BotEntry],
+) -> Option<String> {
+    let norm = strip_punct_and_space(text);
+    let max_len = if state == "command_palette" { 24 } else { 16 };
+    if norm.is_empty() || norm.chars().count() > max_len {
+        return None;
+    }
+
+    // 0) Open-bot-window intent (v6.1):
+    // - Check Needs-You intent FIRST so "查看待处理 / 看看需要我的" never collides with open-bot!
+    // - In CommandPalette: "打开/查看/切到/看看 + <bot|ordinal>" -> OpenBotWindow (NEVER start WeType!)
+    // - In PreviewConfirm / Toast: "打开窗口 / 打开聊天窗 / 看回复" -> Open active/just-sent bot window!
+    if state == "command_palette" && !is_check_needs_you_intent(&norm) {
+        if has_open_window_prefix(&norm) {
+            return parse_open_bot_command_with_bots(&norm, bots);
+        }
+        if let Some(open_cmd) = parse_open_bot_command_with_bots(&norm, bots) {
+            return Some(open_cmd);
+        }
+    }
+    // Also reject negated open-bot phrases ("不要打开/查看/切换到/进入...") in CommandPalette
+    if state == "command_palette"
+        && has_negation_or_edit_intent(&norm)
+        && (norm.contains("打开")
+            || norm.contains("看看")
+            || norm.contains("查看")
+            || norm.contains("切到")
+            || norm.contains("切换到")
+            || norm.contains("跳到")
+            || norm.contains("跳转到")
+            || norm.contains("进入"))
+    {
+        return None;
+    }
+    if matches!(state, "preview_confirm" | "toast")
+        && !has_negation_or_edit_intent(&norm)
+        && matches!(
+            norm.as_str(),
+            "打开窗口"
+                | "打开聊天窗"
+                | "打开聊天窗口"
+                | "打开主聊天窗"
+                | "打开主聊天窗口"
+                | "打开主窗口"
+                | "打开对话"
+                | "去看回复"
+                | "看回复"
+                | "去看看"
+        )
+    {
+        return Some("打开窗口".to_string());
+    }
+
+    // 1) Close / Cancel / Exit (any interactive card)
+    const CLOSE_EXACT: &[&str] = &[
+        "关闭", "关掉", "关了吧", "关掉吧", "关闭窗口", "退出", "退出来", "退出吧", "取消",
+        "取消操作", "算了", "不用了", "隐藏", "收起", "先关闭", "先取消", "先退出",
+    ];
+    if CLOSE_EXACT
+        .iter()
+        .any(|w| norm == *w || norm.ends_with(w))
+        && norm.chars().count() <= 8
+    {
+        return is_command_allowed_in_state("关闭", state).then(|| "关闭".to_string());
+    }
+
+    // 2) Needs-You check
+    if matches!(state, "command_palette" | "choosing_bot" | "preview_confirm")
+        && (is_check_needs_you_intent(&norm)
+            || matches!(
+                norm.as_str(),
+                "第零" | "第零个" | "选零" | "选0" | "零" | "0"
+            ))
+    {
+        return Some("查看待处理".to_string());
+    }
+
+    // 3) ReviewingNeedsYou navigation & scroll
+    if state == "reviewing_needs_you" {
+        if matches!(
+            norm.as_str(),
+            "下一个"
+                | "下一条"
+                | "看下一个"
+                | "看下一条"
+                | "换下一个"
+                | "换下一条"
+                | "下个"
+                | "下条"
+                | "下一个任务"
+        ) {
+            return Some("下一个".to_string());
+        }
+        if matches!(
+            norm.as_str(),
+            "上一个"
+                | "上一条"
+                | "看上一个"
+                | "看上一条"
+                | "回上一个"
+                | "回上一条"
+                | "上个"
+                | "上条"
+                | "上一个任务"
+        ) {
+            return Some("上一个".to_string());
+        }
+        if matches!(
+            norm.as_str(),
+            "往下翻" | "向下翻" | "往下滚" | "向下滚动" | "往下滚动" | "翻页" | "下一页" | "往下看"
+        ) {
+            return Some("往下翻".to_string());
+        }
+        if matches!(
+            norm.as_str(),
+            "往上翻" | "向上翻" | "往上滚" | "向上滚动" | "往上滚动" | "上一页" | "往上看"
+        ) {
+            return Some("往上翻".to_string());
+        }
+    }
+
+    // 4) ConfirmingNeedsYouReply / PreviewConfirm actions (STRICT: bare "确认" NEVER sends!)
+    if matches!(state, "confirming_needs_you_reply" | "preview_confirm") {
+        if !has_negation_or_edit_intent(&norm) && norm.chars().count() <= 8 {
+            const CONFIRM_SEND_CORES: &[&str] = &[
+                "确认发送", "确定发送", "确认回复", "确定回复", "确认提交",
+            ];
+            if CONFIRM_SEND_CORES.iter().any(|c| norm.contains(c)) {
+                return Some("确认发送".to_string());
+            }
+        }
+        if matches!(
+            norm.as_str(),
+            "发送" | "发出去" | "发吧" | "好的发吧" | "发送吧" | "直接发" | "回复吧"
+        ) {
+            return Some("发送".to_string());
+        }
+        if matches!(
+            norm.as_str(),
+            "重选" | "重新选" | "换一个" | "返回选项" | "上一个"
+        ) {
+            return Some("重选".to_string());
+        }
+        if matches!(norm.as_str(), "换机器人" | "切换机器人" | "选机器人") {
+            return Some("换机器人".to_string());
+        }
+        if matches!(norm.as_str(), "重说" | "重新说" | "重录") {
+            return Some("重说".to_string());
+        }
+    }
+
+    // 5) Option / Bot index selection (CommandPalette / ChoosingBot / ReviewingNeedsYou)
+    // Tolerant against 1-2 leading/trailing noise chars (e.g. "个第一个", "其第一个", "嗯第一个", "啊第二个")
+    // while strictly rejecting dual-number conflicts ("第一个还是第二个") and negation ("别选第一个").
+    if matches!(
+        state,
+        "command_palette" | "choosing_bot" | "reviewing_needs_you"
+    ) {
+        if matches!(
+            norm.as_str(),
+            "其他" | "其它" | "选其他" | "自己说" | "手动输入" | "自定义"
+        ) {
+            return Some("其他".to_string());
+        }
+        if let Some(idx) = extract_unique_ordinal(&norm) {
+            return match idx {
+                0 if matches!(state, "command_palette" | "choosing_bot") => {
+                    Some("查看待处理".to_string())
+                }
+                1 => Some("第一个".to_string()),
+                2 => Some("第二个".to_string()),
+                3 => Some("第三个".to_string()),
+                4 => Some("第四个".to_string()),
+                5 => Some("第五个".to_string()),
+                6 => Some("第六个".to_string()),
+                _ => None,
+            };
+        }
+        match norm.as_str() {
+            "1" => return Some("第一个".to_string()),
+            "2" => return Some("第二个".to_string()),
+            "3" => return Some("第三个".to_string()),
+            "4" => return Some("第四个".to_string()),
+            "5" => return Some("第五个".to_string()),
+            "6" => return Some("第六个".to_string()),
+            _ => {}
+        }
+    }
+
+    // 6) Direct bot name selection in CommandPalette / ChoosingBot (P1-2: strict negation & dual-bot conflict guard)
+    if matches!(state, "command_palette" | "choosing_bot") {
+        if matches!(norm.as_str(), "重说" | "重新说" | "重录") && state == "choosing_bot" {
+            return Some("重说".to_string());
+        }
+        if has_negation_or_edit_intent(&norm) {
+            return None;
+        }
+        if let Some(bot_key) = match_unique_bot_target(&norm, bots) {
+            return Some(bot_key);
+        }
+    }
+
+    None
+}
