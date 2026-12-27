@@ -105,7 +105,15 @@ namespace OrcaVoiceV5 {
         /// <summary>The empty search box shows exactly 「搜索」 (after its magnifier) at the top left. Anything else is not a search box.</summary>
         internal static ScreenLine FindSearchBox(IEnumerable<ScreenLine> lines) {
             var hits = lines.Where(l => InSearchZone(l) && BoxTexts(l).Contains(SearchLabel)).ToList();
-            return hits.Count == 1 ? hits[0] : null;
+            // The same label may be read twice with different magnifier characters, once slightly displaced.
+            // The first reading comes from the exact row picture. Two separate labels are still refused.
+            return hits.Count > 0 && hits.All(h => Near(hits[0], h, 1.5)) ? hits[0] : null;
+        }
+
+        /// <summary>Overlapping horizontally and at most `reach` text heights apart.</summary>
+        private static bool Near(ScreenLine a, ScreenLine b, double reach) {
+            return Math.Abs(a.CenterY - b.CenterY) < Math.Max(a.H, b.H) * reach
+                && Math.Min(a.Right, b.Right) - Math.Max(a.X, b.X) > 0.5 * Math.Min(a.W, b.W);
         }
 
         private static bool InSearchZone(ScreenLine l) {
@@ -213,23 +221,26 @@ namespace OrcaVoiceV5 {
                 + " target_under=[" + string.Join(",", seen) + "]";
         }
 
-        /// <summary>The header of the chat pane equals the name (a group may add its member count).</summary>
+        /// <summary>
+        /// The header of the chat pane equals the name (a group may add its member count). It sits on the
+        /// line of the search box (measured: 0.14 text heights apart or less). A share of the window height
+        /// would reach into the messages of a tall window, where a speaker may have the same name. Above the
+        /// header is only the window frame, so a reading that was placed too high may still count.
+        /// </summary>
         internal static bool TitleMatches(IEnumerable<ScreenLine> lines, ScreenLine box, string name) {
             string key = Normalize(name);
-            double left = box.X + 3 * box.W;
-            return lines.Any(l => l.X >= left && l.X <= 0.9 && l.CenterY <= 0.12 && SameNameOrGroup(l, key));
+            double left = box.X + 3 * box.W, lowest = box.CenterY + box.H, highest = box.CenterY - 2 * box.H;
+            return lines.Any(l => l.X >= left && l.X <= 0.9 && l.CenterY >= highest && l.CenterY <= lowest && SameNameOrGroup(l, key));
         }
 
         /// <summary>
         /// Adds the readings of `extra` to the lines they overlap; new places become new lines. OCR may place
-        /// a short text up to a line too low, so equal text that close is the same line; real rows are
+        /// a short text up to a line too low or too high, so equal text that close is the same line; real rows are
         /// about three text heights apart.
         /// </summary>
         internal static List<ScreenLine> Merge(List<ScreenLine> lines, IEnumerable<ScreenLine> extra) {
             foreach (var e in extra) {
-                Func<ScreenLine, double, bool> near = (l, reach) => Math.Abs(l.CenterY - e.CenterY) < Math.Max(l.H, e.H) * reach
-                    && Math.Min(l.Right, e.Right) - Math.Max(l.X, e.X) > 0.5 * Math.Min(l.W, e.W);
-                var same = lines.FirstOrDefault(l => near(l, 0.6)) ?? lines.FirstOrDefault(l => near(l, 1.5) && e.Texts.Any(t => IsName(l, t)));
+                var same = lines.FirstOrDefault(l => Near(l, e, 0.6)) ?? lines.FirstOrDefault(l => Near(l, e, 1.5) && e.Texts.Any(t => IsName(l, t)));
                 if (same == null) lines.Add(e);
                 else foreach (string t in e.Texts) same.Text = t;
             }

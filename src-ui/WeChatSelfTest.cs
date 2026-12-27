@@ -129,6 +129,11 @@ namespace OrcaVoiceV5 {
                 Expect(text == "rows=6 headers=[搜索网络结果-,联系人+,聊天记录-] target_seen=True target_under=[聊天记录-]", text);
             });
             Case("dropdown: place, conversion and chat title as measured on Weixin 4.2", DropdownGeometry);
+            Case("flow: a speaker with the wanted name in the open group is not the chat title", () => {
+                var f = new FakeWeChat { Title = "示例研发群（12）", Speaker = "张三", Results = { "联系人", "张三" }, OpensInstead = "示例研发群（12）" };
+                Expect(f.Open("张三") == "title_unverified" && f.Log.EndsWith("click:张三", StringComparison.Ordinal), f.Status + f.Log);
+            });
+            Case("ocr: names at the top of the messages are not the chat title, in tall windows too", OcrSpeakerIsNoTitle);
             Case("ocr: separate results window with web results first", OcrReadsDropdown);
             Case("ocr: finds the search box and section rows at the drawn place", OcrFindsDrawnText);
             Report.AppendLine(_failed == 0 ? "PASS" : "FAIL " + _failed);
@@ -261,6 +266,40 @@ namespace OrcaVoiceV5 {
             }
         }
 
+        private static void OcrSpeakerIsNoTitle() {
+            var box = RealBox();
+            // 0.076 is the line of the search box, 0.095 the nearest place below the header, 0.12 the old limit.
+            foreach (double centre in new[] { 0.095, 0.1, 0.11, 0.12 }) {
+                var line = new ScreenLine { Text = "张三", X = 0.3, Y = centre - 0.0084, W = 0.03, H = 0.0168 };
+                Expect(!WeChatSearchLogic.TitleMatches(new[] { line }, box, "张三"), "speaker at " + centre);
+            }
+            var again = RealBox();
+            again.Texts[0] = "Q搜索";
+            again.Y -= 0.9 * again.H;
+            Expect(WeChatSearchLogic.FindSearchBox(new[] { box, again }) == box, "one label read twice");
+            again.Y = 0.12;
+            Expect(WeChatSearchLogic.FindSearchBox(new[] { box, again }) == null, "two labels taken for one");
+            foreach (double k in new[] { 1.0, 1.5 }) {
+                foreach (int height in new[] { 733, 1019, 1392 }) {
+                    int read = 0;
+                    foreach (int y in new[] { 64, 76, 96, 110 }) {
+                        string tag = " scale=" + k + " height=" + height + " y=" + y;
+                        using (var image = Draw(k, false, "示例研发群(12)", "搜索", new[] { "李四" }, false, true, height, "张三", y)) {
+                            var top = WeChatLiveSurface.ReadTop(image, k, "张三");
+                            var found = WeChatSearchLogic.FindSearchBox(top);
+                            Expect(found != null, "no search box" + tag + " saw " + Seen(top));
+                            if (found == null) continue;
+                            if (top.Any(l => WeChatSearchLogic.IsName(l, "张三"))) read++;
+                            Expect(!WeChatSearchLogic.TitleMatches(top, found, "张三"), "speaker taken for the title" + tag);
+                            Expect(WeChatSearchLogic.TitleMatches(WeChatLiveSurface.ReadTop(image, k, "示例研发群"), found, "示例研发群"), "title lost" + tag);
+                        }
+                    }
+                    // Otherwise the check above would prove nothing.
+                    Expect(read > 0, "speaker never read, scale=" + k + " height=" + height);
+                }
+            }
+        }
+
         private static string Seen(IEnumerable<ScreenLine> lines) { return string.Join("|", lines.Select(l => string.Join("/", l.Texts))); }
 
         private static readonly string[] Names = {
@@ -268,8 +307,9 @@ namespace OrcaVoiceV5 {
         };
 
         /// <summary>Draws a WeChat-like window: search box, avatars, names, previews, times and a chat title.</summary>
-        private static Bitmap Draw(double k, bool dark, string title, string boxText, IEnumerable<string> rows, bool results, bool magnifier = false) {
-            var image = new Bitmap((int)(948 * k), (int)(733 * k));
+        private static Bitmap Draw(double k, bool dark, string title, string boxText, IEnumerable<string> rows, bool results, bool magnifier = false,
+            int height = 733, string speaker = "", int speakerY = 0) {
+            var image = new Bitmap((int)(948 * k), (int)(height * k));
             Color side = dark ? Color.FromArgb(38, 38, 38) : Color.FromArgb(237, 237, 237);
             Color pane = dark ? Color.FromArgb(25, 25, 25) : Color.FromArgb(245, 245, 245);
             using (var g = Graphics.FromImage(image))
@@ -289,6 +329,7 @@ namespace OrcaVoiceV5 {
                     }
                 }
                 g.DrawString(title, name, ink, (float)(330 * k), (float)(36 * k));
+                g.DrawString(speaker, small, pale, (float)(374 * k), (float)(speakerY * k));
                 double y = 78;
                 foreach (string row in rows) {
                     if (row.StartsWith("#", StringComparison.Ordinal)) {
@@ -372,7 +413,7 @@ namespace OrcaVoiceV5 {
         private sealed class FakeWeChat : IWeChatSurface {
             internal readonly List<string> Sessions = new List<string>();
             internal readonly List<string> Results = new List<string>();
-            internal string BoxLabel = "搜索", BoxPrefix = "", Title = "文件传输助手", OpensInstead;
+            internal string BoxLabel = "搜索", BoxPrefix = "", Title = "文件传输助手", OpensInstead, Speaker;
             internal bool CursorOk = true, PasteWorks = true, BackupWorks = true, CancelWorks = true, Moving, RowCovered;
             internal string Status = "", Message = "";
             private readonly List<string> _log = new List<string>();
@@ -398,7 +439,9 @@ namespace OrcaVoiceV5 {
             }
 
             public List<ScreenLine> ReadTop(string name) {
-                return new List<ScreenLine> { Line(_typed != null ? BoxPrefix + _typed : BoxLabel, 0.092, 0.068), Line(Title, 0.2678, 0.064) };
+                var top = new List<ScreenLine> { Line(_typed != null ? BoxPrefix + _typed : BoxLabel, 0.092, 0.068), Line(Title, 0.2678, 0.064) };
+                if (Speaker != null) top.Add(Line(Speaker, 0.3, 0.1));
+                return top;
             }
 
             public List<ScreenLine> ReadLeft(ScreenLine box, string name, bool results) {
