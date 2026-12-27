@@ -120,6 +120,20 @@ pub fn find_spec_by_slug(slug: &str) -> Option<&'static CmdEnrollSpec> {
     CMD_ENROLL_SPECS.iter().find(|s| s.slug == slug)
 }
 
+/// v6.1.3 Calibrated effective DTW threshold based on 12x12 personal template matrix:
+/// - Ordinals (`ord1..6`): tightly capped at `0.36` (inter-class floor `0.302` between ord5/ord6).
+/// - Single-char scroll (`scroll_up`/`scroll_down`): `0.40` (inter-class distance `0.479`, others `>= 0.647`).
+/// - Non-ordinal control (`scroll_bottom`/`switch_bot`/`send`/`close`): `0.42` (inter-class floor `>= 0.521`).
+///
+/// Dynamically lifts older saved thresholds without modifying any user template on disk!
+pub fn effective_threshold_for_slug(slug: &str, saved_thr: f32) -> f32 {
+    match slug {
+        "ord1" | "ord2" | "ord3" | "ord4" | "ord5" | "ord6" => saved_thr.clamp(0.24, 0.36),
+        "scroll_up" | "scroll_down" => saved_thr.clamp(0.40, 0.42),
+        _ => saved_thr.clamp(0.42, 0.44),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CmdTakeTemplate {
     pub wav_file: String,
@@ -283,7 +297,7 @@ impl CommandEnrollmentProfile {
             frames,
         });
 
-        let base_thr = if spec.single_char { 0.32 } else { 0.36 };
+        let base_thr = effective_threshold_for_slug(spec.slug, 0.36);
         if entry.takes.len() >= 2 {
             let sim = dtw_cosine_similarity(&entry.takes[0].frames, &entry.takes[1].frames);
             let self_dist = (1.0 - sim).clamp(0.0, 2.0);
@@ -423,7 +437,8 @@ impl CommandEnrollmentProfile {
                 }
             }
             if best_entry_dist < 1.99 {
-                scored.push((entry.canonical_cmd.clone(), best_entry_dist, entry.threshold));
+                let eff_thr = effective_threshold_for_slug(&entry.slug, entry.threshold);
+                scored.push((entry.canonical_cmd.clone(), best_entry_dist, eff_thr));
             }
         }
 

@@ -4,6 +4,10 @@ use crate::orca_cli::BotEntry;
 /// Shared negation / modification / ambiguity blockers (v6.0.1).
 pub fn has_negation_or_edit_intent(text: &str) -> bool {
     let norm = strip_punct_and_space(text);
+    // v6.1.3: Isolated single char ("不"/"别") from ASR mishearing NEVER counts as a negation sentence!
+    if norm.chars().count() <= 1 {
+        return false;
+    }
     const BLOCKERS: &[&str] = &[
         "之前", "先别", "不要", "别发", "不发", "改一下", "改改", "修改", "等一下", "等会",
         "等等", "慢点", "先看", "确认一下", "检查一下", "不是", "不对", "取消", "算了", "重新",
@@ -613,13 +617,13 @@ pub fn parse_spoken_card_command_with_bots(
         if norm.chars().count() <= 5 {
             if matches!(
                 norm.as_str(),
-                "到底部" | "滚到底部" | "回底部" | "最底部" | "最下面" | "到底"
+                "到底部" | "滚到底部" | "回底部" | "最底部" | "最下面" | "到底" | "底部"
             ) {
                 return Some("滚到底部".to_string());
             }
             if matches!(
                 norm.as_str(),
-                "到顶部" | "滚到顶部" | "回顶部" | "最顶部" | "最上面" | "到顶"
+                "到顶部" | "滚到顶部" | "回顶部" | "最顶部" | "最上面" | "到顶" | "顶部"
             ) {
                 return Some("滚到顶部".to_string());
             }
@@ -712,7 +716,7 @@ pub fn parse_spoken_card_command_with_bots(
         if state == "command_palette" && !has_negation_or_edit_intent(&norm) {
             if matches!(
                 norm.as_str(),
-                "往下滚"
+                "下" | "往下滚"
                     | "向下滚"
                     | "往下滚动"
                     | "向下滚动"
@@ -733,7 +737,7 @@ pub fn parse_spoken_card_command_with_bots(
             }
             if matches!(
                 norm.as_str(),
-                "往上滚"
+                "上" | "往上滚"
                     | "向上滚"
                     | "网上滚"
                     | "往上滚动"
@@ -754,10 +758,10 @@ pub fn parse_spoken_card_command_with_bots(
                 return Some("往上滚".to_string());
             }
             if norm.chars().count() <= 5 {
-                if matches!(norm.as_str(), "到底部" | "滚到底部" | "回底部") {
+                if matches!(norm.as_str(), "到底部" | "滚到底部" | "回底部" | "到底" | "底部") {
                     return Some("滚到底部".to_string());
                 }
-                if matches!(norm.as_str(), "到顶部" | "滚到顶部" | "回顶部") {
+                if matches!(norm.as_str(), "到顶部" | "滚到顶部" | "回顶部" | "到顶" | "顶部") {
                     return Some("滚到顶部".to_string());
                 }
             }

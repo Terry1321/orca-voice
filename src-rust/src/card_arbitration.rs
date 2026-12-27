@@ -96,7 +96,7 @@ pub fn arbitrate_card_final_command_v612(
     pending_switch_kws: Option<&str>,
     state_str: &str,
 ) -> CardArbitrationOutcome {
-    arbitrate_card_final_command_v612_with_bots(
+    arbitrate_card_final_command_v613(
         asr_text,
         pending_ordinal_kws,
         pending_bot_kws,
@@ -104,13 +104,14 @@ pub fn arbitrate_card_final_command_v612(
         pending_scroll_kws,
         pending_reply_kws,
         pending_switch_kws,
+        None,
         state_str,
-        &[],
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-pub fn arbitrate_card_final_command_v612_with_bots(
+pub fn arbitrate_card_final_command_v613(
     asr_text: &str,
     pending_ordinal_kws: &[String],
     pending_bot_kws: &[String],
@@ -118,6 +119,33 @@ pub fn arbitrate_card_final_command_v612_with_bots(
     pending_scroll_kws: Option<&str>,
     pending_reply_kws: Option<&str>,
     pending_switch_kws: Option<&str>,
+    pending_close_kws: Option<&str>,
+    state_str: &str,
+) -> CardArbitrationOutcome {
+    arbitrate_card_final_command_v613_with_bots(
+        asr_text,
+        pending_ordinal_kws,
+        pending_bot_kws,
+        pending_send_kws,
+        pending_scroll_kws,
+        pending_reply_kws,
+        pending_switch_kws,
+        pending_close_kws,
+        state_str,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn arbitrate_card_final_command_v613_with_bots(
+    asr_text: &str,
+    pending_ordinal_kws: &[String],
+    pending_bot_kws: &[String],
+    pending_send_kws: Option<&str>,
+    pending_scroll_kws: Option<&str>,
+    pending_reply_kws: Option<&str>,
+    pending_switch_kws: Option<&str>,
+    pending_close_kws: Option<&str>,
     state_str: &str,
     bots: &[BotEntry],
 ) -> CardArbitrationOutcome {
@@ -349,6 +377,32 @@ pub fn arbitrate_card_final_command_v612_with_bots(
                 "切换机器人".to_string(),
                 "kws_switch_tail_verified",
             );
+        }
+    }
+
+    // v6.1.3: Deferred 2-char close KWS in reading states ("算了"/"退出"/"取消"):
+    // - "算了" STRICTLY requires explicit ASR corroboration (prevents false exit on empty/unrelated ASR!)
+    // - "退出"/"取消" require short ASR (<= 6 chars) without open-window prefix and with corroboration when non-empty.
+    if let Some(ckw) = pending_close_kws {
+        let norm = crate::llama::strip_punct_and_space(asr_text);
+        let norm_len = norm.chars().count();
+        if is_command_allowed_in_state(ckw, state_str)
+            && norm_len <= 6
+            && !has_open_window_prefix(asr_text)
+        {
+            let asr_corroborates = norm.contains('算')
+                || norm.contains('关')
+                || norm.contains('退')
+                || norm.contains('取')
+                || norm.contains('消');
+            let accepted = if ckw == "算了" {
+                asr_corroborates
+            } else {
+                norm_len == 0 || asr_corroborates
+            };
+            if accepted {
+                return CardArbitrationOutcome::Command(ckw.to_string(), "kws_close_tail_verified");
+            }
         }
     }
 

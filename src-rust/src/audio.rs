@@ -116,8 +116,8 @@ impl ResamplerTo16k {
             let mut idx = 0usize;
             while idx + 21 <= self.prev_mono.len() {
                 let mut y = 0.0f32;
-                for k in 0..21 {
-                    y += self.prev_mono[idx + k] * fir[k];
+                for (k, &coef) in fir.iter().enumerate() {
+                    y += self.prev_mono[idx + k] * coef;
                 }
                 out_16k.push(y);
                 idx += 3;
@@ -325,10 +325,10 @@ impl SmoothHoldAgc {
         };
         let t = self.frame_idx as f32 * 0.34;
         let weights: [f32; 7] = [0.55, 0.78, 0.94, 1.0, 0.92, 0.76, 0.54];
-        for i in 0..7 {
+        for (i, (bar, &w)) in self.bar_smooth.iter_mut().zip(weights.iter()).enumerate() {
             let wave = 0.70 + 0.30 * (t + i as f32 * 0.85).sin();
-            let target = (0.08 + norm_level * weights[i] * wave * 0.92).clamp(0.08, 1.0);
-            self.bar_smooth[i] = self.bar_smooth[i] * 0.45 + target * 0.55;
+            let target = (0.08 + norm_level * w * wave * 0.92).clamp(0.08, 1.0);
+            *bar = *bar * 0.45 + target * 0.55;
         }
 
         let stats = AudioChunkStats {

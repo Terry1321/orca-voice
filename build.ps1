@@ -54,7 +54,12 @@ if (-not $SkipRust) {
         Pop-Location
     }
 
-    $coreSrc = Join-Path $rustDir "target\$profile\orcavoice-core.exe"
+    $targetBase = if (-not [string]::IsNullOrWhiteSpace($env:CARGO_TARGET_DIR)) {
+        $env:CARGO_TARGET_DIR
+    } else {
+        Join-Path $rustDir "target"
+    }
+    $coreSrc = Join-Path $targetBase "$profile\orcavoice-core.exe"
     $coreDst = Join-Path $OutputDir "orcavoice-core.exe"
     Copy-Item -Force $coreSrc $coreDst
     $coreKb = [math]::Round((Get-Item $coreDst).Length / 1KB, 1)
@@ -136,4 +141,4 @@ if (-not $SkipUi) {
     Write-Host "  -> UI OK: $uiDst ($uiKb KB)" -ForegroundColor Green
 }
 
-Write-Host "`nOrcaVoice v6.1.2 build complete: $OutputDir" -ForegroundColor Green
+Write-Host "`nOrcaVoice v6.1.3 build complete: $OutputDir" -ForegroundColor Green

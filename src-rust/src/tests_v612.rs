@@ -134,9 +134,28 @@ fn ce_v612_1_minimal_scroll_and_top_bottom_with_needs_you_disambiguation() {
         Some("下一个")
     );
 
-    // CommandPalette MUST NOT trigger on bare single-char 上 / 下!
-    assert_eq!(parse_spoken_card_command("上", "command_palette"), None);
-    assert_eq!(parse_spoken_card_command("下", "command_palette"), None);
+    // v6.1.3: CommandPalette allows direct 上/下/底部/顶部 (protected by peak_rms >= 0.0012 in pipeline),
+    // while choosing_bot / choosing_bot_to_open / preview_confirm STRICTLY reject bare 上 / 下!
+    assert_eq!(
+        parse_spoken_card_command("上", "command_palette").as_deref(),
+        Some("往上滚")
+    );
+    assert_eq!(
+        parse_spoken_card_command("下", "command_palette").as_deref(),
+        Some("往下滚")
+    );
+    assert_eq!(
+        parse_spoken_card_command("底部", "command_palette").as_deref(),
+        Some("滚到底部")
+    );
+    assert_eq!(
+        parse_spoken_card_command("顶部", "command_palette").as_deref(),
+        Some("滚到顶部")
+    );
+    for blocked_st in &["choosing_bot", "choosing_bot_to_open", "preview_confirm"] {
+        assert_eq!(parse_spoken_card_command("上", blocked_st), None);
+        assert_eq!(parse_spoken_card_command("下", blocked_st), None);
+    }
 
     // Natural switch/open phrasing with leading filler ("换到开发助手" / "我打开主助理的窗口")
     assert_eq!(
@@ -503,6 +522,114 @@ fn ce_v612_gate_a_r1_p2_dtw_depth_guards_and_wav_slot_rotation() {
         "P2-2 FAIL: orphan ord1 WAV left after clear_command: {:?}",
         ord1_wavs_left
     );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+/// v6.1.3 regression tests:
+/// 1) Isolated 1-char "不"/"别" NEVER blocks personal DTW, while >=2-char negation still blocks.
+/// 2) Personal DTW rescues ASR mishearings ("花楼底铺", "步", "不", "网上") with calibrated 12x12 thresholds.
+/// 3) Reading-state 2-char KWS "算了" strictly requires ASR corroboration (prevents false exit!).
+/// 4) Exact 2-char "底部" / "顶部" match across reading_orca_chat, reviewing_needs_you, and command_palette.
+#[test]
+fn ce_v613_isolated_bu_dtw_rescue_reading_suanle_guard_and_bottom_top() {
+    use crate::audio_pipeline::{arbitrate_card_final_command_v613, CardArbitrationOutcome};
+    use crate::cmd_enrollment::effective_threshold_for_slug;
+    use crate::command_parser::has_negation_or_edit_intent;
+
+    // 1) Isolated single char "不"/"别" is NOT a negation sentence; >=2-char negation remains blocked
+    assert!(!has_negation_or_edit_intent("不"));
+    assert!(!has_negation_or_edit_intent("别"));
+    assert!(has_negation_or_edit_intent("不要"));
+    assert!(has_negation_or_edit_intent("不上"));
+    assert!(has_negation_or_edit_intent("别下"));
+    assert!(has_negation_or_edit_intent("不要到底"));
+
+    // 2) Calibrated thresholds from 12x12 matrix
+    assert!((effective_threshold_for_slug("ord1", 0.36) - 0.36).abs() < 1e-5);
+    assert!((effective_threshold_for_slug("scroll_up", 0.32) - 0.40).abs() < 1e-5);
+    assert!((effective_threshold_for_slug("scroll_down", 0.32) - 0.40).abs() < 1e-5);
+    assert!((effective_threshold_for_slug("scroll_bottom", 0.36) - 0.42).abs() < 1e-5);
+    assert!((effective_threshold_for_slug("switch_bot", 0.36) - 0.42).abs() < 1e-5);
+
+    // 3) Personal DTW rescues ASR mishearings ("不", "步", "花楼底铺", "网上")
+    let tmp_dir =
+        std::env::temp_dir().join(format!("orcavoice_v613_dtw_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let mut prof = CommandEnrollmentProfile::default();
+    let sample_bottom = synth_tone_pattern(&[(310.0, 0.16), (620.0, 0.16), (930.0, 0.16)], 0.12);
+    let sample_up = synth_tone_pattern(&[(680.0, 0.22)], 0.12);
+    prof.record_take(&tmp_dir, "scroll_bottom", &sample_bottom)
+        .unwrap();
+    prof.record_take(&tmp_dir, "scroll_up", &sample_up).unwrap();
+
+    for misheard in &["不", "步", "花楼底铺"] {
+        let ev = prof.match_utterance(&sample_bottom, "reading_orca_chat", misheard, false);
+        assert!(
+            ev.accepted && ev.best_cmd.as_deref() == Some("滚到底部"),
+            "v6.1.3 FAIL: DTW must rescue scroll_bottom for misheard ASR '{}', got {:?}",
+            misheard,
+            ev
+        );
+    }
+    for misheard_up in &["不", "网上", ""] {
+        let ev = prof.match_utterance(&sample_up, "reading_orca_chat", misheard_up, false);
+        assert!(
+            ev.accepted && ev.best_cmd.as_deref() == Some("往上滚"),
+            "v6.1.3 FAIL: DTW must rescue scroll_up for misheard ASR '{}', got {:?}",
+            misheard_up,
+            ev
+        );
+    }
+    let ev_neg = prof.match_utterance(&sample_bottom, "reading_orca_chat", "不要到底", false);
+    assert!(!ev_neg.accepted);
+
+    // 4) Reading-state "算了" KWS misfire guard
+    for bad_asr in &["", "网上", "花楼底铺", "不"] {
+        assert_eq!(
+            arbitrate_card_final_command_v613(
+                bad_asr,
+                &[],
+                &[],
+                None,
+                None,
+                None,
+                None,
+                Some("算了"),
+                "reading_orca_chat"
+            ),
+            CardArbitrationOutcome::None,
+            "v6.1.3 FAIL: KWS '算了' with unrelated ASR '{}' must NOT exit reading_orca_chat!",
+            bad_asr
+        );
+    }
+    let real_suanle = arbitrate_card_final_command_v613(
+        "算了",
+        &[],
+        &[],
+        None,
+        None,
+        None,
+        None,
+        Some("算了"),
+        "reading_orca_chat",
+    );
+    assert!(matches!(
+        real_suanle,
+        CardArbitrationOutcome::Command(ref c, _) if c == "关闭" || c == "算了"
+    ));
+
+    // 5) Exact 2-char "底部" / "顶部" across reading & palette states
+    for st in &["reading_orca_chat", "reviewing_needs_you", "command_palette"] {
+        assert_eq!(
+            parse_spoken_card_command("底部", st).as_deref(),
+            Some("滚到底部")
+        );
+        assert_eq!(
+            parse_spoken_card_command("顶部", st).as_deref(),
+            Some("滚到顶部")
+        );
+    }
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

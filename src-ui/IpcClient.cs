@@ -670,7 +670,7 @@ namespace OrcaVoiceV5 {
             SendRaw(_json.Serialize(new Dictionary<string, object> {
                 { "cmd", "hello" },
                 { "protocol_version", ExpectedProtocolVersion },
-                { "client", "OrcaVoice-UI-6.1.2" }
+                { "client", "OrcaVoice-UI-6.1.3" }
             }));
         }
 

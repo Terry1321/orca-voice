@@ -1,12 +1,13 @@
 use crate::audio::{AudioChunkStats, SmoothHoldAgc, FRAME_SAMPLES};
 use crate::card_arbitration::{
-    arbitrate_card_final_command_v612_with_bots, is_confirm_state, is_irreversible_send_cmd,
+    arbitrate_card_final_command_v613_with_bots, is_confirm_state, is_irreversible_send_cmd,
     is_ordinal_selection_cmd,
 };
 #[cfg(test)]
 pub use crate::card_arbitration::{
     arbitrate_card_final_command, arbitrate_card_final_command_full,
     arbitrate_card_final_command_v611, arbitrate_card_final_command_v612,
+    arbitrate_card_final_command_v613,
 };
 pub use crate::card_arbitration::CardArbitrationOutcome;
 use crate::cmd_enrollment::{CommandEnrollmentProfile, CMD_DTW_MIN_RMS};
@@ -129,6 +130,7 @@ pub struct AudioPipeline {
     pending_scroll_kws: Option<String>,
     pending_reply_kws: Option<String>,
     pending_switch_kws: Option<String>,
+    pending_close_kws: Option<String>,
     cmd_utterance_buf: Vec<f32>,
     cmd_speech_peak_rms: f32,
     listening_kws_muted_until: Option<Instant>,
@@ -177,6 +179,7 @@ impl AudioPipeline {
             pending_scroll_kws: None,
             pending_reply_kws: None,
             pending_switch_kws: None,
+            pending_close_kws: None,
             cmd_utterance_buf: Vec::with_capacity(16000 * 3),
             cmd_speech_peak_rms: 0.0,
             listening_kws_muted_until: None,
@@ -195,6 +198,7 @@ impl AudioPipeline {
         self.pending_scroll_kws = None;
         self.pending_reply_kws = None;
         self.pending_switch_kws = None;
+        self.pending_close_kws = None;
         self.cmd_utterance_buf.clear();
         self.cmd_speech_peak_rms = 0.0;
     }
@@ -616,6 +620,12 @@ impl AudioPipeline {
             // P1-2: Defer switch-bot KWS to tail_flushed so negation & CommandPalette "换一个" NEVER misfire!
             self.pending_switch_kws = Some(h);
             None
+        } else if matches!(state_str, "reading_orca_chat" | "reviewing_needs_you")
+            && matches!(h.as_str(), "算了" | "退出" | "取消")
+        {
+            // v6.1.3: Defer 2-char close KWS in reading states to tail_flushed (prevents false exit!)
+            self.pending_close_kws = Some(h);
+            None
         } else {
             Some(h)
         }
@@ -845,12 +855,13 @@ impl AudioPipeline {
             let pend_scroll = self.pending_scroll_kws.take();
             let pend_reply = self.pending_reply_kws.take();
             let pend_switch = self.pending_switch_kws.take();
+            let pend_close = self.pending_close_kws.take();
             let pend_send = self.pending_confirm_send_kws.take();
             let utter_pcm = std::mem::take(&mut self.cmd_utterance_buf);
             let peak_rms = self.cmd_speech_peak_rms;
             self.cmd_speech_peak_rms = 0.0;
 
-            let mut arb = arbitrate_card_final_command_v612_with_bots(
+            let mut arb = arbitrate_card_final_command_v613_with_bots(
                 &final_utterance,
                 &pend_ords,
                 &pend_bots,
@@ -858,6 +869,7 @@ impl AudioPipeline {
                 pend_scroll.as_deref(),
                 pend_reply.as_deref(),
                 pend_switch.as_deref(),
+                pend_close.as_deref(),
                 state_str,
                 ctx.bots,
             );

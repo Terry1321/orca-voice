@@ -8,6 +8,10 @@ namespace OrcaVoiceV5 {
         private static string _lastPrunedDate = "";
 
         private static string LogDir() {
+            string customHome = Environment.GetEnvironmentVariable("ORCAVOICE_HOME");
+            if (!string.IsNullOrWhiteSpace(customHome)) {
+                return Path.Combine(customHome.Trim(), "logs");
+            }
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             return Path.Combine(local, "OrcaVoice", "logs");
         }

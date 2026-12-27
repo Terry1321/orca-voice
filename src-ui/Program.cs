@@ -30,7 +30,7 @@ namespace OrcaVoiceV5 {
         [STAThread]
         internal static int Main(string[] args) {
             GlassTheme.EnablePerMonitorV2Dpi();
-            UiLogger.Info("App", "OrcaVoice v6.1.2 starting args=" + string.Join(" ", args));
+            UiLogger.Info("App", "OrcaVoice v6.1.3 starting args=" + string.Join(" ", args));
 
             bool gate2Wetype = false;
             bool gate4UiMd = false;
@@ -197,7 +197,7 @@ namespace OrcaVoiceV5 {
             }
             _tray = new Forms.NotifyIcon {
                 Icon = trayIcon,
-                Text = "小卡同学 v6.1.2",
+                Text = "小卡同学 v6.1.3",
                 Visible = true
             };
             var menu = new Forms.ContextMenuStrip();

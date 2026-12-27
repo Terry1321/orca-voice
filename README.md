@@ -12,7 +12,7 @@
 
 ## 简介 / Overview
 
-**OrcaVoice（小卡同学 v6.1.2）** 是一款面向 Windows 10/11 的**纯本地语音唤醒与 Orca 多机器人免手调度桌面助手**（Rust 高性能音频/状态机核心 + C# WPF 无焦点毛玻璃浮窗）。
+**OrcaVoice（小卡同学 v6.1.3）** 是一款面向 Windows 10/11 的**纯本地语音唤醒与 Orca 多机器人免手调度桌面助手**（Rust 高性能音频/状态机核心 + C# WPF 无焦点毛玻璃浮窗）。
 
 在电脑上安装 Orca 后，无需切窗口、无需动手，喊一声 **「小卡同学」** 即可自动发现本机及已配对远端主机上的全部 Orca 机器人，实现**语音下达任务、两步编号原地主窗零新建窗口切页、双阅读页极简「上 / 下 / 到底部」免手翻页、12 口令个人声学 DTW 校准与全端待处理（Needs-You）富文本语音审批**。
 
@@ -20,19 +20,19 @@
 
 ## 核心特性 / Key Features
 
-- **100% 离线流式唤醒 + 唤醒词 & 12 常用口令双独立个人声学 DTW 校准（v6.1.2）**：
-  - 基于 `sherpa-onnx` Zipformer KWS + `Silero VAD` 解耦（12x 校准一致 AGC + ≤6x 低增益 VAD），待命 CPU 占用 `< 1%`；
-  - 设置窗支持 3 遍 Siri 式个人唤醒校准（`enrollment\`）以及 **12 项高频口令个人 Log-Mel + DTW 校准**（`第一个~第六个 / 上 / 下 / 到底部 / 切换机器人 / 发送 / 关闭`，独立存放在 `enrollment\commands\` 绝不干扰唤醒模板），支持一键连续录入、左键单条重录、右键清除，且带距离阈值 + 次优间隔 + 否定词/高危生产保护，显著提升短口令与序数识别率。
+- **100% 离线流式唤醒 + 唤醒词 & 12 常用口令双独立个人声学 DTW 校准（v6.1.3）**：
+  - 基于 `sherpa-onnx v2.0.4` Zipformer KWS + `Silero VAD` 解耦（12x 校准一致 AGC + ≤6x 低增益 VAD），待命 CPU 占用 `< 1%`；
+  - 设置窗支持 3 遍 Siri 式个人唤醒校准（`enrollment\`）以及 **12 项高频口令个人 Log-Mel + DTW 校准**（`第一个~第六个 / 上 / 下 / 到底部 / 切换机器人 / 发送 / 关闭`，独立存放在 `enrollment\commands\` 绝不干扰唤醒模板），内置 12×12 动态分档阈值（序数 `≤0.36` / 单字翻页 `0.40` / 控制词 `0.42`）、孤立单字 ASR 错听救回与次优间隔/否定词/高危生产保护，显著提升短口令与序数识别率。
 - **两步无冲突指令面板 + 车机级实时流式字幕**：
   - 唤醒后弹出无焦点毛玻璃指令面板，动态列出 `orca bot list` 返回的全部机器人（含本机与远端配对主机）；
   - 实时显示 `streaming-zipformer-zh-14M` 流式中文字幕与绿色/琥珀色命令回执，内置 256ms 预卷 + 640ms 尾静音冲刷与多候选序数仲裁，严防首字吞音与「第一个/第二个」串号。
 - **微信语音 WeType 窗体探活 + 本机 SenseVoiceSmall 无缝兜底**：
   - 选定机器人进入收音态后，自动切中文 HKL、带硬件扫描码触发微信输入法（WeType）语音输入，并通过 Win32 窗体探针实测 `wetype.flutter.setting` 确认激活；
   - 若当前未安装微信输入法或弹窗被系统前景锁拦截，**从 0ms 预录的音频无缝切换至本机 `SenseVoiceSmall` 离线转写**（空闲 60s 自动卸载释放内存），绝不亮假绿灯或交白卷。
-- **锁定目标零劫持 + 两步编号原地切页（0 新建窗口）+ 双阅读页极简「上 / 下 / 到底部」（v6.1.2）**：
+- **锁定目标零劫持 + 两步编号原地切页（0 新建窗口）+ 双阅读页极简「上 / 下 / 底部 / 顶部」（v6.1.3）**：
   - 选定目标机器人后说出长正文，即使正文里举例提到其他机器人名称或包含「不是/不对」，也**绝不改派目标或删改正文**，`<50ms` 原文直通发送确认卡；
   - 指令面板与阅读小条均支持直接喊 **「切换机器人 / 切机器人 / 换机器人」**（或点击「切机器人」胶囊）进入 **两步编号切页卡片（`ChoosingBotToOpen`）**，只需说 **「第一个~第六个 / 一号~六号」** 即可在**现有唯一 Orca 主窗口内原地切页（0 新建窗口、绝不误启听写）**；同样保留一步直达 **「打开/切到/换到 + <机器人名/序号>」**；
-  - 切换成功后自动进入右下角无焦点毛玻璃 **6 胶囊阅读小条（`上页 | 下页 | 到底 | 切机器人 | 说话 | 关闭`）**，与 Needs-You 阅读卡统一支持极简语音 **「上 / 下 / 上页 / 下页 / 到底部 / 到顶部」**（基于原生 UIA `ScrollPattern` 整页翻页与一键置底/置顶，Needs-You 完整保留「上一个 / 下一个」切任务不冲突，叠加底噪门限与否定词护栏）。
+  - 切换成功后自动进入右下角无焦点毛玻璃 **6 胶囊阅读小条（`上页 | 下页 | 到底 | 切机器人 | 说话 | 关闭`）**，与 Needs-You 阅读卡及指令面板统一支持极简语音 **「上 / 下 / 底部 / 顶部 / 到底部 / 到顶部」**（基于原生 UIA `ScrollPattern` 整页翻页与一键置底/置顶，Needs-You 完整保留「上一个 / 下一个」切任务不冲突，叠加底噪门限、否定词护栏与阅读态 `@算了/@退出/@取消` 延后佐证防误退）。
 - **全端 Needs-You 富文本多决策语音审批队列**：
   - 喊 **「查看待处理 / 有没有什么需要我的」** 并发拉取全端机器人待办，单台远端主机离线/超时（5s 硬超时）自动优雅降级并明示离线主机；
   - 眼平居中大号阅读卡完整渲染 Markdown 表格、代码块、嵌套加粗斜体、任务列表、多 `--ask` 决策与多选标记，支持语音「往下翻 / 往上翻 / 下一个 / 第一个 / 其他 / 确认发送」。
@@ -55,7 +55,7 @@
 | **Rust 工具链** | `rustc` / `cargo` 1.75+（MSVC x86_64） | 用于编译 `src-rust/` 核心（[https://rustup.rs](https://rustup.rs)） |
 | **.NET Framework** | Windows 内置 **.NET Framework 4.8 (x64)** | 使用系统自带 `%windir%\Microsoft.NET\Framework64\v4.0.30319\csc.exe` 与 WPF 程序集，**无需安装 Visual Studio** |
 | **Orca CLI** | 已安装并登录的 [Orca](https://orca.ai) 桌面端 | 通过 `orca bot list / open / window / orchestration` 动态发现与调度机器人 |
-| **sherpa-onnx C API** | `sherpa-onnx` Windows x64 预编译动态库 | `sherpa-onnx-c-api.dll` + `onnxruntime.dll` 放至 `libs\` 目录（运行时 `libloading` 动态加载，编译无需 `.lib`） |
+| **sherpa-onnx C API** | **锁定 `sherpa-onnx v2.0.4`**（Windows x64 预编译动态库） | 与核心 45 个 C FFI 结构体 ABI 零错配；将 `sherpa-onnx-c-api.dll` + `onnxruntime.dll` 放至 `libs\` 目录（运行时 `libloading` 动态加载，编译无需 `.lib`） |
 | **微信输入法 WeType（可选推荐）** | 微信输入法 Windows 版（开启语音转文字快捷键 `LCtrl+LWin`） | 主听写通道；未安装或未弹起时自动无缝兜底到本机 `SenseVoiceSmall` 离线模型 |
 | **llama.cpp（可选）** | `llama-server.exe` Windows x64（CPU/AVX2） | 仅在使用本机 `Qwen3-0.6B` 意图路由时需要；如改用云端 API 可不装 |
 
@@ -86,7 +86,7 @@ orca bot list --json
 
 | 组件 / 模型 | 用途 | 官方下载来源 | 放置目录（默认 `%LOCALAPPDATA%\OrcaVoice\` 下） |
 | --- | --- | --- | --- |
-| **sherpa-onnx Windows x64 DLL** | KWS / VAD / ASR / SenseVoice 推理运行时 | [k2-fsa/sherpa-onnx Releases](https://github.com/k2-fsa/sherpa-onnx/releases)（`sherpa-onnx-*-win-x64-shared.tar.bz2`） | `libs\sherpa-onnx-c-api.dll`<br>`libs\onnxruntime.dll` |
+| **sherpa-onnx Windows x64 DLL（锁定 v2.0.4）** | KWS / VAD / ASR / SenseVoice 推理运行时（ABI 严格对齐 45 个 C 结构体） | [k2-fsa/sherpa-onnx v2.0.4 Release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.4)（`sherpa-onnx-v2.0.4-win-x64-shared.tar.bz2`） | `libs\sherpa-onnx-c-api.dll`<br>`libs\onnxruntime.dll` |
 | **kws-zipformer-wenetspeech** | 离线唤醒词与指令词检测 | [sherpa-onnx KWS Releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/kws-models)（`sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01`） | `models\kws-zipformer\encoder-epoch-12-avg-2-chunk-16-left-64.onnx`<br>`models\kws-zipformer\decoder-epoch-12-avg-2-chunk-16-left-64.onnx`<br>`models\kws-zipformer\joiner-epoch-12-avg-2-chunk-16-left-64.onnx`<br>`models\kws-zipformer\tokens.txt` |
 | **Silero VAD** | 低增益语音端点检测 | [sherpa-onnx ASR Releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models)（`silero_vad.onnx`） | `models\silero-vad\silero_vad.onnx` |
 | **streaming-zipformer-zh-14M** | 指令面板车机级实时中文流式字幕 | [sherpa-onnx ASR Releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models)（`sherpa-onnx-streaming-zipformer-zh-14M-2023-02-23`） | `models\asr-streaming-zh\sherpa-onnx-streaming-zipformer-zh-14M-2023-02-23\`（`encoder/decoder/joiner*.int8.onnx` + `tokens.txt`） |
@@ -144,7 +144,7 @@ orca-voice/
 ├── LICENSE                               # 中英双语非商业个人自用许可协议与免责声明
 ├── README.md                             # 环境要求、模型部署、编译安装与语音口令指南
 ├── .gitignore                            # 严格忽略编译产物、二进制权重、个人校准与日志
-├── build.ps1                             # 一键编译 Rust 核心 + WPF UI + 矢量图标
+├── build.ps1                             # 一键编译 Rust 核心 + WPF UI + 矢量图标（支持外置 CARGO_TARGET_DIR）
 ├── install.ps1                           # 一键安装到 %LOCALAPPDATA%\OrcaVoice（不覆盖已有配置）
 ├── config/
 │   ├── settings.example.json             # 通用配置示例（含 high_risk_bots 与 sender_name）
@@ -157,9 +157,9 @@ orca-voice/
 ├── docs/
 │   ├── V6_DETERMINISTIC_CONTRACT.md               # v6.0 音频/状态机/三态协议架构契约
 │   ├── V61_OPEN_BOT_CONTRACT.md                   # v6.1 锁目标防劫持与机器人窗口协议契约
-│   └── V611_INPLACE_SWITCH_AND_SCROLL_CONTRACT.md # v6.1.1/v6.1.2 原地切页、极简滚屏与 12 口令校准契约
-├── src-rust/                                      # Rust 核心（Cargo.toml + 28 个聚焦模块 + 25 项单元测试）
-└── src-ui/                                        # C# WPF 浮窗、UIA 主窗桥接与设置窗源码（15 个模块，0 警告编译）
+│   └── V611_INPLACE_SWITCH_AND_SCROLL_CONTRACT.md # v6.1.1~v6.1.3 原地切页、极简滚屏与 12 口令校准契约
+├── src-rust/                                      # Rust 核心（Cargo.toml + 28 个聚焦模块 + 26 项单元测试）
+└── src-ui/                                        # C# WPF 浮窗、UIA 主窗桥接、设置窗与独立 build.ps1（15 个源码模块，0 警告编译）
 ```
 
 ---
@@ -220,14 +220,14 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 ### 1. 在构建机打包（生成 ~2.5 MB 校验压缩包，零权重）
 
 ```powershell
-# 自动编译并打包 build\OrcaVoice-v6.1.2-portable-update.zip（含二进制、词表模板、热更脚本与 SHA256SUMS.txt）
+# 自动编译并打包 build\OrcaVoice-v6.1.3-portable-update.zip（含二进制、词表模板、热更脚本与 SHA256SUMS.txt）
 .\scripts\package-portable-update.ps1 -BuildFirst
 ```
 
 ### 2. 在主力机解压并一键热更新
 
 ```powershell
-# 解压 OrcaVoice-v6.1.2-portable-update.zip 后在解压目录执行：
+# 解压 OrcaVoice-v6.1.3-portable-update.zip 后在解压目录执行：
 powershell -ExecutionPolicy Bypass -File .\apply-portable-update.ps1
 ```
 
@@ -247,7 +247,7 @@ powershell -ExecutionPolicy Bypass -File .\apply-portable-update.ps1
 | **选定机器人发消息** | `第一个` / `一号` / `选一` / `<机器人名>` / `本机` | 锁定目标并自动开启收音（WeType 或本机 SenseVoiceSmall 兜底） |
 | **两步编号原地切页** | 先说 `切换机器人` / `切机器人` / `换机器人`（阅读小条亦可说 `换一个`）<br>→ 再说 `第一个`~`第六个` / `一号`~`六号` | 在现有 Orca 主窗内原地切到该机器人聊天页（0 新建窗口、绝不误启听写）并弹出右下角 6 胶囊阅读小条 |
 | **一步直达原地切页** | `打开第一个` / `打开一号` / `打开<机器人名>` / `切到<机器人名>` / `换到<机器人名>` | 直接在现有 Orca 主窗内原地切到该机器人聊天页并进入阅读小条 |
-| **免手整页翻页阅读** | `上` / `下` / `上页` / `下页` / `往上滚` / `往下滚` / `到底部` / `到顶部`<br>阅读小条内：`切机器人` / `回复` / `说话` / `关闭` | 原生 UIA 整页上下翻页与一键置底/置顶、切其他机器人、直接回复当前机器人或关闭小条（35s 自动收起；否定词如「不上 / 别往下滚 / 不要回复」严格屏蔽） |
+| **免手整页翻页阅读** | `上` / `下` / `底部` / `顶部` / `上页` / `下页` / `到底部` / `到顶部`<br>阅读小条内：`切机器人` / `回复` / `说话` / `关闭` | 原生 UIA 整页上下翻页与一键置底/置顶、切其他机器人、直接回复当前机器人或关闭小条（35s 自动收起；否定词如「不上 / 别往下滚 / 不要回复」及阅读态无佐证「算了」严格屏蔽） |
 | **收音中控制** | 说完停顿 `1.8s` 自动上屏；或喊 `说完了` / `发出去`<br>逃生口令：`关闭窗口` / `取消发送` / `切换机器人` | 自动进入确认预览卡（收音态禁用 2 字「取消/关闭」防误退） |
 | **预览确认卡** | `发送` / `发出去`（高危机器人需说 `确认发送`）<br>`打开窗口` / `换机器人` / `重说` / `关闭` | 发出消息、打开该机器人主聊天窗、更换对象或重录（支持直接鼠标改字） |
 | **查看全端待处理** | `查看待处理` / `有没有什么需要我的` / `第零个` | 并发拉取全端 Needs-You 决策队列 |

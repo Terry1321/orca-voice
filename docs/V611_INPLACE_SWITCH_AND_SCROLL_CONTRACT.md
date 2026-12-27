@@ -68,3 +68,20 @@
    - `ce_v612_gate_a_r1_p1_enrolling_idle_watchdog_allows_12_item_batch`
    - `ce_v612_gate_a_r1_p1_deferred_switch_kws_and_huanyige_guard`
    - `ce_v612_gate_a_r1_p2_dtw_depth_guards_and_wav_slot_rotation`
+
+---
+
+## 五、v6.1.3 个人 DTW 分档校准、阅读态防误退与跨机构建卫生
+
+1. **孤立单字 `"不"` / `"别"` 不阻断个人 DTW 救回**：
+   - `has_negation_or_edit_intent` 对长度 `<= 1` 的孤立单字强制返回 `false`，继续严格拦截所有 `>= 2` 字否定句（`不要 / 不上 / 不下 / 别翻 / 不要到底` 等），确保短口令被 ASR 误听为单字 `"不"` 时已录个人 DTW 模板仍可精准救回。
+2. **12×12 个人声学模板动态分档阈值（`effective_threshold_for_slug`）**：
+   - 序数 `ord1..ord6` 保持严格上限 `0.36` + `0.045` 次优间隔防串号；
+   - 单字翻页 `scroll_up` / `scroll_down` 动态分档至 `0.40`；
+   - 非序数控制词 `scroll_bottom` / `switch_bot` / `send` / `close` 动态分档至 `0.42`（兼容已落盘旧模板无需重录；高危生产确认态仍铁律禁止 DTW 短词「发送」绕过「确认发送」）。
+3. **阅读态 `@算了 / @退出 / @取消` 延后防误退**：
+   - 在 `reading_orca_chat` 与 `reviewing_needs_you` 态将 2 字退出 KWS 统一延后至 `pending_close_kws` 在 `tail_flushed` 阶段与 ASR 联合仲裁；其中 `@算了` 必须有 ASR 含 `算/关/退/取/消` 佐证才触发，根治无意语流误踢阅读小条。
+4. **极简 `上 / 下 / 底部 / 顶部` 与跨机零 C 盘构建卫生**：
+   - 在 `reading_orca_chat`、`reviewing_needs_you` 与 `command_palette` 统一支持极简 `上 / 下`（叠加 `peak_rms >= 0.0012` 防底噪）及 2 字 `底部 / 顶部`（`choosing_bot` / `choosing_bot_to_open` / `preview_confirm` 仍严格禁止裸 `上/下`）；
+   - 清零 `audio.rs` 在 `rustc 1.97.1` 下 2 处 `clippy::needless_range_loop`；`build.ps1` 支持外置 `CARGO_TARGET_DIR`；`src-ui/build.ps1` 支持 `ORCAVOICE_UI_OUT` 且默认输出至 `$PSScriptRoot\..\OrcaVoice.exe`；`UiLogger.cs` 支持 `ORCAVOICE_HOME` 覆写日志根目录；
+   - 新增单测 `ce_v613_isolated_bu_dtw_rescue_reading_suanle_guard_and_bottom_top`（全仓共 26 项单测）。
