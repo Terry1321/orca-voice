@@ -633,6 +633,7 @@ namespace OrcaVoiceV5 {
                 case "processing":
                 case "loading_needs_you":
                 case "opening_bot":
+                case "switching_app":
                 case "sending":
                     _stabilizeTimer.Stop();
                     _waitingForStableText = false;

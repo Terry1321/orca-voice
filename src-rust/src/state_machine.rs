@@ -1,8 +1,10 @@
+use crate::app_switch::{AppTarget, SwitchCatalog};
 use crate::config::AppConfig;
 use crate::llama::{LlamaServerManager, RouterDecision};
 use crate::logger;
 use crate::orca_cli::{BotEntry, NeedsYouItem};
 use crate::state_machine_reading::PostToastAction;
+use crate::state_machine_switch::{PendingSwitch, SWITCHING_APP_TIMEOUT_SECS};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
@@ -38,6 +40,7 @@ pub enum VoiceState {
     ListeningNeedsYouCustom,
     ConfirmingNeedsYouReply,
     OpeningBot,
+    SwitchingApp,
     ReadingOrcaChat,
     Sending,
     Toast,
@@ -59,6 +62,7 @@ impl VoiceState {
             VoiceState::ListeningNeedsYouCustom => "listening_needs_you_custom",
             VoiceState::ConfirmingNeedsYouReply => "confirming_needs_you_reply",
             VoiceState::OpeningBot => "opening_bot",
+            VoiceState::SwitchingApp => "switching_app",
             VoiceState::ReadingOrcaChat => "reading_orca_chat",
             VoiceState::Sending => "sending",
             VoiceState::Toast => "toast",
@@ -124,6 +128,8 @@ pub struct VoiceStateMachine {
     pub continuous_mode: bool,
     pub(crate) return_to_reading_bot: Option<BotEntry>,
     pub(crate) post_toast_action: PostToastAction,
+    pub(crate) switch_catalog: Arc<SwitchCatalog>,
+    pub(crate) pending_switch: Option<PendingSwitch>,
 
     pub state_entered_at: Instant,
     pub last_activity_at: Instant,
@@ -169,6 +175,9 @@ pub enum KwsDispatchAction {
     OpenBotWindow(u64, BotEntry),
     ScrollOrcaChat(u64, &'static str),
     ScrollNeedsYou(&'static str),
+    SwitchApp(u64, AppTarget),
+    /// (epoch, exact whitelisted WeChat name, WeChat window target)
+    OpenWechatContact(u64, String, AppTarget),
 }
 
 impl VoiceStateMachine {
@@ -200,6 +209,8 @@ impl VoiceStateMachine {
             continuous_mode: false,
             return_to_reading_bot: None,
             post_toast_action: PostToastAction::Standby,
+            switch_catalog: Arc::new(SwitchCatalog::default()),
+            pending_switch: None,
             state_entered_at: now,
             last_activity_at: now,
             listening_started_at: None,
@@ -266,6 +277,9 @@ impl VoiceStateMachine {
         }
         if next != VoiceState::CommandPalette {
             self.continuous_mode = false;
+        }
+        if next != VoiceState::SwitchingApp {
+            self.pending_switch = None;
         }
         if next != VoiceState::Toast {
             self.post_toast_action = PostToastAction::Standby;
@@ -1093,6 +1107,12 @@ impl VoiceStateMachine {
                 self.toast_text = "切换机器人聊天页超时（6s），请重试".to_string();
                 self.toast_until = Some(now + Duration::from_millis(2400));
                 self.set_state(VoiceState::Toast, "watchdog_opening_bot_6s");
+                return (true, None);
+            }
+            VoiceState::SwitchingApp
+                if state_age >= Duration::from_secs(SWITCHING_APP_TIMEOUT_SECS) =>
+            {
+                self.on_switching_app_timeout(now);
                 return (true, None);
             }
             VoiceState::ChoosingBotToOpen => {

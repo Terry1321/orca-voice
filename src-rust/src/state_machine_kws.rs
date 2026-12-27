@@ -1,3 +1,4 @@
+use crate::app_switch::{is_app_command, is_contact_command};
 use crate::logger;
 use crate::state_machine::{KwsDispatchAction, ListeningFastAction, VoiceState, VoiceStateMachine};
 use serde_json::json;
@@ -38,6 +39,9 @@ impl VoiceStateMachine {
             json!({ "state": self.state.as_str(), "keyword": kw, "epoch": self.epoch }),
         );
         self.last_activity_at = Instant::now();
+        if is_app_command(kw) || is_contact_command(kw) {
+            return self.on_switch_command(kw, new_epoch_for_cancel);
+        }
         match kw {
             "关闭" | "取消" | "退出" | "算了" | "关闭窗口" | "取消发送" | "取消操作"
             | "退出小冰" | "退出小卡" => {

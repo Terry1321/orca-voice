@@ -5,7 +5,7 @@ use crate::config::AppConfig;
 use crate::state_machine::VoiceState;
 use std::time::{Duration, Instant};
 
-fn room_noise(len: usize, rms: f32, seed: u64) -> Vec<f32> {
+pub fn room_noise(len: usize, rms: f32, seed: u64) -> Vec<f32> {
     let mut x = seed ^ 0x9E37_79B9_7F4A_7C15;
     let mut out = Vec::with_capacity(len);
     for _ in 0..len {

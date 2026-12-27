@@ -1,0 +1,14 @@
+{
+  "targets": [
+    {
+      "id": "notes",
+      "label": "记事本",
+      "aliases": [
+        "记事本"
+      ],
+      "processes": [
+        "notepad"
+      ]
+    }
+  ]
+}

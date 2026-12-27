@@ -110,6 +110,9 @@ if (-not $SkipUi) {
         "BubbleReadingBar.cs",
         "BubbleWindowWeType.cs",
         "OrcaMainWindowBridge.cs",
+        "AppWindowBridge.cs",
+        "WeChatContactBridge.cs",
+        "BubbleWindowAppSwitch.cs",
         "BubbleWindow.cs",
         "SettingsWindow.cs",
         "SettingsCmdEnrollPanel.cs",
@@ -141,4 +144,4 @@ if (-not $SkipUi) {
     Write-Host "  -> UI OK: $uiDst ($uiKb KB)" -ForegroundColor Green
 }
 
-Write-Host "`nOrcaVoice v6.2.0 build complete: $OutputDir" -ForegroundColor Green
+Write-Host "`nOrcaVoice v6.3.0 build complete: $OutputDir" -ForegroundColor Green

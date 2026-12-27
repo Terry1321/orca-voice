@@ -1,3 +1,4 @@
+use crate::app_switch::{is_app_command, is_contact_command, SwitchCatalog};
 use crate::audio_pipeline::AudioPipeline;
 use crate::config::AppConfig;
 use crate::dpapi;
@@ -129,6 +130,9 @@ pub fn describe_cmd_receipt(kw: &str, sm: &VoiceStateMachine) -> (String, i32) {
                 ("正在切到主聊天页".to_string(), -1)
             }
         }
+        other if is_app_command(other) || is_contact_command(other) => {
+            sm.describe_switch_receipt(other)
+        }
         other => (format!("已选中 {}", other), -1),
     }
 }
@@ -208,6 +212,14 @@ pub fn resolve_open_bot_for_keyword(kw: &str, bots: &[BotEntry]) -> Option<BotEn
         "6" => bots.iter().find(|b| b.index == 6).cloned(),
         other => resolve_bot_for_keyword(other, bots),
     }
+}
+
+/// Re-read app targets and the WeChat whitelist. Pipeline and state machine share one snapshot,
+/// so a `微信找:<index>` command can never resolve against a different list.
+pub fn reload_switch_catalog(sm: &mut VoiceStateMachine, pipeline: &mut AudioPipeline) {
+    let catalog = Arc::new(SwitchCatalog::load());
+    pipeline.switch_catalog = Arc::clone(&catalog);
+    sm.set_switch_catalog(catalog);
 }
 
 pub fn spawn_refresh_bots(orca: Arc<OrcaCli>, bg_tx: mpsc::Sender<BgEvent>) {

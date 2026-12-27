@@ -30,7 +30,7 @@ namespace OrcaVoiceV5 {
         [STAThread]
         internal static int Main(string[] args) {
             GlassTheme.EnablePerMonitorV2Dpi();
-            UiLogger.Info("App", "OrcaVoice v6.2.0 starting args=" + string.Join(" ", args));
+            UiLogger.Info("App", "OrcaVoice v6.3.0 starting args=" + string.Join(" ", args));
 
             bool gate2Wetype = false;
             bool gate4UiMd = false;
@@ -147,6 +147,8 @@ namespace OrcaVoiceV5 {
                 ipc.FocusOrcaWindowReceived += fw => win.Dispatcher.BeginInvoke(new Action(() => win.FocusOrcaBotWindow(fw.BotName)));
                 ipc.SwitchOrcaBotInplaceReceived += sw => win.Dispatcher.BeginInvoke(new Action(() => win.HandleSwitchOrcaBotInplace(sw)));
                 ipc.ScrollOrcaChatReceived += sc => win.Dispatcher.BeginInvoke(new Action(() => win.HandleScrollOrcaChat(sc)));
+                ipc.SwitchAppReceived += sa => win.Dispatcher.BeginInvoke(new Action(() => win.HandleSwitchApp(sa)));
+                ipc.OpenWechatContactReceived += wc => win.Dispatcher.BeginInvoke(new Action(() => win.HandleOpenWechatContact(wc)));
                 ipc.LiveCaptionReceived += cap => win.Dispatcher.BeginInvoke(new Action(() => win.ApplyLiveCaption(cap)));
                 ipc.SettingsSnapshotReceived += snap => win.Dispatcher.BeginInvoke(new Action(() => {
                     settingsWin.ApplySettingsSnapshot(snap);
@@ -166,7 +168,7 @@ namespace OrcaVoiceV5 {
                     settingsWin.AllowRealClose = true;
                     weType.ReleaseHold("app_exit");
                     if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
-                    UiLogger.Info("App", "OrcaVoice v6.2.0 exited cleanly");
+                    UiLogger.Info("App", "OrcaVoice v6.3.0 exited cleanly");
                 };
 
                 bool background = Array.Exists(args, a => string.Equals(a, "--background", StringComparison.OrdinalIgnoreCase));
@@ -197,7 +199,7 @@ namespace OrcaVoiceV5 {
             }
             _tray = new Forms.NotifyIcon {
                 Icon = trayIcon,
-                Text = "小冰小冰 v6.2.0",
+                Text = "小冰小冰 v6.3.0",
                 Visible = true
             };
             var menu = new Forms.ContextMenuStrip();
@@ -391,7 +393,7 @@ namespace OrcaVoiceV5 {
                 HighRisk = false,
                 Number = 60,
                 EventId = "ev_v6_gate4",
-                Title = "小冰小冰 v6.2 富文本与多决策联合验收",
+                Title = "小冰小冰 v6.3 富文本与多决策联合验收",
                 Context = complexMd,
                 Prompt = "是否允许进入最终封板验收？",
                 Multi = false,
@@ -670,7 +672,7 @@ namespace OrcaVoiceV5 {
                             HighRisk = false,
                             Number = 60,
                             EventId = "ev_v6_shot",
-                            Title = "小冰小冰 v6.2 确定性正式版验收",
+                            Title = "小冰小冰 v6.3 确定性正式版验收",
                             Context = "##### 核心修复与实测摘要\n"
                                 + "已消除 **`18x` 过放大削波** 与 **`*.log` *斜体*** 解析缺陷，支持 ~~旧版假绿~~ 全链路真机探测与 [工程契约](https://example.com/docs/contract)。\n"
                                 + "- [x] 音频 12x 校准 + 6x 低增益 VAD 解耦\n"

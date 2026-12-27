@@ -1,0 +1,481 @@
+//! CE-V63-1..6 (docs/V63_APP_SWITCH_CONTRACT.md §四).
+use crate::app_switch::{
+    arbitrate_switch, builtin_targets, merge_app_targets, SwitchArbitration, SwitchCatalog,
+    CONTACT_REJECTED_CMD, CONTACT_REJECTED_HINT,
+};
+use crate::command_parser::{is_bot_name_command, is_command_allowed_in_state};
+use crate::config::AppConfig;
+use crate::daemon_bg::describe_cmd_receipt;
+use crate::e2e_harness::default_eval_bots;
+use crate::llama::LlamaServerManager;
+use crate::orca_cli::BotEntry;
+use crate::state_machine::{KwsDispatchAction, VoiceState, VoiceStateMachine};
+use crate::wechat_contacts::{ContactBook, ContactMatch};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const CONTACTS_JSON: &str = r#"{
+  "contacts": {
+    "张三": { "alias": "三哥（张小三）/老张", "role": "示例" },
+    "李四-示例公司": { "alias": "李四" },
+    "王五A": { "alias": "小王" },
+    "王五B": { "alias": "小王" }
+  },
+  "work_groups": ["示例研发群", "示例 Demo 群"]
+}"#;
+
+const SWITCH_STATES: [&str; 3] = [
+    "command_palette",
+    "reading_orca_chat",
+    "choosing_bot_to_open",
+];
+const OTHER_STATES: [&str; 9] = [
+    "standby",
+    "listening",
+    "listening_needs_you_custom",
+    "preview_confirm",
+    "choosing_bot",
+    "reviewing_needs_you",
+    "confirming_needs_you_reply",
+    "switching_app",
+    "toast",
+];
+
+fn catalog() -> SwitchCatalog {
+    SwitchCatalog {
+        contacts: ContactBook::parse(CONTACTS_JSON).unwrap_or_default(),
+        ..SwitchCatalog::default()
+    }
+}
+
+fn run(text: &str, kws: Option<&str>, state: &str) -> SwitchArbitration {
+    let bots = default_eval_bots(&AppConfig::default());
+    arbitrate_switch(text, kws, state, &catalog(), &bots)
+}
+
+fn command(text: &str, state: &str) -> Option<String> {
+    match run(text, None, state) {
+        SwitchArbitration::Command(c, _) => Some(c),
+        _ => None,
+    }
+}
+
+fn contact_name(text: &str, state: &str) -> Option<String> {
+    let cmd = command(text, state)?;
+    let idx = cmd.strip_prefix("微信找:")?.parse::<usize>().ok()?;
+    catalog().contacts.get(idx).map(|c| c.wechat_name.clone())
+}
+
+fn machine(continuous_secs: u64) -> VoiceStateMachine {
+    let cfg = AppConfig {
+        continuous_listen_sec: continuous_secs,
+        ..AppConfig::default()
+    };
+    let bots = default_eval_bots(&cfg);
+    let llama = Arc::new(LlamaServerManager::new(cfg.clone()));
+    let mut sm = VoiceStateMachine::new(cfg, llama, bots);
+    sm.set_switch_catalog(Arc::new(catalog()));
+    sm
+}
+
+#[test]
+fn ce_v63_1_app_switch_positives_only_in_allowed_states() {
+    let cases = [
+        ("打开微信", "软件:wechat"),
+        ("切微信。", "软件:wechat"),
+        ("切到微信", "软件:wechat"),
+        ("切换到微信", "软件:wechat"),
+        ("帮我打开微信吧", "软件:wechat"),
+        ("切浏览器", "软件:browser"),
+        ("打开浏览器", "软件:browser"),
+        ("切换到浏览器", "软件:browser"),
+        ("打开Chrome", "软件:browser"),
+        ("切回欧卡", "软件:orca"),
+        ("打开 Orca", "软件:orca"),
+        ("打开WPS", "软件:wps"),
+        ("切文档", "软件:wps"),
+        ("切到 wps", "软件:wps"),
+        ("回到桌面", "软件:desktop"),
+        ("切桌面", "软件:desktop"),
+        ("切到桌面", "软件:desktop"),
+        ("显示桌面", "软件:desktop"),
+    ];
+    for (text, want) in cases {
+        for state in SWITCH_STATES {
+            assert_eq!(command(text, state).as_deref(), Some(want), "{text} @ {state}");
+            assert!(is_command_allowed_in_state(want, state));
+        }
+        for state in OTHER_STATES {
+            assert_eq!(command(text, state), None, "{text} @ {state}");
+            assert!(!is_command_allowed_in_state(want, state), "{want} @ {state}");
+        }
+        assert!(!is_bot_name_command(want));
+    }
+}
+
+#[test]
+fn ce_v63_2_negatives_and_kws_never_fire_alone() {
+    let negatives = [
+        "不要打开微信",
+        "别切浏览器",
+        "不用回桌面",
+        "不用回到桌面",
+        "微信发给我的文件",
+        "微信发给我的文件在哪",
+        "浏览器打不开了",
+        "浏览器刚才打开报错了",
+        "打开微信文件",
+        "打开微信？",
+        "微信",
+        "桌面",
+        "浏览器",
+        "",
+    ];
+    let hits = [
+        None,
+        Some("软件:wechat"),
+        Some("软件:browser"),
+        Some("软件:desktop"),
+    ];
+    for text in negatives {
+        for state in SWITCH_STATES {
+            for kws in hits {
+                let got = run(text, kws, state);
+                assert!(
+                    !matches!(got, SwitchArbitration::Command(..)),
+                    "{text} kws={kws:?} @ {state} -> {got:?}"
+                );
+            }
+        }
+    }
+    // A near-homophone needs a KWS hit on the same target.
+    assert_eq!(command("打开威信", "command_palette"), None);
+    assert!(matches!(
+        run("打开威信", Some("软件:wechat"), "command_palette"),
+        SwitchArbitration::Command(ref c, _) if c == "软件:wechat"
+    ));
+    assert_eq!(
+        run("打开威信", Some("软件:browser"), "command_palette"),
+        SwitchArbitration::Pass
+    );
+    // Mishearings measured on synthetic audio: accepted with the KWS hit, refused without it.
+    for (heard, cmd) in [
+        ("接浏览器", "软件:browser"),
+        ("打开鸥卡", "软件:orca"),
+        ("打开文的", "软件:wps"),
+    ] {
+        assert_eq!(command(heard, "command_palette"), None, "{heard}");
+        assert!(
+            matches!(
+                run(heard, Some(cmd), "command_palette"),
+                SwitchArbitration::Command(ref c, _) if c == cmd
+            ),
+            "{heard}"
+        );
+    }
+}
+
+#[test]
+fn ce_v63_2b_shipped_kws_labels_map_to_targets_and_no_bare_nouns() {
+    let table = include_str!("../../config/keywords_cmd.example.txt");
+    let labels: Vec<&str> = table
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .filter_map(|l| l.trim_end().rsplit_once('@').map(|(_, label)| label))
+        .collect();
+    for label in [
+        "打开微信",
+        "切微信",
+        "打开浏览器",
+        "切浏览器",
+        "打开欧卡",
+        "切欧卡",
+        "打开文档",
+        "回到桌面",
+    ] {
+        assert!(labels.contains(&label), "{label} missing from the table");
+        assert!(catalog().command_for_kws(label).is_some(), "{label}");
+    }
+    for bare in ["微信", "桌面", "浏览器", "欧卡", "文档"] {
+        assert!(!labels.contains(&bare), "bare {bare} must not be a keyword");
+    }
+}
+
+#[test]
+fn ce_v63_2c_exact_bot_name_keeps_priority() {
+    let mut bot: BotEntry = default_eval_bots(&AppConfig::default())[0].clone();
+    bot.name = "浏览器".to_string();
+    let got = arbitrate_switch("打开浏览器", None, "command_palette", &catalog(), &[bot]);
+    assert_eq!(got, SwitchArbitration::Pass);
+}
+
+#[test]
+fn ce_v63_3_whitelist_parsing() {
+    let book = ContactBook::parse(CONTACTS_JSON).expect("compat format");
+    let name = |s: &str| match book.lookup(s) {
+        ContactMatch::Unique(i) => book.get(i).map(|c| c.wechat_name.clone()),
+        _ => None,
+    };
+    for alias in ["张三", "三哥", "张小三", "老张"] {
+        assert_eq!(name(alias).as_deref(), Some("张三"), "{alias}");
+    }
+    assert_eq!(name("李四示例公司").as_deref(), Some("李四-示例公司"));
+    assert_eq!(name("示例demo群").as_deref(), Some("示例 Demo 群"));
+    assert_eq!(book.lookup("小王"), ContactMatch::Ambiguous);
+    assert_eq!(book.lookup("张"), ContactMatch::NotFound);
+    assert_eq!(book.lookup("陌生人"), ContactMatch::NotFound);
+    assert_eq!(book.lookup(""), ContactMatch::NotFound);
+
+    let own = ContactBook::parse(include_str!("../../config/wechat_contacts.example.json"))
+        .expect("shipped example");
+    assert!(matches!(own.lookup("张三"), ContactMatch::Unique(_)));
+    assert!(matches!(own.lookup("示例研发群"), ContactMatch::Unique(_)));
+
+    let list = ContactBook::parse(
+        r#"{"contacts":[{"wechat_name":"张三","aliases":["三哥"]},{"wechat_name":"坏\n名"}],
+            "groups":["示例研发群"]}"#,
+    )
+    .expect("array format");
+    assert_eq!(list.entries.len(), 2);
+    assert!(matches!(list.lookup("三哥"), ContactMatch::Unique(_)));
+
+    // Remarks that differ only by punctuation or emoji cannot be told apart by voice.
+    let twins = ContactBook::parse(r#"{"contacts":{"张三":{},"张三★":{}}}"#).expect("twins");
+    assert_eq!(twins.lookup("张三"), ContactMatch::Ambiguous);
+
+    assert!(ContactBook::parse("{not json").is_err());
+    assert!(ContactBook::parse("{}").expect("empty").entries.is_empty());
+}
+
+#[test]
+fn ce_v63_3b_loader_priority_missing_and_malformed() {
+    let root = std::env::temp_dir().join(format!("orcavoice_v63_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("temp dir");
+    let primary = root.join("a.json");
+    let compat = root.join("c.json");
+    let own = [primary.clone(), root.join("b.json")];
+    assert!(ContactBook::load_from(&own, &compat).entries.is_empty());
+
+    std::fs::write(&compat, format!("\u{feff}{CONTACTS_JSON}")).expect("write compat");
+    assert_eq!(ContactBook::load_from(&own, &compat).entries.len(), 6);
+
+    std::fs::write(&primary, r#"{"contacts":{"张三":{}}}"#).expect("write primary");
+    assert_eq!(ContactBook::load_from(&own, &compat).entries.len(), 1);
+
+    // A broken own list must not silently widen to the compat list.
+    std::fs::write(&primary, "{broken").expect("write broken");
+    assert!(ContactBook::load_from(&own, &compat).entries.is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn ce_v63_4_contact_grammar() {
+    for state in ["command_palette", "reading_orca_chat"] {
+        for text in [
+            "打开微信找张三",
+            "切微信找三哥",
+            "微信找张小三",
+            "微信找老张吧",
+            "打开和张三的聊天",
+            "切到和 张三 的聊天。",
+            "信找张三",
+            "开和张三的聊天",
+        ] {
+            let got = contact_name(text, state);
+            assert_eq!(got.as_deref(), Some("张三"), "{text} @ {state}");
+        }
+        assert_eq!(
+            contact_name("微信找示例研发群", state).as_deref(),
+            Some("示例研发群")
+        );
+        for text in ["打开微信找陌生人", "微信找小王", "微信找张三的文件", "微信找"] {
+            assert_eq!(
+                command(text, state).as_deref(),
+                Some(CONTACT_REJECTED_CMD),
+                "{text} @ {state}"
+            );
+        }
+        // Refused outright: must not fall through to bots, KWS or DTW rescue.
+        for text in [
+            "不要微信找张三",
+            "别打开微信找张三",
+            "微信找张三？",
+            "微信找不到了",
+            "刚才让你微信找主助理",
+            "打开微信找张三把昨天那份示例文件再发我一遍",
+        ] {
+            let got = run(text, Some("软件:wechat"), state);
+            assert_eq!(got, SwitchArbitration::Block, "{text}");
+        }
+        // A bot named in the chat phrase keeps v6.1 behaviour.
+        for text in ["打开和主助理的聊天", "不要打开和张三的聊天"] {
+            assert_eq!(run(text, None, state), SwitchArbitration::Pass, "{text}");
+        }
+    }
+    assert_eq!(
+        run("微信找张三", None, "choosing_bot_to_open"),
+        SwitchArbitration::Block
+    );
+    for state in OTHER_STATES {
+        assert_eq!(run("微信找张三", None, state), SwitchArbitration::Pass, "{state}");
+    }
+}
+
+#[test]
+fn ce_v63_5_switch_flow_returns_to_continuous_or_standby_without_reading_leak() {
+    for (secs, want) in [(15, VoiceState::CommandPalette), (0, VoiceState::Standby)] {
+        for contact in [false, true] {
+            let mut sm = machine(secs);
+            let bot = sm.bots[0].clone();
+            sm.enter_reading_orca_chat(3, Some(bot.clone()), "test");
+            sm.return_to_reading_bot = Some(bot);
+            let (kw, action, other) = if contact {
+                let kw = command("微信找张三", "reading_orca_chat").expect("cmd");
+                (kw, "wechat_contact", "switch_app")
+            } else {
+                ("软件:wechat".to_string(), "switch_app", "wechat_contact")
+            };
+            let (changed, act) = sm.on_kws_command(&kw, 4);
+            assert!(changed);
+            assert_eq!((sm.state, sm.epoch), (VoiceState::SwitchingApp, 4));
+            match act {
+                KwsDispatchAction::SwitchApp(4, t) if !contact => assert_eq!(t.id, "wechat"),
+                KwsDispatchAction::OpenWechatContact(4, n, t) if contact => {
+                    assert_eq!((n.as_str(), t.id.as_str()), ("张三", "wechat"));
+                }
+                unexpected => panic!("unexpected dispatch {unexpected:?}"),
+            }
+            assert!(sm.return_to_reading_bot.is_none() && sm.reading_bot.is_none());
+
+            // Wrong epoch or wrong action never completes the request.
+            for (ep, act) in [(3, action), (4, "switch_bot"), (4, other)] {
+                assert!(!sm.on_orca_action_result(ep, act, true, "ok", "", "").0);
+                assert_eq!(sm.state, VoiceState::SwitchingApp);
+            }
+
+            assert!(sm.on_orca_action_result(4, action, true, "ok", "", "").0);
+            assert_eq!(sm.state, VoiceState::Toast);
+            assert!(sm.toast_ok && !sm.snapshot().toast_can_open_bot);
+            if !contact {
+                assert_eq!(sm.toast_text, "已切换到 微信");
+            }
+            sm.tick_at(Instant::now() + Duration::from_secs(3), false);
+            assert_eq!(sm.state, want);
+            assert_eq!(sm.continuous_mode, secs > 0);
+            assert!(sm.return_to_reading_bot.is_none());
+        }
+    }
+}
+
+#[test]
+fn ce_v63_5b_failure_timeout_and_late_result() {
+    let mut sm = machine(15);
+    sm.wake_command_palette(1, false, "test");
+    sm.on_kws_command("软件:wechat", 2);
+    let r = sm.on_orca_action_result(2, "switch_app", false, "not_running", "", "微信未打开");
+    assert!(r.0);
+    assert_eq!((sm.state, sm.toast_ok), (VoiceState::Toast, false));
+    assert_eq!(sm.toast_text, "微信未打开");
+    sm.tick_at(Instant::now() + Duration::from_secs(4), false);
+    assert_eq!(sm.state, VoiceState::Standby);
+
+    sm.wake_command_palette(10, false, "test");
+    sm.on_kws_command("软件:browser", 11);
+    sm.tick_at(Instant::now() + Duration::from_secs(7), false);
+    assert_eq!((sm.state, sm.toast_ok), (VoiceState::Toast, false));
+    assert!(!sm.on_orca_action_result(11, "switch_app", true, "ok", "", "").0);
+    assert!(!sm.toast_ok);
+}
+
+#[test]
+fn ce_v63_5c_rejected_contact_and_forbidden_states_do_nothing() {
+    let mut sm = machine(0);
+    sm.wake_command_palette(1, false, "test");
+    let (changed, act) = sm.on_kws_command(CONTACT_REJECTED_CMD, 1);
+    assert!(!changed && matches!(act, KwsDispatchAction::None));
+    assert_eq!(sm.state, VoiceState::CommandPalette);
+    assert_eq!(
+        describe_cmd_receipt(CONTACT_REJECTED_CMD, &sm),
+        (CONTACT_REJECTED_HINT.to_string(), -2)
+    );
+    for state in [
+        VoiceState::Listening,
+        VoiceState::PreviewConfirm,
+        VoiceState::ReviewingNeedsYou,
+    ] {
+        sm.state = state;
+        for kw in ["软件:wechat", "微信找:0"] {
+            let (changed, act) = sm.on_kws_command(kw, 9);
+            assert!(!changed && matches!(act, KwsDispatchAction::None));
+            assert_eq!(sm.state, state);
+        }
+    }
+}
+
+#[test]
+fn ce_v63_6_wechat_bridge_cannot_send_messages() {
+    let src = include_str!("../../src-ui/WeChatContactBridge.cs");
+    let code: String = src
+        .lines()
+        .map(|l| l.split("//").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    // One definition plus exactly one call site; the Enter key appears only as its constant and as
+    // the single down/up pair inside that definition.
+    assert_eq!(code.matches("PressEnterOnce(").count(), 2);
+    assert_eq!(code.matches("VK_RETURN").count(), 3);
+    assert_eq!(code.matches("0x0D").count(), 1);
+    for banned in [
+        "SendKeys",
+        "mouse_event",
+        "SetCursorPos",
+        "InvokePattern",
+        "MOUSEINPUT",
+        "\"发送\"",
+        "PostMessage",
+        "WM_CHAR",
+        "KEYEVENTF_UNICODE",
+    ] {
+        assert!(!code.contains(banned), "{banned} must not appear in the WeChat bridge");
+    }
+    let enter = code.find("PressEnterOnce(step").expect("call site");
+    let gate = code[..enter]
+        .rfind("RequireSearchBoxFocus(step")
+        .expect("focus gate before Enter");
+    let paste = code[..enter]
+        .find("PressCtrl(step, VK_V")
+        .expect("paste before Enter");
+    assert!(paste < gate, "focus must be re-verified between paste and Enter");
+    assert!(
+        code[..paste].contains("RequireSearchBoxFocus(step"),
+        "focus gate before paste"
+    );
+    assert!(code[enter..].contains("finally"), "clipboard restore lives in finally");
+}
+
+#[test]
+fn ce_v63_6b_app_targets_override_and_extend() {
+    let merged = merge_app_targets(
+        builtin_targets(),
+        r#"{"targets":[
+            {"id":"wps","processes":["demo-office.exe"]},
+            {"id":"notes","label":"记事本","aliases":["记事本","记"],"processes":["notes-app.exe"]},
+            {"id":"broken","aliases":["坏的"]},
+            {"id":"bad id","aliases":["空格"],"processes":["x"]}
+        ]}"#,
+    )
+    .expect("merge");
+    let cat = SwitchCatalog {
+        targets: merged,
+        ..SwitchCatalog::default()
+    };
+    let wps = cat.match_app_phrase("打开文档").expect("wps");
+    assert_eq!(wps.processes, vec!["demo-office".to_string()]);
+    let notes = cat.match_app_phrase("打开记事本").map(|t| t.id.as_str());
+    assert_eq!(notes, Some("notes"));
+    assert!(cat.match_app_phrase("打开记").is_none());
+    assert!(cat.match_app_phrase("打开坏的").is_none());
+    assert_eq!(cat.targets.len(), 6);
+    assert!(merge_app_targets(builtin_targets(), "nope").is_err());
+}

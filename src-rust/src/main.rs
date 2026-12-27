@@ -1,3 +1,5 @@
+mod app_switch;
+mod app_switch_eval;
 mod audio;
 mod audio_pipeline;
 mod card_arbitration;
@@ -23,19 +25,23 @@ mod state_machine;
 mod state_machine_kws;
 mod state_machine_needs_you;
 mod state_machine_reading;
+mod state_machine_switch;
 #[cfg(test)]
 mod tests_unit;
 #[cfg(test)]
 mod tests_v612;
 #[cfg(test)]
 mod tests_v62;
+#[cfg(test)]
+mod tests_v630;
+mod wechat_contacts;
 
 use audio::{MicCapture, FRAME_SAMPLES};
 use audio_pipeline::{AudioAction, AudioPipeline, AudioPipelineContext};
 use cmd_enrollment::{CmdEnrollSession, CommandEnrollmentProfile};
 use config::AppConfig;
 use daemon_bg::{
-    describe_cmd_receipt, dispatch_fallback_transcribe, handle_wetype_final,
+    describe_cmd_receipt, dispatch_fallback_transcribe, handle_wetype_final, reload_switch_catalog,
     resolve_bot_for_keyword, spawn_async_send, spawn_fetch_needs_you, spawn_refresh_bots,
     spawn_send_needs_you_reply, sync_session_epoch, BgEvent,
 };
@@ -47,8 +53,8 @@ use daemon_ui_cmd::{handle_ui_command, DaemonUiContext};
 use enrollment::EnrollmentProfile;
 use ipc::{
     AudioLevelEvent, DictationChannelEvent, HideSettingsEvent, IpcBroadcaster, LiveCaptionEvent,
-    ReleaseWetypeEvent, ScrollNeedsYouEvent, ScrollOrcaChatEvent, SwitchOrcaBotInplaceEvent,
-    UiCommand, CORE_VERSION, PROTOCOL_VERSION,
+    ReleaseWetypeEvent, ScrollNeedsYouEvent, ScrollOrcaChatEvent, SwitchAppEvent,
+    SwitchOrcaBotInplaceEvent, UiCommand, CORE_VERSION, PROTOCOL_VERSION,
 };
 use llama::LlamaServerManager;
 use orca_cli::{BotEntry, OrcaCli};
@@ -432,6 +438,7 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                             );
                             let ep = session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
                             pipeline.arm_card_entry_guard(now);
+                            reload_switch_catalog(&mut sm, &mut pipeline);
                             sm.wake_command_palette(ep, false, &format!("kws_wake:{}", keyword));
                             ipc.broadcast_json(&sm.snapshot());
                             spawn_refresh_bots(Arc::clone(&orca), bg_tx.clone());
@@ -459,6 +466,7 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                             );
                             let ep = session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
                             pipeline.arm_card_entry_guard(now);
+                            reload_switch_catalog(&mut sm, &mut pipeline);
                             sm.wake_command_palette(ep, false, "enrollment_dtw_wake");
                             ipc.broadcast_json(&sm.snapshot());
                             spawn_refresh_bots(Arc::clone(&orca), bg_tx.clone());
@@ -526,7 +534,11 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                                 VoiceState::CommandPalette | VoiceState::ReadingOrcaChat
                             ) && matches!(keyword.as_str(), "切换机器人" | "换机器人");
                             let selects_switch_picker = sm.state == VoiceState::ChoosingBotToOpen;
+                            let starts_switch = app_switch::is_app_command(&keyword)
+                                || (app_switch::is_contact_command(&keyword)
+                                    && keyword != app_switch::CONTACT_REJECTED_CMD);
                             let next_ep = if selects_palette_bot
+                                || starts_switch
                                 || is_open_cmd
                                 || enters_reading_scroll
                                 || enters_switch_picker
@@ -618,6 +630,14 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                                         bot_name: bot.name,
                                         host_name: bot.server_on.unwrap_or_else(|| "local".to_string()),
                                     });
+                                }
+                                KwsDispatchAction::SwitchApp(ep, target) => {
+                                    ipc.broadcast_json(&SwitchAppEvent::app(ep, target));
+                                }
+                                KwsDispatchAction::OpenWechatContact(ep, name, wechat) => {
+                                    ipc.broadcast_json(&SwitchAppEvent::wechat_contact(
+                                        ep, name, wechat,
+                                    ));
                                 }
                                 KwsDispatchAction::ScrollOrcaChat(ep, dir) => {
                                     pipeline.reset_for_state_change(false);
@@ -808,6 +828,13 @@ fn main() {
             "--e2e-ordinal-matrix" => {
                 if let Err(e) = e2e_harness::run_ordinal_matrix_only(&cfg) {
                     eprintln!("ORDINAL MATRIX FAILED: {}", e);
+                    std::process::exit(1);
+                }
+                return;
+            }
+            "--e2e-app-switch" => {
+                if let Err(e) = e2e_harness::run_app_switch_audio_only(&cfg) {
+                    eprintln!("{}", e);
                     std::process::exit(1);
                 }
                 return;

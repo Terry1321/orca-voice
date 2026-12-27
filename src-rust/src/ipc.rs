@@ -1,3 +1,4 @@
+use crate::app_switch::AppTarget;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
@@ -8,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 pub const PROTOCOL_VERSION: u32 = 6;
-pub const CORE_VERSION: &str = "6.2.0";
+pub const CORE_VERSION: &str = "6.3.0";
 const CLIENT_QUEUE_CAPACITY: usize = 64;
 const LEVELS_WATERMARK: usize = 48;
 const CONTROL_HARD_LIMIT: usize = 128;
@@ -213,6 +214,43 @@ pub struct SwitchOrcaBotInplaceEvent {
     pub epoch: u64,
     pub bot_name: String,
     pub host_name: String,
+}
+
+/// v6.3.0: raise a desktop app window (`switch_app`), or additionally open one whitelisted
+/// WeChat chat (`open_wechat_contact`, the only event with a non-empty `wechat_name`).
+#[derive(Debug, Clone, Serialize)]
+pub struct SwitchAppEvent {
+    pub event: &'static str,
+    pub epoch: u64,
+    pub target_id: String,
+    pub label: String,
+    pub processes: Vec<String>,
+    pub window_classes: Vec<String>,
+    pub window_titles: Vec<String>,
+    pub wechat_name: String,
+}
+
+impl SwitchAppEvent {
+    pub fn app(epoch: u64, t: AppTarget) -> Self {
+        Self {
+            event: "switch_app",
+            epoch,
+            target_id: t.id,
+            label: t.label,
+            processes: t.processes,
+            window_classes: t.window_classes,
+            window_titles: t.window_titles,
+            wechat_name: String::new(),
+        }
+    }
+
+    pub fn wechat_contact(epoch: u64, wechat_name: String, wechat: AppTarget) -> Self {
+        Self {
+            event: "open_wechat_contact",
+            wechat_name,
+            ..Self::app(epoch, wechat)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

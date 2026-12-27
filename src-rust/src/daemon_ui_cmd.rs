@@ -4,7 +4,7 @@ use crate::cmd_enrollment::{CmdEnrollSession, CommandEnrollmentProfile};
 use crate::config::AppConfig;
 use crate::daemon_bg::{
     dispatch_fallback_transcribe, handle_wetype_final, make_settings_snapshot,
-    resolve_api_key_for_probe, spawn_async_send, spawn_fetch_needs_you, spawn_refresh_bots,
+    reload_switch_catalog, resolve_api_key_for_probe, spawn_async_send, spawn_fetch_needs_you, spawn_refresh_bots,
     spawn_send_needs_you_reply, BgEvent,
 };
 use crate::daemon_enroll::{make_cmd_enroll_status, EnrollmentSession};
@@ -432,6 +432,7 @@ pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
             ctx.pipeline.reset_for_state_change(true);
             ctx.pending_samples.clear();
             while ctx.audio_rx.try_recv().is_ok() {}
+            reload_switch_catalog(ctx.sm, ctx.pipeline);
             ctx.sm.wake_command_palette(ep, true, "hotkey_wake");
             ctx.ipc.broadcast_json(&ctx.sm.snapshot());
             spawn_refresh_bots(Arc::clone(ctx.orca), ctx.bg_tx.clone());

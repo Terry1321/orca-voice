@@ -1,3 +1,4 @@
+use crate::app_switch::{is_app_command, is_contact_command};
 use crate::llama::{is_check_needs_you_intent, strip_punct_and_space};
 use crate::orca_cli::BotEntry;
 
@@ -233,7 +234,12 @@ pub fn is_scroll_command(kw: &str) -> bool {
 /// True for direct bot-name selection keywords (deferred to tail_flushed in CommandPalette
 /// so `"打开开发助手"` never prematurely fires `@开发助手` mid-sentence!).
 pub fn is_bot_name_command(kw: &str) -> bool {
-    if kw.is_empty() || is_open_bot_command(kw) || is_builtin_non_bot_command(kw) {
+    if kw.is_empty()
+        || is_open_bot_command(kw)
+        || is_builtin_non_bot_command(kw)
+        || is_app_command(kw)
+        || is_contact_command(kw)
+    {
         return false;
     }
     kw.starts_with("机器人:")
@@ -466,6 +472,15 @@ pub fn has_open_window_prefix(text: &str) -> bool {
 ///   (`取消操作 / 关闭窗口 / 退出小冰 / 退出小卡`) are allowed — ZERO mid-speech finish/switch/needs_you!
 /// - In `preview_confirm` / `confirming_needs_you_reply`, ONLY full 4-char `确认发送` is allowed for voice send!
 pub fn is_command_allowed_in_state(kw: &str, state: &str) -> bool {
+    if is_app_command(kw) {
+        return matches!(
+            state,
+            "command_palette" | "reading_orca_chat" | "choosing_bot_to_open"
+        );
+    }
+    if is_contact_command(kw) {
+        return matches!(state, "command_palette" | "reading_orca_chat");
+    }
     if matches!(kw, "关闭窗口" | "取消操作" | "退出小冰" | "退出小卡") {
         return matches!(
             state,

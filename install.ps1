@@ -61,6 +61,9 @@ if (Test-Path $icoSrc) {
 
 # Copy example config & keyword templates without overwriting user customizations
 Copy-Item -Force (Join-Path $repoRoot "config\settings.example.json") (Join-Path $InstallDir "settings.example.json")
+foreach ($example in @("app_targets.example.json", "wechat_contacts.example.json")) {
+    Copy-Item -Force (Join-Path $repoRoot "config\$example") (Join-Path $InstallDir $example)
+}
 
 $wakeSrc = Join-Path $repoRoot "config\keywords.txt"
 if (-not (Test-Path $wakeSrc)) {
@@ -104,7 +107,7 @@ if ($EnableAutostart) {
     Write-Host "Created startup shortcut -> $lnk" -ForegroundColor Green
 }
 
-Write-Host "`nInstalled OrcaVoice v6.2.0 -> $InstallDir" -ForegroundColor Green
+Write-Host "`nInstalled OrcaVoice v6.3.0 -> $InstallDir" -ForegroundColor Green
 Write-Host "Next steps:" -ForegroundColor Yellow
 Write-Host "  1. Place sherpa-onnx DLLs in $InstallDir\libs\ and open-source models in $InstallDir\models\ (see README.md)."
 Write-Host "  2. Launch $installedUi (double-click tray icon to run 3-pass voice wake enrollment)."

@@ -12,7 +12,7 @@
 
 ## 简介 / Overview
 
-**OrcaVoice（小冰小冰 v6.2.0）** 是一款面向 Windows 10/11 的**纯本地语音唤醒与 Orca 多机器人免手调度桌面助手**（Rust 高性能音频/状态机核心 + C# WPF 无焦点毛玻璃浮窗）。
+**OrcaVoice（小冰小冰 v6.3.0）** 是一款面向 Windows 10/11 的**纯本地语音唤醒与 Orca 多机器人免手调度桌面助手**（Rust 高性能音频/状态机核心 + C# WPF 无焦点毛玻璃浮窗）。
 
 在电脑上安装 Orca 后，无需切窗口、无需动手，喊一声 **「小冰小冰」** 即可自动发现本机及已配对远端主机上的全部 Orca 机器人，实现**车机级连续对话（免重复唤醒）、零句中抢断收音、全机器人统一「确认发送」防误发、两步编号原地主窗零新建窗口切页、双阅读页极简「上 / 下 / 到底部」高优势 DTW 免手翻页与全端待处理（Needs-You）富文本语音审批**。
 
@@ -20,6 +20,10 @@
 
 ## 核心特性 / Key Features
 
+- **语音切换常用软件 + 白名单直达微信聊天窗（v6.3.0）**：
+  - 说 **「打开微信 / 切浏览器 / 切回欧卡 / 打开 WPS / 回到桌面」** 直接把已打开的软件置前（纯 Win32，不模拟按键；软件没开就如实提示，不会代为启动）；
+  - 说 **「微信找张三」** 或 **「打开和张三的聊天」** 切到该聊天窗。**只认本机白名单、只切窗、绝不发送消息**；未命中或重名一律拒绝，无法确认焦点在微信搜索框时立即停止；
+  - 仅在指令面板与阅读小条生效（切软件另含切机器人选单），收音和确认发送时不响应。
 - **100% 离线流式「小冰小冰」唤醒 + 11 可逆导航口令个人 DTW 校准 + 个人词表外挂（v6.2.0）**：
   - 基于 `sherpa-onnx v2.0.4` Zipformer KWS + `Silero VAD` 解耦（12x 校准一致 AGC + ≤6x 低增益 VAD），待命 CPU 占用 `< 1%`；
   - 设置窗支持 3 遍 Siri 式个人唤醒校准（`enrollment\`，自动平滑兼容旧「小卡同学」模板不阻断「小冰小冰」唤醒）以及 **11 项可逆导航口令个人 Log-Mel + DTW 校准**（`第一个~第六个 / 上 / 下 / 到底部 / 切换机器人 / 关闭`，彻底移除不可逆「发送」，支持单字「上/下」高优势 DTW 放行：`<=0.58` 且次优间距 `>=0.12`）；
@@ -155,7 +159,9 @@ orca-voice/
 │   ├── settings.example.json             # 通用配置示例（含 continuous_listen_sec、high_risk_bots 与 sender_name）
 │   ├── keywords.txt                      # 唤醒词「小冰小冰」4 字叠词拼音变体词表
 │   ├── keywords_wake.example.txt         # 唤醒词「小冰小冰」示例词表
-│   └── keywords_cmd.example.txt          # 通用指令词与示例机器人拼音词表
+│   ├── keywords_cmd.example.txt          # 通用指令词与示例机器人拼音词表
+│   ├── app_targets.example.json          # 可选：增改语音可切换的软件
+│   └── wechat_contacts.example.json      # 可选：微信常用联系人白名单示例（假名）
 ├── scripts/
 │   ├── generate-icon.cs                  # 纯 C# 矢量多分辨率 .ico 生成脚本
 │   ├── package-portable-update.ps1       # 构建机一键打 ~2.5MB 极轻便携热更包（含 keywords.txt 与 SHA256SUMS.txt）
@@ -164,9 +170,10 @@ orca-voice/
 │   ├── V6_DETERMINISTIC_CONTRACT.md               # v6.0 音频/状态机/三态协议架构契约
 │   ├── V61_OPEN_BOT_CONTRACT.md                   # v6.1 锁目标防劫持与机器人窗口协议契约
 │   ├── V611_INPLACE_SWITCH_AND_SCROLL_CONTRACT.md # v6.1.1~v6.1.3 原地切页、极简滚屏与口令校准契约
-│   └── V62_XIAOBING_AND_CONTINUOUS_CONTRACT.md    # v6.2.0 小冰小冰唤醒、防误发根治与连续对话契约
-├── src-rust/                                      # Rust 核心（Cargo.toml + 29 个聚焦模块 + 全套单元测试）
-└── src-ui/                                        # C# WPF 浮窗、UIA 主窗桥接、设置窗与独立 build.ps1（15 个源码模块，0 警告编译）
+│   ├── V62_XIAOBING_AND_CONTINUOUS_CONTRACT.md    # v6.2.0 小冰小冰唤醒、防误发根治与连续对话契约
+│   └── V63_APP_SWITCH_CONTRACT.md                 # v6.3.0 语音切换软件与白名单直达微信聊天窗契约
+├── src-rust/                                      # Rust 核心（Cargo.toml + 34 个聚焦模块 + 全套单元测试）
+└── src-ui/                                        # C# WPF 浮窗、UIA 主窗桥接、设置窗与独立 build.ps1（18 个源码模块，0 警告编译）
 ```
 
 ---
@@ -225,14 +232,14 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 ### 1. 在构建机打包（生成 ~2.5 MB 校验压缩包，零权重）
 
 ```powershell
-# 自动编译并打包 build\OrcaVoice-v6.2.0-portable-update.zip（含二进制、keywords.txt、keywords_cmd.txt、热更脚本与 SHA256SUMS.txt）
+# 自动编译并打包 build\OrcaVoice-v6.3.0-portable-update.zip（含二进制、keywords.txt、keywords_cmd.txt、热更脚本与 SHA256SUMS.txt）
 .\scripts\package-portable-update.ps1 -BuildFirst
 ```
 
 ### 2. 在主力机解压并一键热更新
 
 ```powershell
-# 解压 OrcaVoice-v6.2.0-portable-update.zip 后在解压目录执行：
+# 解压 OrcaVoice-v6.3.0-portable-update.zip 后在解压目录执行：
 powershell -ExecutionPolicy Bypass -File .\apply-portable-update.ps1
 ```
 
@@ -252,11 +259,22 @@ powershell -ExecutionPolicy Bypass -File .\apply-portable-update.ps1
 | **选定机器人发消息** | `第一个` / `一号` / `选一` / `<机器人名>` / `本机` | 锁定目标并自动开启收音（WeType 或本机 SenseVoiceSmall 兜底） |
 | **两步编号原地切页** | 先说 `切换机器人` / `切机器人` / `换机器人`（阅读小条亦可说 `换一个`）<br>→ 再说 `第一个`~`第六个` / `一号`~`六号` | 在现有 Orca 主窗内原地切到该机器人聊天页（0 新建窗口、绝不误启听写）并弹出右下角 6 胶囊阅读小条 |
 | **一步直达原地切页** | `打开第一个` / `打开一号` / `打开<机器人名>` / `切到<机器人名>` / `换到<机器人名>` | 直接在现有 Orca 主窗内原地切到该机器人聊天页并进入阅读小条 |
+| **切换常用软件** | `打开微信` / `切浏览器` / `切回欧卡` / `打开WPS` / `打开文档` / `回到桌面` | 把已打开的软件置前，成功后进入连续对话窗（设为关闭则休眠） |
+| **直达微信聊天窗** | `微信找张三` / `打开微信找三哥` / `打开和张三的聊天` | 仅限本机白名单，只切窗不发消息 |
 | **免手整页翻页阅读** | `上` / `下` / `底部` / `顶部` / `上页` / `下页` / `到底部` / `到顶部`<br>阅读小条内：`切机器人` / `回复` / `说话` / `关闭` | 原生 UIA 整页上下翻页与一键置底/置顶、切其他机器人、直接回复当前机器人（发完自动回归小条）或关闭小条 |
 | **收音中控制** | 说完自然停顿 `1.8s` 自动上屏（零句中抢断）<br>紧急逃生口令：`取消操作` / `关闭窗口` / `退出小冰` / `退出小卡` | 自动进入确认预览卡（800ms 入态防串音冷却窗） |
 | **预览确认卡** | 全机器人统一完整 4 字 `确认发送`<br>`打开窗口` / `换机器人` / `重说` / `关闭` | 发出消息（发完自动进入连续对话或回归阅读小条）、打开主聊天窗、更换对象或重录 |
 | **查看全端待处理** | `查看待处理` / `有没有什么需要我的` / `第零个` | 并发拉取全端 Needs-You 决策队列 |
 | **审批待处理卡** | `上` / `下` / `到底部` / `到顶部` / `往下翻` / `往上翻`<br>`上一个` / `下一个`（切待办）· `第一个`~`第六个` / `其他` → `确认发送` | 翻页阅读 Markdown 详情并语音批复回传对应机器人（全部批完自动进入连续对话窗） |
+
+### 可选：微信白名单与自定义软件（v6.3.0）
+
+以下文件只放在本机 `%LOCALAPPDATA%\OrcaVoice\`（或 `ORCAVOICE_HOME`），**不要提交到仓库**。每次唤醒时重新读取，无需重启。
+
+- `wechat_contacts.json`：参考 `config/wechat_contacts.example.json`。`wechat_name` 必须与微信备注名或群名完全一致，`aliases` 是口头称呼。语音识别常写成同音字，识别不中时看字幕写成了什么，把那个写法加进 `aliases`。没有此文件时，会只读兼容 `%LOCALAPPDATA%\DailyActivity\contacts-rules.json`（若存在）；都没有则不响应找人口令。
+- `app_targets.json`：参考 `config/app_targets.example.json`。相同 `id`（`wechat / browser / orca / wps / desktop`）覆盖内置项，新 `id` 需要 `aliases` 与 `processes`。
+- 识别提示：「打开X」比两三个字的「切X」更稳；当前流式中文模型听不出英文字母，切 WPS 请说「打开文档」。
+- 旧机器热更新后，新增口令词需加 `-UpdateKeywords` 才写入 `keywords_cmd.txt`；不加也能用，只是同音误识时不会自动纠正。
 
 ---
 

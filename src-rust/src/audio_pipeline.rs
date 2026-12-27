@@ -1,3 +1,4 @@
+use crate::app_switch::{arbitrate_switch, SwitchArbitration, SwitchCatalog};
 use crate::audio::{AudioChunkStats, SmoothHoldAgc, FRAME_SAMPLES};
 use crate::card_arbitration::{
     arbitrate_card_final_command_v613_with_bots, is_confirm_state, is_irreversible_send_cmd,
@@ -22,6 +23,7 @@ use crate::sherpa_ffi::{KeywordSpotter, SileroVad, StreamingAsr};
 use crate::state_machine::VoiceState;
 use serde_json::json;
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// 256ms preroll ring buffer (8 frames * 512 samples @ 16kHz).
@@ -134,6 +136,9 @@ pub struct AudioPipeline {
     pending_reply_kws: Option<String>,
     pending_switch_kws: Option<String>,
     pending_close_kws: Option<String>,
+    /// v6.3.0: app-switch KWS hit (`软件:<id>`); corroborates the final ASR text, never fires alone.
+    pending_app_kws: Option<String>,
+    pub switch_catalog: Arc<SwitchCatalog>,
     cmd_utterance_buf: Vec<f32>,
     cmd_speech_peak_rms: f32,
     listening_kws_muted_until: Option<Instant>,
@@ -183,6 +188,8 @@ impl AudioPipeline {
             pending_reply_kws: None,
             pending_switch_kws: None,
             pending_close_kws: None,
+            pending_app_kws: None,
+            switch_catalog: Arc::new(SwitchCatalog::default()),
             cmd_utterance_buf: Vec::with_capacity(16000 * 3),
             cmd_speech_peak_rms: 0.0,
             listening_kws_muted_until: None,
@@ -202,6 +209,7 @@ impl AudioPipeline {
         self.pending_reply_kws = None;
         self.pending_switch_kws = None;
         self.pending_close_kws = None;
+        self.pending_app_kws = None;
         self.cmd_utterance_buf.clear();
         self.cmd_speech_peak_rms = 0.0;
     }
@@ -629,6 +637,12 @@ impl AudioPipeline {
         defer_bot_kws: bool,
         defer_scroll_kws: bool,
     ) -> Option<String> {
+        if let Some(cmd) = self.switch_catalog.command_for_kws(&h) {
+            if is_command_allowed_in_state(&cmd, state_str) {
+                self.pending_app_kws = Some(cmd);
+            }
+            return None;
+        }
         if state_str == "reading_orca_chat" {
             if is_ordinal_selection_cmd(&h) {
                 self.pending_ordinal_kws.push(h);
@@ -904,18 +918,31 @@ impl AudioPipeline {
             let peak_rms = self.cmd_speech_peak_rms;
             self.cmd_speech_peak_rms = 0.0;
 
-            let mut arb = arbitrate_card_final_command_v613_with_bots(
+            let pend_app = self.pending_app_kws.take();
+            let switch_arb = arbitrate_switch(
                 &final_utterance,
-                &pend_ords,
-                &pend_bots,
-                pend_send.as_deref(),
-                pend_scroll.as_deref(),
-                pend_reply.as_deref(),
-                pend_switch.as_deref(),
-                pend_close.as_deref(),
+                pend_app.as_deref(),
                 state_str,
+                &self.switch_catalog,
                 ctx.bots,
             );
+            let switch_blocked = switch_arb == SwitchArbitration::Block;
+            let mut arb = match switch_arb {
+                SwitchArbitration::Command(cmd, src) => CardArbitrationOutcome::Command(cmd, src),
+                SwitchArbitration::Block => CardArbitrationOutcome::None,
+                SwitchArbitration::Pass => arbitrate_card_final_command_v613_with_bots(
+                    &final_utterance,
+                    &pend_ords,
+                    &pend_bots,
+                    pend_send.as_deref(),
+                    pend_scroll.as_deref(),
+                    pend_reply.as_deref(),
+                    pend_switch.as_deref(),
+                    pend_close.as_deref(),
+                    state_str,
+                    ctx.bots,
+                ),
+            };
             // v6.1.2 Single-char 上/下 room-hum energy guard (blocks 1-char noise artifacts < 0.0012 RMS)
             if let CardArbitrationOutcome::Command(ref cmd, "streaming_asr") = arb {
                 let norm = crate::llama::strip_punct_and_space(&final_utterance);
@@ -927,10 +954,12 @@ impl AudioPipeline {
                 }
             }
             // v6.2.0 Personal 11-navigation-command DTW rescue (NEVER triggers any send command!)
-            if matches!(
-                arb,
-                CardArbitrationOutcome::None | CardArbitrationOutcome::AmbiguousOrdinal
-            ) {
+            if !switch_blocked
+                && matches!(
+                    arb,
+                    CardArbitrationOutcome::None | CardArbitrationOutcome::AmbiguousOrdinal
+                )
+            {
                 if let Some(cprof) = ctx.cmd_enroll_profile {
                     if !cprof.is_empty() {
                         let ev = cprof.match_utterance(

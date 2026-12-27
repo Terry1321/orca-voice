@@ -104,6 +104,11 @@ pub fn run_ordinal_matrix_only(cfg: &AppConfig) -> Result<(), String> {
     crate::ordinal_eval::run_ordinal_confusion_matrix(&mut pipe, &mut sim_now)
 }
 
+pub fn run_app_switch_audio_only(cfg: &AppConfig) -> Result<(), String> {
+    let (_lib, mut pipe) = build_production_pipeline(cfg)?;
+    crate::app_switch_eval::run_app_switch_audio(cfg, &mut pipe)
+}
+
 /// Gate 1 (CE-1 + CE-2 + AC-1 + AC-2 + SenseVoiceSmall):
 /// 100% production `AudioPipeline::process_audio_frame` path — ZERO `flush_offline()`, ZERO VAD bypass!
 pub fn run_gate1_audio(cfg: &AppConfig) -> Result<(), String> {

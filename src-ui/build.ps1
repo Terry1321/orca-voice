@@ -28,6 +28,9 @@ $sources = @(
     "BubbleReadingBar.cs",
     "BubbleWindowWeType.cs",
     "OrcaMainWindowBridge.cs",
+    "AppWindowBridge.cs",
+    "WeChatContactBridge.cs",
+    "BubbleWindowAppSwitch.cs",
     "BubbleWindow.cs",
     "SettingsCmdEnrollPanel.cs",
     "SettingsWindow.cs",
@@ -67,6 +70,6 @@ if (-not [string]::IsNullOrWhiteSpace($icoPath)) {
     @sources
 
 if ($LASTEXITCODE -ne 0) {
-    throw "OrcaVoice v6.2.0 UI compilation failed with exit code $LASTEXITCODE"
+    throw "OrcaVoice v6.3.0 UI compilation failed with exit code $LASTEXITCODE"
 }
-Write-Host "UI v6.2.0 build succeeded (zero warnings): $outExe ($([math]::Round((Get-Item $outExe).Length/1KB,1)) KB)"
+Write-Host "UI v6.3.0 build succeeded (zero warnings): $outExe ($([math]::Round((Get-Item $outExe).Length/1KB,1)) KB)"
