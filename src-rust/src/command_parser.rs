@@ -9,7 +9,8 @@ pub fn has_negation_or_edit_intent(text: &str) -> bool {
         "等等", "慢点", "先看", "确认一下", "检查一下", "不是", "不对", "取消", "算了", "重新",
         "重说", "换一个", "再改", "再看", "还是", "或者", "别选", "不选", "别打", "不开",
         "别开", "别看", "别切", "不打", "不看", "不切", "不用开", "不用打", "别进", "不进",
-        "别查", "不查", "别跳", "不跳",
+        "别查", "不查", "别跳", "不跳", "别往", "别向", "别翻", "别滚", "不往", "不向",
+        "不翻", "不滚", "别回", "不回", "不用回",
     ];
     BLOCKERS.iter().any(|w| norm.contains(w))
 }
@@ -129,6 +130,9 @@ fn is_builtin_non_bot_command(kw: &str) -> bool {
             | "第零个"
             | "往下翻"
             | "往上翻"
+            | "往下滚"
+            | "往上滚"
+            | "回复"
             | "下一个"
             | "上一个"
             | "重选"
@@ -160,6 +164,12 @@ fn is_builtin_non_bot_command(kw: &str) -> bool {
             | "第六个"
             | "选六"
     )
+}
+
+/// True for v6.1.1 page-scroll keywords (deferred to tail_flushed in CommandPalette / ReadingOrcaChat
+/// so negated phrases like `"别往下滚"` / `"不要往上滚"` NEVER misfire mid-sentence!).
+pub fn is_scroll_command(kw: &str) -> bool {
+    matches!(kw, "往下滚" | "往上滚" | "往下翻" | "往上翻")
 }
 
 /// True for direct bot-name selection keywords (deferred to tail_flushed in CommandPalette
@@ -404,6 +414,7 @@ pub fn is_command_allowed_in_state(kw: &str, state: &str) -> bool {
                 | "preview_confirm"
                 | "reviewing_needs_you"
                 | "confirming_needs_you_reply"
+                | "reading_orca_chat"
         );
     }
     if matches!(kw, "关闭" | "取消" | "退出" | "算了") {
@@ -414,12 +425,14 @@ pub fn is_command_allowed_in_state(kw: &str, state: &str) -> bool {
                 | "preview_confirm"
                 | "reviewing_needs_you"
                 | "confirming_needs_you_reply"
+                | "reading_orca_chat"
         );
     }
     match state {
         "command_palette" => {
             is_open_bot_command(kw)
                 || is_bot_name_command(kw)
+                || is_scroll_command(kw)
                 || matches!(
                     kw,
                     "查看待处理"
@@ -444,6 +457,9 @@ pub fn is_command_allowed_in_state(kw: &str, state: &str) -> bool {
                         | "第六个"
                         | "选六"
                 )
+        }
+        "reading_orca_chat" => {
+            is_open_bot_command(kw) || is_scroll_command(kw) || kw == "回复"
         }
         "choosing_bot" => {
             is_bot_name_command(kw)
@@ -534,36 +550,88 @@ pub fn parse_spoken_card_command_with_bots(
     bots: &[BotEntry],
 ) -> Option<String> {
     let norm = strip_punct_and_space(text);
-    let max_len = if state == "command_palette" { 24 } else { 16 };
+    let max_len = if matches!(state, "command_palette" | "reading_orca_chat") {
+        24
+    } else {
+        16
+    };
     if norm.is_empty() || norm.chars().count() > max_len {
         return None;
     }
 
-    // 0) Open-bot-window intent (v6.1):
+    // 0) Open-bot-window & in-place scroll intent (v6.1 / v6.1.1):
     // - Check Needs-You intent FIRST so "查看待处理 / 看看需要我的" never collides with open-bot!
-    // - In CommandPalette: "打开/查看/切到/看看 + <bot|ordinal>" -> OpenBotWindow (NEVER start WeType!)
-    // - In PreviewConfirm / Toast: "打开窗口 / 打开聊天窗 / 看回复" -> Open active/just-sent bot window!
-    if state == "command_palette" && !is_check_needs_you_intent(&norm) {
-        if has_open_window_prefix(&norm) {
-            return parse_open_bot_command_with_bots(&norm, bots);
+    // - In CommandPalette / ReadingOrcaChat:
+    //   * "往下滚/往上滚/下一页/上一页/往下翻/往上翻" -> in-place page scroll (strictly rejects negation!)
+    //   * "打开/查看/切到/看看 + <bot|ordinal>" -> in-place switch bot (NEVER start WeType!)
+    // - In ReadingOrcaChat: "回复/说话/发消息" -> start speaking to current bot!
+    if matches!(state, "command_palette" | "reading_orca_chat") {
+        if has_negation_or_edit_intent(&norm)
+            && (norm.contains("滚")
+                || norm.contains("翻")
+                || norm.contains("页")
+                || norm.contains("打开")
+                || norm.contains("看看")
+                || norm.contains("查看")
+                || norm.contains("切到")
+                || norm.contains("切换到")
+                || norm.contains("跳到")
+                || norm.contains("跳转到")
+                || norm.contains("进入"))
+        {
+            return None;
         }
-        if let Some(open_cmd) = parse_open_bot_command_with_bots(&norm, bots) {
-            return Some(open_cmd);
+        if !has_negation_or_edit_intent(&norm) {
+            if matches!(
+                norm.as_str(),
+                "往下滚"
+                    | "向下滚"
+                    | "往下滚动"
+                    | "向下滚动"
+                    | "往下翻"
+                    | "向下翻"
+                    | "下一页"
+                    | "下翻"
+                    | "翻页"
+                    | "往下看"
+                    | "往下滑"
+                    | "向下滑"
+            ) {
+                return Some("往下滚".to_string());
+            }
+            if matches!(
+                norm.as_str(),
+                "往上滚"
+                    | "向上滚"
+                    | "往上滚动"
+                    | "向上滚动"
+                    | "往上翻"
+                    | "向上翻"
+                    | "上一页"
+                    | "上翻"
+                    | "往上看"
+                    | "往上滑"
+                    | "向上滑"
+            ) {
+                return Some("往上滚".to_string());
+            }
+            if state == "reading_orca_chat"
+                && matches!(
+                    norm.as_str(),
+                    "回复" | "说话" | "发消息" | "开始说话" | "给他发消息" | "发语音"
+                )
+            {
+                return Some("回复".to_string());
+            }
         }
-    }
-    // Also reject negated open-bot phrases ("不要打开/查看/切换到/进入...") in CommandPalette
-    if state == "command_palette"
-        && has_negation_or_edit_intent(&norm)
-        && (norm.contains("打开")
-            || norm.contains("看看")
-            || norm.contains("查看")
-            || norm.contains("切到")
-            || norm.contains("切换到")
-            || norm.contains("跳到")
-            || norm.contains("跳转到")
-            || norm.contains("进入"))
-    {
-        return None;
+        if !is_check_needs_you_intent(&norm) {
+            if has_open_window_prefix(&norm) {
+                return parse_open_bot_command_with_bots(&norm, bots);
+            }
+            if let Some(open_cmd) = parse_open_bot_command_with_bots(&norm, bots) {
+                return Some(open_cmd);
+            }
+        }
     }
     if matches!(state, "preview_confirm" | "toast")
         && !has_negation_or_edit_intent(&norm)

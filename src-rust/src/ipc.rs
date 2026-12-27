@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 pub const PROTOCOL_VERSION: u32 = 6;
-pub const CORE_VERSION: &str = "6.1.0";
+pub const CORE_VERSION: &str = "6.1.1";
 const CLIENT_QUEUE_CAPACITY: usize = 64;
 const LEVELS_WATERMARK: usize = 48;
 const CONTROL_HARD_LIMIT: usize = 128;
@@ -63,6 +63,23 @@ pub enum UiCommand {
     },
     /// v6.1: Open active PreviewConfirm or just-sent Toast bot's Home Chat window
     OpenActiveBotWindow,
+    /// v6.1.1: Scroll active Orca Main Window chat page ("up" | "down")
+    ScrollOrcaPage {
+        direction: String,
+    },
+    /// v6.1.1: Start speaking to the currently read bot (from ReadingOrcaChat "说话" pill)
+    ReadingStartSpeak,
+    /// v6.1.1: Three-state result reported back by UI OrcaMainWindowBridge (never blocks UI thread)
+    OrcaActionResult {
+        epoch: u64,
+        action: String,
+        ok: bool,
+        status: String,
+        #[serde(default)]
+        bot_name: String,
+        #[serde(default)]
+        detail: String,
+    },
     RetrySpeak,
     ManualClose,
     RefreshBots,
@@ -176,10 +193,18 @@ pub struct ScrollNeedsYouEvent {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct FocusOrcaWindowEvent {
+pub struct SwitchOrcaBotInplaceEvent {
     pub event: &'static str,
+    pub epoch: u64,
     pub bot_name: String,
-    pub window_key: String,
+    pub host_name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ScrollOrcaChatEvent {
+    pub event: &'static str,
+    pub epoch: u64,
+    pub direction: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

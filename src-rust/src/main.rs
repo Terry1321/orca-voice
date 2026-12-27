@@ -20,6 +20,7 @@ mod sherpa_ffi;
 mod state_machine;
 mod state_machine_kws;
 mod state_machine_needs_you;
+mod state_machine_reading;
 #[cfg(test)]
 mod tests_unit;
 
@@ -28,16 +29,16 @@ use audio_pipeline::{AudioAction, AudioPipeline, AudioPipelineContext};
 use config::AppConfig;
 use daemon_bg::{
     describe_cmd_receipt, dispatch_fallback_transcribe, handle_wetype_final,
-    resolve_bot_for_keyword, spawn_async_send, spawn_fetch_needs_you, spawn_open_bot_window,
-    spawn_refresh_bots, spawn_send_needs_you_reply, sync_session_epoch, BgEvent,
+    resolve_bot_for_keyword, spawn_async_send, spawn_fetch_needs_you, spawn_refresh_bots,
+    spawn_send_needs_you_reply, sync_session_epoch, BgEvent,
 };
 use daemon_enroll::{process_enrollment_frame, EnrollmentSession};
 use daemon_ui_cmd::{handle_ui_command, DaemonUiContext};
 use enrollment::EnrollmentProfile;
 use ipc::{
-    AudioLevelEvent, DictationChannelEvent, FocusOrcaWindowEvent, HideSettingsEvent,
-    IpcBroadcaster, LiveCaptionEvent, ReleaseWetypeEvent, ScrollNeedsYouEvent, UiCommand,
-    CORE_VERSION, PROTOCOL_VERSION,
+    AudioLevelEvent, DictationChannelEvent, HideSettingsEvent, IpcBroadcaster, LiveCaptionEvent,
+    ReleaseWetypeEvent, ScrollNeedsYouEvent, ScrollOrcaChatEvent, SwitchOrcaBotInplaceEvent,
+    UiCommand, CORE_VERSION, PROTOCOL_VERSION,
 };
 use llama::LlamaServerManager;
 use orca_cli::{BotEntry, OrcaCli};
@@ -238,21 +239,6 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                     if sm.on_send_finished(epoch, result) {
                         if sm.state == VoiceState::Toast {
                             pipeline.arm_card_entry_guard(Instant::now());
-                        }
-                        ipc.broadcast_json(&sm.snapshot());
-                    }
-                }
-                BgEvent::OpenBotFinished { epoch, bot, result } => {
-                    let ok = result.ok;
-                    let wkey = result.window_key.clone().unwrap_or_default();
-                    let bname = bot.name.clone();
-                    if sm.on_open_bot_finished(epoch, bot, result) {
-                        if ok {
-                            ipc.broadcast_json(&FocusOrcaWindowEvent {
-                                event: "focus_orca_window",
-                                bot_name: bname,
-                                window_key: wkey,
-                            });
                         }
                         ipc.broadcast_json(&sm.snapshot());
                     }
@@ -552,8 +538,12 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                                             | "第三" | "第三个" | "选三" | "第四" | "第四个" | "选四"
                                             | "第五" | "第五个" | "选五" | "第六" | "第六个" | "选六"
                                     ));
+                            let enters_reading_scroll = sm.state == VoiceState::CommandPalette
+                                && command_parser::is_scroll_command(&keyword);
                             let next_ep = if selects_palette_bot
                                 || is_open_cmd
+                                || enters_reading_scroll
+                                || (sm.state == VoiceState::ReadingOrcaChat && keyword == "回复")
                                 || matches!(keyword.as_str(), "查看待处理" | "第零个")
                                 || (sm.state == VoiceState::CommandPalette && keyword == "其他")
                                 || (sm.state == VoiceState::ReviewingNeedsYou && keyword == "其他")
@@ -634,13 +624,20 @@ fn run_daemon(mut cfg: AppConfig, dry_run_override: bool) -> Result<(), String> 
                                     );
                                 }
                                 KwsDispatchAction::OpenBotWindow(ep, bot) => {
-                                    spawn_open_bot_window(
-                                        Arc::clone(&orca),
-                                        ep,
-                                        bot,
-                                        Arc::clone(&session_epoch),
-                                        bg_tx.clone(),
-                                    );
+                                    ipc.broadcast_json(&SwitchOrcaBotInplaceEvent {
+                                        event: "switch_orca_bot_inplace",
+                                        epoch: ep,
+                                        bot_name: bot.name,
+                                        host_name: bot.server_on.unwrap_or_else(|| "local".to_string()),
+                                    });
+                                }
+                                KwsDispatchAction::ScrollOrcaChat(ep, dir) => {
+                                    pipeline.reset_for_state_change(false);
+                                    ipc.broadcast_json(&ScrollOrcaChatEvent {
+                                        event: "scroll_orca_chat",
+                                        epoch: ep,
+                                        direction: dir.to_string(),
+                                    });
                                 }
                                 KwsDispatchAction::ScrollNeedsYou(dir) => {
                                     pipeline.reset_for_state_change(false);

@@ -3,15 +3,16 @@ use crate::cloud_api;
 use crate::config::AppConfig;
 use crate::daemon_bg::{
     dispatch_fallback_transcribe, handle_wetype_final, make_settings_snapshot,
-    resolve_api_key_for_probe, spawn_async_send, spawn_fetch_needs_you, spawn_open_bot_window,
-    spawn_refresh_bots, spawn_send_needs_you_reply, BgEvent,
+    resolve_api_key_for_probe, spawn_async_send, spawn_fetch_needs_you, spawn_refresh_bots,
+    spawn_send_needs_you_reply, BgEvent,
 };
 use crate::daemon_enroll::EnrollmentSession;
 use crate::dpapi;
 use crate::enrollment::EnrollmentProfile;
 use crate::ipc::{
     CloudModelsEvent, CloudTestEvent, DictationChannelEvent, EnrollStatusEvent, IpcBroadcaster,
-    OpenSettingsEvent, ReleaseWetypeEvent, UiCommand, PROTOCOL_VERSION,
+    LiveCaptionEvent, OpenSettingsEvent, ReleaseWetypeEvent, ScrollOrcaChatEvent,
+    SwitchOrcaBotInplaceEvent, UiCommand, PROTOCOL_VERSION,
 };
 use crate::llama::LlamaServerManager;
 use crate::logger;
@@ -515,13 +516,12 @@ pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
                 ctx.sm
                     .enter_opening_bot(ep, bot.clone(), "ui_click_open_bot");
                 ctx.ipc.broadcast_json(&ctx.sm.snapshot());
-                spawn_open_bot_window(
-                    Arc::clone(ctx.orca),
-                    ep,
-                    bot,
-                    Arc::clone(ctx.session_epoch),
-                    ctx.bg_tx.clone(),
-                );
+                ctx.ipc.broadcast_json(&SwitchOrcaBotInplaceEvent {
+                    event: "switch_orca_bot_inplace",
+                    epoch: ep,
+                    bot_name: bot.name.clone(),
+                    host_name: bot.server_on.unwrap_or_else(|| "local".to_string()),
+                });
             }
         }
         UiCommand::OpenActiveBotWindow => {
@@ -538,13 +538,84 @@ pub fn handle_ui_command(cmd: UiCommand, ctx: &mut DaemonUiContext<'_>) {
                 ctx.sm
                     .enter_opening_bot(ep, bot.clone(), "ui_click_open_active_bot");
                 ctx.ipc.broadcast_json(&ctx.sm.snapshot());
-                spawn_open_bot_window(
-                    Arc::clone(ctx.orca),
-                    ep,
-                    bot,
-                    Arc::clone(ctx.session_epoch),
-                    ctx.bg_tx.clone(),
-                );
+                ctx.ipc.broadcast_json(&SwitchOrcaBotInplaceEvent {
+                    event: "switch_orca_bot_inplace",
+                    epoch: ep,
+                    bot_name: bot.name.clone(),
+                    host_name: bot.server_on.unwrap_or_else(|| "local".to_string()),
+                });
+            }
+        }
+        UiCommand::ScrollOrcaPage { direction } => {
+            if !matches!(
+                ctx.sm.state,
+                VoiceState::ReadingOrcaChat | VoiceState::CommandPalette
+            ) {
+                return;
+            }
+            let dir = if direction.eq_ignore_ascii_case("up") {
+                "up"
+            } else {
+                "down"
+            };
+            if ctx.sm.state == VoiceState::CommandPalette {
+                let ep = ctx.session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+                ctx.pipeline.arm_card_entry_guard(Instant::now());
+                ctx.sm
+                    .enter_reading_orca_chat(ep, None, "ui_click_scroll_from_palette");
+                ctx.ipc.broadcast_json(&ctx.sm.snapshot());
+            } else {
+                ctx.sm.last_activity_at = Instant::now();
+            }
+            ctx.ipc.broadcast_json(&ScrollOrcaChatEvent {
+                event: "scroll_orca_chat",
+                epoch: ctx.sm.epoch,
+                direction: dir.to_string(),
+            });
+        }
+        UiCommand::ReadingStartSpeak => {
+            if ctx.sm.state != VoiceState::ReadingOrcaChat {
+                return;
+            }
+            *ctx.pending_palette_listen = None;
+            ctx.pipeline.clear_fallback_buffer();
+            let ep = ctx.session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+            if ctx.sm.start_speak_from_reading(ep, "ui_click_reading_speak") {
+                if ctx.sm.state == VoiceState::Listening {
+                    ctx.pipeline.reset_for_state_change(false);
+                    ctx.pipeline
+                        .arm_listening_kws_mute(Instant::now(), Duration::from_millis(500));
+                } else {
+                    ctx.pipeline.arm_card_entry_guard(Instant::now());
+                }
+                ctx.ipc.broadcast_json(&ctx.sm.snapshot());
+            }
+        }
+        UiCommand::OrcaActionResult {
+            epoch,
+            action,
+            ok,
+            status,
+            bot_name,
+            detail,
+        } => {
+            let (changed, receipt, is_warn) = ctx
+                .sm
+                .on_orca_action_result(epoch, &action, ok, &status, &bot_name, &detail);
+            if changed {
+                ctx.pipeline.arm_card_entry_guard(Instant::now());
+                ctx.ipc.broadcast_json(&ctx.sm.snapshot());
+            }
+            if !receipt.is_empty() {
+                ctx.ipc.broadcast_json(&LiveCaptionEvent {
+                    event: "live_caption",
+                    text: String::new(),
+                    is_final: true,
+                    matched_action: receipt,
+                    highlight_index: if is_warn { -2 } else { -1 },
+                    speech_active: false,
+                    rms_level: 0.0,
+                });
             }
         }
         UiCommand::RetrySpeak => {

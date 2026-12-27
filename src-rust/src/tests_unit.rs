@@ -798,3 +798,279 @@ fn gate_a_p1_1_and_p1_2_open_ordinal_homophones_and_step6_negation_conflicts() {
         Some("助理")
     );
 }
+
+/// CE-V611-1 (Red-First):
+/// In-place scroll & ReadingOrcaChat spoken command parsing + strict negation rejection.
+#[test]
+fn ce_v611_1_scroll_and_reading_commands_with_negation_guard() {
+    for st in &["command_palette", "reading_orca_chat"] {
+        for down in &["往下滚", "向下滚", "往下翻", "向下翻", "下一页", "下翻", "翻页"] {
+            assert_eq!(
+                parse_spoken_card_command(down, st).as_deref(),
+                Some("往下滚"),
+                "state={} down='{}' failed",
+                st,
+                down
+            );
+            assert!(is_command_allowed_in_state("往下滚", st));
+        }
+        for up in &["往上滚", "向上滚", "往上翻", "向上翻", "上一页", "上翻"] {
+            assert_eq!(
+                parse_spoken_card_command(up, st).as_deref(),
+                Some("往上滚"),
+                "state={} up='{}' failed",
+                st,
+                up
+            );
+            assert!(is_command_allowed_in_state("往上滚", st));
+        }
+        for neg in &[
+            "别往下滚",
+            "不要往上滚",
+            "先别翻页",
+            "别翻页",
+            "不要向下滚",
+            "不要向上翻",
+        ] {
+            assert_eq!(
+                parse_spoken_card_command(neg, st),
+                None,
+                "state={} neg='{}' MUST return None!",
+                st,
+                neg
+            );
+        }
+    }
+
+    // ReadingOrcaChat specific commands: reply/speak, switch another bot in-place, close
+    for rep in &["回复", "说话", "发消息", "开始说话"] {
+        assert_eq!(
+            parse_spoken_card_command(rep, "reading_orca_chat").as_deref(),
+            Some("回复"),
+            "reading reply '{}' failed",
+            rep
+        );
+    }
+    assert!(is_command_allowed_in_state("回复", "reading_orca_chat"));
+    assert!(!is_command_allowed_in_state("回复", "command_palette"));
+    assert_eq!(
+        parse_spoken_card_command("切到开发助手", "reading_orca_chat").as_deref(),
+        Some("打开:开发助手")
+    );
+    assert_eq!(
+        parse_spoken_card_command("打开第一个", "reading_orca_chat").as_deref(),
+        Some("打开:1")
+    );
+    assert_eq!(
+        parse_spoken_card_command("关闭", "reading_orca_chat").as_deref(),
+        Some("关闭")
+    );
+
+    // State machine lifecycle for ReadingOrcaChat (in-place switch -> 35s idle -> scroll resets timer -> reply -> Listening)
+    let cfg = AppConfig::default();
+    let bots = default_eval_bots(&cfg);
+    let llama = Arc::new(LlamaServerManager::new(cfg.clone()));
+    let mut sm = VoiceStateMachine::new(cfg, llama, bots.clone());
+
+    // Direct scroll from CommandPalette enters ReadingOrcaChat with ScrollOrcaChat("down")
+    sm.wake_command_palette(40, false, "v611_test");
+    let (chg, act) = sm.on_kws_command("往下滚", 41);
+    assert!(chg);
+    assert_eq!(sm.state, VoiceState::ReadingOrcaChat);
+    assert!(sm.reading_bot.is_none());
+    assert!(matches!(act, KwsDispatchAction::ScrollOrcaChat(41, "down")));
+
+    // Switch bot from ReadingOrcaChat -> OpeningBot -> OrcaActionResult(ok) -> ReadingOrcaChat(开发助手)
+    let (chg2, act2) = sm.on_kws_command("打开:开发助手", 42);
+    assert!(chg2);
+    assert_eq!(sm.state, VoiceState::OpeningBot);
+    assert!(matches!(act2, KwsDispatchAction::OpenBotWindow(42, ref b) if b.name == "开发助手"));
+
+    let (res_chg, receipt, is_warn) =
+        sm.on_orca_action_result(42, "switch_bot", true, "switched", "开发助手", "winCount=1");
+    assert!(res_chg);
+    assert!(!is_warn);
+    assert_eq!(receipt, "已切到 开发助手 主聊天页");
+    assert_eq!(sm.state, VoiceState::ReadingOrcaChat);
+    assert_eq!(
+        sm.reading_bot.as_ref().map(|b| b.name.as_str()),
+        Some("开发助手")
+    );
+
+    // Voice "回复" in ReadingOrcaChat locks reading_bot into Listening!
+    let (rep_chg, _) = sm.on_kws_command("回复", 43);
+    assert!(rep_chg);
+    assert_eq!(sm.state, VoiceState::Listening);
+    assert_eq!(
+        sm.selected_bot.as_ref().map(|b| b.name.as_str()),
+        Some("开发助手")
+    );
+
+    // 35s idle watchdog returns ReadingOrcaChat cleanly to Standby
+    sm.enter_reading_orca_chat(44, Some(bots[0].clone()), "wd_test");
+    let t0 = sm.last_activity_at;
+    let (wd_early, _) = sm.tick_at(t0 + Duration::from_secs(20), false);
+    assert!(!wd_early);
+    assert_eq!(sm.state, VoiceState::ReadingOrcaChat);
+    let (wd_36, _) = sm.tick_at(t0 + Duration::from_secs(36), false);
+    assert!(wd_36);
+    assert_eq!(sm.state, VoiceState::Standby);
+}
+
+/// Gate A R1 P1-1 & P1-2 regression unit tests:
+/// - P1-1: Deferred `@回复` in `reading_orca_chat` MUST reject negation/context sentences
+///   (`不要回复`, `别回复`, `先别回复`, `看看他的回复`) and allow clean `回复` / empty-ASR KWS hit.
+/// - P1-2: `reading_orca_chat` hybrid open-bot arbitration (`打开医号`+@第一个 -> `打开:1`,
+///   `切到`+@开发助手 -> `打开:开发助手`) MUST work while strictly rejecting bare ordinals/bot-names!
+#[test]
+fn ce_v611_gate_a_r1_p1_reply_and_reading_hybrid_open_guards() {
+    use crate::audio_pipeline::arbitrate_card_final_command_v611;
+
+    // P1-1: Negated or descriptive sentences mentioning "回复" with pending_reply_kws=Some("回复") MUST return None!
+    for blocked in &["不要回复", "别回复", "先别回复", "看看他的回复", "不用回复", "不回复"] {
+        assert_eq!(
+            arbitrate_card_final_command_v611(
+                blocked,
+                &[],
+                &[],
+                None,
+                None,
+                Some("回复"),
+                "reading_orca_chat"
+            ),
+            CardArbitrationOutcome::None,
+            "P1-1 FAIL: '{}' with pending_reply_kws MUST be rejected!",
+            blocked
+        );
+    }
+
+    // P1-1: Higher-priority ASR command (close/scroll/open) MUST win over pending_reply_kws
+    assert_eq!(
+        arbitrate_card_final_command_v611(
+            "关闭",
+            &[],
+            &[],
+            None,
+            None,
+            Some("回复"),
+            "reading_orca_chat"
+        ),
+        CardArbitrationOutcome::Command("关闭".to_string(), "streaming_asr")
+    );
+    assert_eq!(
+        arbitrate_card_final_command_v611(
+            "往下滚",
+            &[],
+            &[],
+            None,
+            None,
+            Some("回复"),
+            "reading_orca_chat"
+        ),
+        CardArbitrationOutcome::Command("往下滚".to_string(), "streaming_asr")
+    );
+
+    // P1-1: Pure "回复" and empty-ASR + pending_reply_kws MUST succeed in reading_orca_chat
+    assert_eq!(
+        arbitrate_card_final_command_v611(
+            "回复",
+            &[],
+            &[],
+            None,
+            None,
+            Some("回复"),
+            "reading_orca_chat"
+        ),
+        CardArbitrationOutcome::Command("回复".to_string(), "streaming_asr")
+    );
+    assert_eq!(
+        arbitrate_card_final_command_v611(
+            "",
+            &[],
+            &[],
+            None,
+            None,
+            Some("回复"),
+            "reading_orca_chat"
+        ),
+        CardArbitrationOutcome::Command("回复".to_string(), "kws_reply_tail_verified")
+    );
+
+    // P1-2: reading_orca_chat hybrid open-bot arbitration with ASR prefix + KWS ordinal/bot-name
+    let k1 = vec!["第一个".to_string()];
+    let kbot = vec!["开发助手".to_string()];
+    assert_eq!(
+        arbitrate_card_final_command_v611(
+            "打开医号",
+            &k1,
+            &[],
+            None,
+            None,
+            None,
+            "reading_orca_chat"
+        ),
+        CardArbitrationOutcome::Command("打开:1".to_string(), "asr_prefix_plus_kws_ordinal")
+    );
+    assert_eq!(
+        arbitrate_card_final_command_v611(
+            "切到",
+            &[],
+            &kbot,
+            None,
+            None,
+            None,
+            "reading_orca_chat"
+        ),
+        CardArbitrationOutcome::Command("打开:开发助手".to_string(), "asr_prefix_plus_kws_bot")
+    );
+
+    // P1-2: Bare ordinal or bare bot-name WITHOUT open prefix in reading_orca_chat MUST return None!
+    assert_eq!(
+        arbitrate_card_final_command_v611(
+            "第一个",
+            &k1,
+            &[],
+            None,
+            None,
+            None,
+            "reading_orca_chat"
+        ),
+        CardArbitrationOutcome::None
+    );
+    assert_eq!(
+        arbitrate_card_final_command_v611(
+            "开发助手",
+            &[],
+            &kbot,
+            None,
+            None,
+            None,
+            "reading_orca_chat"
+        ),
+        CardArbitrationOutcome::None
+    );
+    assert_eq!(
+        arbitrate_card_final_command_v611(
+            "",
+            &k1,
+            &[],
+            None,
+            None,
+            None,
+            "reading_orca_chat"
+        ),
+        CardArbitrationOutcome::None
+    );
+    assert_eq!(
+        arbitrate_card_final_command_v611(
+            "",
+            &[],
+            &kbot,
+            None,
+            None,
+            None,
+            "reading_orca_chat"
+        ),
+        CardArbitrationOutcome::None
+    );
+}

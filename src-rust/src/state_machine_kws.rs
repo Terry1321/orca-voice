@@ -134,7 +134,10 @@ impl VoiceStateMachine {
                 }
             }
             kw_open if kw_open.starts_with("打开:") => {
-                if self.state == VoiceState::CommandPalette {
+                if matches!(
+                    self.state,
+                    VoiceState::CommandPalette | VoiceState::ReadingOrcaChat
+                ) {
                     if let Some(bot) = crate::daemon_bg::resolve_open_bot_for_keyword(kw_open, &self.bots) {
                         self.enter_opening_bot(
                             new_epoch_for_cancel,
@@ -148,14 +151,46 @@ impl VoiceStateMachine {
                     }
                 }
             }
-            "往下翻" => {
+            "往下滚" | "往下翻" => {
                 if self.state == VoiceState::ReviewingNeedsYou {
                     return (false, KwsDispatchAction::ScrollNeedsYou("down"));
                 }
+                if self.state == VoiceState::CommandPalette {
+                    self.enter_reading_orca_chat(
+                        new_epoch_for_cancel,
+                        None,
+                        "kws_palette_scroll_down",
+                    );
+                    return (true, KwsDispatchAction::ScrollOrcaChat(self.epoch, "down"));
+                }
+                if self.state == VoiceState::ReadingOrcaChat {
+                    self.last_activity_at = Instant::now();
+                    return (false, KwsDispatchAction::ScrollOrcaChat(self.epoch, "down"));
+                }
             }
-            "往上翻" => {
+            "往上滚" | "往上翻" => {
                 if self.state == VoiceState::ReviewingNeedsYou {
                     return (false, KwsDispatchAction::ScrollNeedsYou("up"));
+                }
+                if self.state == VoiceState::CommandPalette {
+                    self.enter_reading_orca_chat(
+                        new_epoch_for_cancel,
+                        None,
+                        "kws_palette_scroll_up",
+                    );
+                    return (true, KwsDispatchAction::ScrollOrcaChat(self.epoch, "up"));
+                }
+                if self.state == VoiceState::ReadingOrcaChat {
+                    self.last_activity_at = Instant::now();
+                    return (false, KwsDispatchAction::ScrollOrcaChat(self.epoch, "up"));
+                }
+            }
+            "回复" => {
+                if self.state == VoiceState::ReadingOrcaChat {
+                    return (
+                        self.start_speak_from_reading(new_epoch_for_cancel, "kws_reading_reply"),
+                        KwsDispatchAction::None,
+                    );
                 }
             }
             "下一个" => {

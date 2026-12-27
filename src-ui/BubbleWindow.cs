@@ -235,6 +235,7 @@ namespace OrcaVoiceV5 {
             BuildCorePanels();
             BuildNeedsYouPanels();
             BuildCommandPalettePanel();
+            BuildReadingOrcaPanel();
 
             // Timers
             _animTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
@@ -537,6 +538,7 @@ namespace OrcaVoiceV5 {
             _needsYouPanel.Visibility = Visibility.Collapsed;
             _nyConfirmPanel.Visibility = Visibility.Collapsed;
             _commandPalettePanel.Visibility = Visibility.Collapsed;
+            _readingPanel.Visibility = Visibility.Collapsed;
 
             var wa = GlassTheme.GetMonitorWorkAreaDip(this, _prevForeground != IntPtr.Zero ? _prevForeground : GetForegroundWindow());
             if (s == "reviewing_needs_you" || s == "listening_needs_you_custom") {
@@ -548,6 +550,9 @@ namespace OrcaVoiceV5 {
             } else if (s == "command_palette") {
                 Width = Math.Min(488, wa.Width - 64);
                 MaxHeight = wa.Height * 0.78;
+            } else if (s == "reading_orca_chat") {
+                Width = Math.Min(432, wa.Width - 48);
+                MaxHeight = wa.Height * 0.35;
             } else {
                 Width = 392;
                 MaxHeight = wa.Height * 0.75;
@@ -617,11 +622,21 @@ namespace OrcaVoiceV5 {
                     _processingPanel.Visibility = Visibility.Visible;
                     _procLabel.Text = string.IsNullOrWhiteSpace(st.StatusHint)
                         ? (s == "sending" ? "正在发送..."
-                            : (s == "opening_bot" ? "正在打开主聊天窗..."
+                            : (s == "opening_bot" ? "正在原地切到主聊天页..."
                                 : (s == "loading_needs_you" ? "正在拉取全端待处理任务..." : "正在理解指令...")))
                         : st.StatusHint;
                     // P1: Busy states ALWAYS retain clickable Cancel escape button!
                     _procCloseBtn.Visibility = Visibility.Visible;
+                    break;
+
+                case "reading_orca_chat":
+                    _stabilizeTimer.Stop();
+                    _waitingForStableText = false;
+                    if (_weType != null) _weType.ReleaseHold("enter_reading_orca_chat");
+                    _prevForeground = IntPtr.Zero;
+                    _focusWasActivated = false;
+                    _readingPanel.Visibility = Visibility.Visible;
+                    RenderReadingOrcaBar(st);
                     break;
 
                 case "reviewing_needs_you":
@@ -823,7 +838,7 @@ namespace OrcaVoiceV5 {
         }
 
         private void ResetAllCaptionBarsToDefault() {
-            var all = new[] { _palCaptionBar, _nyCaptionBar, _nyConfCaptionBar, _previewCaptionBar, _chooseCaptionBar };
+            var all = new[] { _palCaptionBar, _nyCaptionBar, _nyConfCaptionBar, _previewCaptionBar, _chooseCaptionBar, _readingCaptionBar };
             for (int i = 0; i < all.Length; i++) {
                 var bar = all[i];
                 if (bar == null) continue;
@@ -841,6 +856,7 @@ namespace OrcaVoiceV5 {
             if (_nyConfirmPanel.Visibility == Visibility.Visible) return _nyConfCaptionBar;
             if (_previewCardBorder.Visibility == Visibility.Visible) return _previewCaptionBar;
             if (_choosingPanel.Visibility == Visibility.Visible) return _chooseCaptionBar;
+            if (_readingPanel.Visibility == Visibility.Visible) return _readingCaptionBar;
             return null;
         }
 
@@ -980,8 +996,9 @@ namespace OrcaVoiceV5 {
             bool nyVis = (_needsYouPanel.Visibility == Visibility.Visible);
             bool nyConfVis = (_nyConfirmPanel.Visibility == Visibility.Visible);
             bool palVis = (_commandPalettePanel.Visibility == Visibility.Visible);
+            bool readVis = (_readingPanel.Visibility == Visibility.Visible);
 
-            if (listenVis || prevVis || chooseVis || nyVis || nyConfVis || palVis) {
+            if (listenVis || prevVis || chooseVis || nyVis || nyConfVis || palVis || readVis) {
                 for (int i = 0; i < 7; i++) {
                     double gentle = 0.06 * Math.Sin(_animPhase + i * 0.7);
                     double target = Math.Max(0.14, Math.Min(1.0, _barTargets[i] + gentle));
@@ -993,6 +1010,7 @@ namespace OrcaVoiceV5 {
                 if (nyVis) for (int i = 0; i < 7; i++) _nyCaptionBar.Bars[i].Height = 3.5 + _barCurrent[i] * 11.5;
                 if (nyConfVis) for (int i = 0; i < 7; i++) _nyConfCaptionBar.Bars[i].Height = 3.5 + _barCurrent[i] * 11.5;
                 if (palVis) for (int i = 0; i < 7; i++) _palCaptionBar.Bars[i].Height = 3.5 + _barCurrent[i] * 11.5;
+                if (readVis) for (int i = 0; i < 5; i++) _readingCaptionBar.Bars[i].Height = 3.5 + _barCurrent[i] * 11.5;
             }
             if (_processingPanel.Visibility == Visibility.Visible) {
                 for (int i = 0; i < 3; i++) {
@@ -1002,6 +1020,34 @@ namespace OrcaVoiceV5 {
                     _dots[i].Opacity = 0.45 + 0.55 * (Math.Max(0.0, -y) / 4.5);
                 }
             }
+        }
+
+        internal void HandleSwitchOrcaBotInplace(SwitchOrcaBotInplaceDto dto) {
+            if (dto == null) return;
+            _prevForeground = IntPtr.Zero;
+            _focusWasActivated = false;
+            ulong ep = dto.Epoch;
+            string botName = dto.BotName ?? "";
+            System.Threading.ThreadPool.QueueUserWorkItem(_ => {
+                var r = OrcaMainWindowBridge.SwitchBotInPlace(botName);
+                if (_ipc != null) {
+                    _ipc.SendOrcaActionResult(ep, r.Action, r.Ok, r.Status, botName, r.Detail);
+                }
+            });
+        }
+
+        internal void HandleScrollOrcaChat(ScrollOrcaChatDto dto) {
+            if (dto == null) return;
+            _prevForeground = IntPtr.Zero;
+            _focusWasActivated = false;
+            ulong ep = dto.Epoch;
+            string dir = dto.Direction ?? "down";
+            System.Threading.ThreadPool.QueueUserWorkItem(_ => {
+                var r = OrcaMainWindowBridge.ScrollChatPage(dir);
+                if (_ipc != null) {
+                    _ipc.SendOrcaActionResult(ep, r.Action, r.Ok, r.Status, "", r.Detail);
+                }
+            });
         }
 
         internal void PositionBubble() {

@@ -494,7 +494,7 @@ namespace OrcaVoiceV5 {
             _paletteBotsStack = new StackPanel { Orientation = Orientation.Vertical };
             _commandPalettePanel.Children.Add(_paletteBotsStack);
 
-            _palCaptionBar = BubbleUiHelpers.BuildVoiceCaptionBar("说「需要我的 / 第一个~第六个 / 打开+机器人名 / 关闭」或点击");
+            _palCaptionBar = BubbleUiHelpers.BuildVoiceCaptionBar("说「需要我的 / 第一个~第六个 / 打开+机器人名 / 往上滚 / 往下滚 / 关闭」");
             _palCaptionBar.Root.Margin = new Thickness(0, 9, 0, 0);
             _commandPalettePanel.Children.Add(_palCaptionBar.Root);
             _contentStack.Children.Add(_commandPalettePanel);

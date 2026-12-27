@@ -102,7 +102,9 @@ if (-not $SkipUi) {
         "BubbleCaptionBar.cs",
         "BubblePanels.cs",
         "BubbleNeedsYouView.cs",
+        "BubbleReadingBar.cs",
         "BubbleWindowWeType.cs",
+        "OrcaMainWindowBridge.cs",
         "BubbleWindow.cs",
         "SettingsWindow.cs",
         "Program.cs"
@@ -122,6 +124,8 @@ if (-not $SkipUi) {
         /r:"$wpf\WindowsBase.dll" `
         /r:"$wpf\PresentationCore.dll" `
         /r:"$wpf\PresentationFramework.dll" `
+        /r:"$wpf\UIAutomationClient.dll" `
+        /r:"$wpf\UIAutomationTypes.dll" `
         @sources
 
     if ($LASTEXITCODE -ne 0) {
@@ -131,4 +135,4 @@ if (-not $SkipUi) {
     Write-Host "  -> UI OK: $uiDst ($uiKb KB)" -ForegroundColor Green
 }
 
-Write-Host "`nOrcaVoice v6.1.0 build complete: $OutputDir" -ForegroundColor Green
+Write-Host "`nOrcaVoice v6.1.1 build complete: $OutputDir" -ForegroundColor Green

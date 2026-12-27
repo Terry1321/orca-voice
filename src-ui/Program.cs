@@ -30,13 +30,15 @@ namespace OrcaVoiceV5 {
         [STAThread]
         internal static int Main(string[] args) {
             GlassTheme.EnablePerMonitorV2Dpi();
-            UiLogger.Info("App", "OrcaVoice v6.1.0 starting args=" + string.Join(" ", args));
+            UiLogger.Info("App", "OrcaVoice v6.1.1 starting args=" + string.Join(" ", args));
 
             bool gate2Wetype = false;
             bool gate4UiMd = false;
             bool gate5Resilience = false;
+            bool v611InplaceLive = false;
             bool captureV6Shots = false;
             string shotDir = "";
+            string readingShotPath = "";
             bool dryRun = false;
             bool openEnroll = false;
 
@@ -47,9 +49,13 @@ namespace OrcaVoiceV5 {
                     gate4UiMd = true;
                 } else if (args[i] == "--e2e-gate5-resilience") {
                     gate5Resilience = true;
+                } else if (args[i] == "--e2e-v611-inplace-live") {
+                    v611InplaceLive = true;
                 } else if (args[i] == "--capture-v6-shots" && i + 1 < args.Length) {
                     captureV6Shots = true;
                     shotDir = args[++i];
+                } else if (args[i] == "--capture-v611-reading-shot" && i + 1 < args.Length) {
+                    readingShotPath = args[++i];
                 } else if (args[i] == "--dry-run") {
                     dryRun = true;
                 } else if (args[i] == "--enroll") {
@@ -60,6 +66,8 @@ namespace OrcaVoiceV5 {
             if (gate2Wetype) return RunGate2WeTypeLive();
             if (gate4UiMd) return RunGate4UiMarkdown();
             if (gate5Resilience) return RunGate5Resilience();
+            if (v611InplaceLive) return RunV611InplaceLive();
+            if (!string.IsNullOrEmpty(readingShotPath)) return RunCaptureV611ReadingShot(readingShotPath);
             if (captureV6Shots) return RunCaptureV6Shots(shotDir);
 
             bool createdNew;
@@ -133,6 +141,8 @@ namespace OrcaVoiceV5 {
                 ipc.HideSettingsReceived += reason => win.Dispatcher.BeginInvoke(new Action(() => settingsWin.HideFromVoice()));
                 ipc.ScrollNeedsYouReceived += dir => win.Dispatcher.BeginInvoke(new Action(() => win.OnScrollNeedsYou(dir)));
                 ipc.FocusOrcaWindowReceived += fw => win.Dispatcher.BeginInvoke(new Action(() => win.FocusOrcaBotWindow(fw.BotName)));
+                ipc.SwitchOrcaBotInplaceReceived += sw => win.Dispatcher.BeginInvoke(new Action(() => win.HandleSwitchOrcaBotInplace(sw)));
+                ipc.ScrollOrcaChatReceived += sc => win.Dispatcher.BeginInvoke(new Action(() => win.HandleScrollOrcaChat(sc)));
                 ipc.LiveCaptionReceived += cap => win.Dispatcher.BeginInvoke(new Action(() => win.ApplyLiveCaption(cap)));
                 ipc.SettingsSnapshotReceived += snap => win.Dispatcher.BeginInvoke(new Action(() => {
                     settingsWin.ApplySettingsSnapshot(snap);
@@ -182,7 +192,7 @@ namespace OrcaVoiceV5 {
             }
             _tray = new Forms.NotifyIcon {
                 Icon = trayIcon,
-                Text = "小卡同学 v6.1",
+                Text = "小卡同学 v6.1.1",
                 Visible = true
             };
             var menu = new Forms.ContextMenuStrip();
@@ -714,6 +724,100 @@ namespace OrcaVoiceV5 {
                 timer.Start();
                 app.Run();
             }
+            return 0;
+        }
+
+        /// <summary>
+        /// CE-V611-2: Live real-Orca in-place switch (0 new windows!) across dynamically discovered bots + real page scroll!
+        /// </summary>
+        private static int RunV611InplaceLive() {
+            string reportPath = Path.Combine(Path.GetTempPath(), "orcavoice_v611_inplace_report.txt");
+            var lines = new List<string>();
+            bool ok = true;
+
+            int nBefore;
+            string wsBefore;
+            bool listOk = OrcaMainWindowBridge.QueryWindowListSummary(2000, out nBefore, out wsBefore);
+            lines.Add(string.Format("before_ok={0} win_before={1} ws_before={2}", listOk, nBefore, wsBefore));
+            if (!listOk || nBefore < 1) ok = false;
+
+            var botNames = OrcaMainWindowBridge.QueryAvailableBotNames(3000);
+            if (botNames.Count == 0) {
+                lines.Add("no_bots_found=true");
+                ok = false;
+            } else {
+                string prevWs = null;
+                int limit = Math.Min(3, botNames.Count);
+                for (int i = 0; i < limit; i++) {
+                    string name = botNames[i];
+                    var r = OrcaMainWindowBridge.SwitchBotInPlace(name);
+                    lines.Add(string.Format("switch[{0}] bot={1} ok={2} status={3} wins={4}->{5} ws={6} detail={7}",
+                        i, name, r.Ok, r.Status, r.WindowCountBefore, r.WindowCountAfter, r.ActiveWorkspace, r.Detail));
+                    if (!r.Ok || r.WindowCountAfter != nBefore) ok = false;
+                    if (prevWs != null && !string.IsNullOrEmpty(r.ActiveWorkspace) && r.ActiveWorkspace == prevWs) ok = false;
+                    prevWs = r.ActiveWorkspace;
+                }
+            }
+
+            // Real full-page scroll up & down on live chat container
+            var scUp = OrcaMainWindowBridge.ScrollChatPage("up");
+            lines.Add(string.Format("scroll_up ok={0} status={1} pct={2}->{3} detail={4}",
+                scUp.Ok, scUp.Status, scUp.ScrollBeforePct, scUp.ScrollAfterPct, scUp.Detail));
+            var scDown = OrcaMainWindowBridge.ScrollChatPage("down");
+            lines.Add(string.Format("scroll_down ok={0} status={1} pct={2}->{3} detail={4}",
+                scDown.Ok, scDown.Status, scDown.ScrollBeforePct, scDown.ScrollAfterPct, scDown.Detail));
+            bool scrollMoved = (Math.Abs(scUp.ScrollAfterPct - scUp.ScrollBeforePct) > 0.1)
+                || (Math.Abs(scDown.ScrollAfterPct - scDown.ScrollBeforePct) > 0.1);
+            lines.Add("scroll_moved=" + scrollMoved);
+            if (!scUp.Ok || !scDown.Ok || !scrollMoved) ok = false;
+
+            int nFinal;
+            string wsFinal;
+            OrcaMainWindowBridge.QueryWindowListSummary(2000, out nFinal, out wsFinal);
+            lines.Add(string.Format("final_wins={0} zero_new_windows={1} ws_final={2}", nFinal, nFinal == nBefore, wsFinal));
+            if (nFinal != nBefore) ok = false;
+
+            lines.Add("V611_INPLACE_LIVE_PASS=" + ok);
+            File.WriteAllLines(reportPath, lines, new UTF8Encoding(false));
+            return ok ? 0 : 2;
+        }
+
+        private static int RunCaptureV611ReadingShot(string pngPath) {
+            Directory.CreateDirectory(Path.GetDirectoryName(pngPath));
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            var win = new BubbleWindow(null, null);
+            win.Visibility = Visibility.Collapsed;
+            win.Show();
+            win.Visibility = Visibility.Collapsed;
+
+            int step = 0;
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+            timer.Tick += (s, e) => {
+                step++;
+                if (step == 1) {
+                    win.ApplyState(new StateDto {
+                        State = "reading_orca_chat",
+                        Epoch = 201,
+                        ReadingBot = new BotDto { Index = 5, Name = "开发助手", LocationLabel = "Workstation-B", HighRisk = false }
+                    });
+                    win.ApplyLevels(new double[] { 0.32, 0.58, 0.84, 0.62, 0.36, 0.20, 0.20 });
+                    win.ApplyLiveCaption(new LiveCaptionDto {
+                        Text = "往下滚",
+                        IsFinal = true,
+                        MatchedAction = "已向下翻页",
+                        HighlightIndex = -1,
+                        SpeechActive = true,
+                        RmsLevel = 0.62
+                    });
+                } else if (step == 2) {
+                    win.CaptureScreenshot(pngPath);
+                    timer.Stop();
+                    win.Close();
+                    app.Shutdown();
+                }
+            };
+            timer.Start();
+            app.Run();
             return 0;
         }
     }

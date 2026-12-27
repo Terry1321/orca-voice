@@ -9,7 +9,6 @@ use crate::ipc::{
 use crate::llama::{IntentRouter, LlamaServerManager, RouterDecision};
 use crate::logger;
 use crate::orca_cli::{BotEntry, DispatchResult, NeedsYouFetchResult, NeedsYouItem, OrcaCli};
-use crate::orca_open::OpenBotResult;
 use crate::sensevoice::LazySenseVoiceManager;
 use crate::state_machine::{VoiceStateMachine, WetypeFinalOutcome};
 use serde_json::json;
@@ -39,11 +38,6 @@ pub enum BgEvent {
     FallbackAsrFinished {
         epoch: u64,
         result: Result<String, String>,
-    },
-    OpenBotFinished {
-        epoch: u64,
-        bot: BotEntry,
-        result: OpenBotResult,
     },
 }
 
@@ -92,8 +86,9 @@ pub fn describe_cmd_receipt(kw: &str, sm: &VoiceStateMachine) -> (String, i32) {
                 (kw.to_string(), -1)
             }
         }
-        "往下翻" => ("向下滚动".to_string(), -1),
-        "往上翻" => ("向上滚动".to_string(), -1),
+        "往下翻" | "往下滚" => ("向下翻页".to_string(), -1),
+        "往上翻" | "往上滚" => ("向上翻页".to_string(), -1),
+        "回复" => ("开始说话".to_string(), -1),
         "第一" | "第一个" | "选一" => ("已选中 1".to_string(), 1),
         "第二" | "第二个" | "选二" => ("已选中 2".to_string(), 2),
         "第三" | "第三个" | "选三" => ("已选中 3".to_string(), 3),
@@ -120,16 +115,16 @@ pub fn describe_cmd_receipt(kw: &str, sm: &VoiceStateMachine) -> (String, i32) {
         "重说" => ("重新收音".to_string(), -1),
         "打开窗口" => {
             if let Some(ref b) = sm.selected_bot {
-                (format!("正在打开 {}", b.name), -1)
+                (format!("正在切到 {}", b.name), -1)
             } else {
-                ("正在打开主聊天窗".to_string(), -1)
+                ("正在切到主聊天页".to_string(), -1)
             }
         }
         other if other.starts_with("打开:") => {
             if let Some(b) = resolve_open_bot_for_keyword(other, &sm.bots) {
-                (format!("正在打开 {}", b.name), b.index as i32)
+                (format!("正在切到 {}", b.name), b.index as i32)
             } else {
-                ("正在打开主聊天窗".to_string(), -1)
+                ("正在切到主聊天页".to_string(), -1)
             }
         }
         other => (format!("已选中 {}", other), -1),
@@ -211,24 +206,6 @@ pub fn resolve_open_bot_for_keyword(kw: &str, bots: &[BotEntry]) -> Option<BotEn
         "6" => bots.iter().find(|b| b.index == 6).cloned(),
         other => resolve_bot_for_keyword(other, bots),
     }
-}
-
-pub fn spawn_open_bot_window(
-    orca: Arc<OrcaCli>,
-    epoch: u64,
-    bot: BotEntry,
-    session_epoch: Arc<AtomicU64>,
-    bg_tx: mpsc::Sender<BgEvent>,
-) {
-    std::thread::spawn(move || {
-        if session_epoch.load(Ordering::SeqCst) != epoch {
-            return;
-        }
-        let result = orca.open_bot_window(&bot);
-        if session_epoch.load(Ordering::SeqCst) == epoch {
-            let _ = bg_tx.send(BgEvent::OpenBotFinished { epoch, bot, result });
-        }
-    });
 }
 
 pub fn spawn_refresh_bots(orca: Arc<OrcaCli>, bg_tx: mpsc::Sender<BgEvent>) {

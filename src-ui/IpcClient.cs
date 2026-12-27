@@ -51,6 +51,7 @@ namespace OrcaVoiceV5 {
         public string PendingPrompt = "";
         public string StatusHint = "";
         public BotDto SelectedBot = null;
+        public BotDto ReadingBot = null;
         public List<BotDto> Bots = new List<BotDto>();
         public string ToastText = "";
         public bool ToastOk = true;
@@ -90,6 +91,17 @@ namespace OrcaVoiceV5 {
     internal sealed class FocusOrcaWindowDto {
         public string BotName = "";
         public string WindowKey = "";
+    }
+
+    internal sealed class SwitchOrcaBotInplaceDto {
+        public ulong Epoch = 0;
+        public string BotName = "";
+        public string HostName = "local";
+    }
+
+    internal sealed class ScrollOrcaChatDto {
+        public ulong Epoch = 0;
+        public string Direction = "down";
     }
 
     internal sealed class SettingsSnapshotDto {
@@ -171,6 +183,8 @@ namespace OrcaVoiceV5 {
         public event Action<string> HideSettingsReceived;
         public event Action<string> ScrollNeedsYouReceived;
         public event Action<FocusOrcaWindowDto> FocusOrcaWindowReceived;
+        public event Action<SwitchOrcaBotInplaceDto> SwitchOrcaBotInplaceReceived;
+        public event Action<ScrollOrcaChatDto> ScrollOrcaChatReceived;
         public event Action<LiveCaptionDto> LiveCaptionReceived;
         public event Action<SettingsSnapshotDto> SettingsSnapshotReceived;
         public event Action<CloudModelsDto> CloudModelsReceived;
@@ -385,6 +399,21 @@ namespace OrcaVoiceV5 {
                     };
                     var h = FocusOrcaWindowReceived;
                     if (h != null) h(dto);
+                } else if (ev == "switch_orca_bot_inplace") {
+                    var dto = new SwitchOrcaBotInplaceDto {
+                        Epoch = GetUlong(dict, "epoch"),
+                        BotName = GetStr(dict, "bot_name", ""),
+                        HostName = GetStr(dict, "host_name", "local")
+                    };
+                    var h = SwitchOrcaBotInplaceReceived;
+                    if (h != null) h(dto);
+                } else if (ev == "scroll_orca_chat") {
+                    var dto = new ScrollOrcaChatDto {
+                        Epoch = GetUlong(dict, "epoch"),
+                        Direction = GetStr(dict, "direction", "down")
+                    };
+                    var h = ScrollOrcaChatReceived;
+                    if (h != null) h(dto);
                 } else if (ev == "live_caption") {
                     var dto = new LiveCaptionDto {
                         Text = GetStr(dict, "text", ""),
@@ -472,6 +501,9 @@ namespace OrcaVoiceV5 {
                     };
                     if (dict.ContainsKey("selected_bot") && dict["selected_bot"] is Dictionary<string, object>) {
                         st.SelectedBot = ParseBot((Dictionary<string, object>)dict["selected_bot"]);
+                    }
+                    if (dict.ContainsKey("reading_bot") && dict["reading_bot"] is Dictionary<string, object>) {
+                        st.ReadingBot = ParseBot((Dictionary<string, object>)dict["reading_bot"]);
                     }
                     if (dict.ContainsKey("bots") && dict["bots"] is System.Collections.ArrayList) {
                         foreach (var item in (System.Collections.ArrayList)dict["bots"]) {
@@ -590,7 +622,7 @@ namespace OrcaVoiceV5 {
             SendRaw(_json.Serialize(new Dictionary<string, object> {
                 { "cmd", "hello" },
                 { "protocol_version", ExpectedProtocolVersion },
-                { "client", "OrcaVoice-UI-6.1.0" }
+                { "client", "OrcaVoice-UI-6.1.1" }
             }));
         }
 
@@ -679,6 +711,25 @@ namespace OrcaVoiceV5 {
 
         public void SendOpenActiveBotWindow() {
             SendCommand("open_active_bot_window");
+        }
+
+        public void SendScrollOrcaPage(string direction) {
+            SendRaw(_json.Serialize(new Dictionary<string, object> {
+                { "cmd", "scroll_orca_page" },
+                { "direction", direction ?? "down" }
+            }));
+        }
+
+        public void SendOrcaActionResult(ulong epoch, string action, bool ok, string status, string botName, string detail) {
+            SendRaw(_json.Serialize(new Dictionary<string, object> {
+                { "cmd", "orca_action_result" },
+                { "epoch", epoch },
+                { "action", action ?? "" },
+                { "ok", ok },
+                { "status", status ?? "failed" },
+                { "bot_name", botName ?? "" },
+                { "detail", detail ?? "" }
+            }));
         }
 
         public void SendSelectNeedsYouOption(int index) {

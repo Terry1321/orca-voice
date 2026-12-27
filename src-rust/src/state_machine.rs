@@ -2,7 +2,6 @@ use crate::config::AppConfig;
 use crate::llama::{LlamaServerManager, RouterDecision};
 use crate::logger;
 use crate::orca_cli::{BotEntry, DispatchResult, NeedsYouItem};
-use crate::orca_open::OpenBotResult;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
@@ -18,7 +17,8 @@ const PROCESSING_TIMEOUT_SECS: u64 = 25;
 const CHOOSING_BOT_IDLE_SECS: u64 = 90;
 const CONFIRM_IDLE_SECS: u64 = 120;
 const SENDING_TIMEOUT_SECS: u64 = 12;
-const OPENING_BOT_TIMEOUT_SECS: u64 = 7;
+const OPENING_BOT_TIMEOUT_SECS: u64 = 6;
+const READING_ORCA_IDLE_SECS: u64 = 35;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,6 +35,7 @@ pub enum VoiceState {
     ListeningNeedsYouCustom,
     ConfirmingNeedsYouReply,
     OpeningBot,
+    ReadingOrcaChat,
     Sending,
     Toast,
 }
@@ -54,6 +55,7 @@ impl VoiceState {
             VoiceState::ListeningNeedsYouCustom => "listening_needs_you_custom",
             VoiceState::ConfirmingNeedsYouReply => "confirming_needs_you_reply",
             VoiceState::OpeningBot => "opening_bot",
+            VoiceState::ReadingOrcaChat => "reading_orca_chat",
             VoiceState::Sending => "sending",
             VoiceState::Toast => "toast",
         }
@@ -69,6 +71,7 @@ pub struct UiSnapshot {
     pub pending_prompt: String,
     pub status_hint: String,
     pub selected_bot: Option<BotEntry>,
+    pub reading_bot: Option<BotEntry>,
     pub bots: Vec<BotEntry>,
     pub toast_text: String,
     pub toast_ok: bool,
@@ -93,6 +96,7 @@ pub struct VoiceStateMachine {
     pub live_text: String,
     pub pending_prompt: String,
     pub selected_bot: Option<BotEntry>,
+    pub reading_bot: Option<BotEntry>,
     pub bots: Vec<BotEntry>,
     pub status_hint: String,
     pub toast_text: String,
@@ -158,6 +162,7 @@ pub enum KwsDispatchAction {
     SendNeedsYou(u64, NeedsYouItem, String),
     FetchNeedsYou(u64),
     OpenBotWindow(u64, BotEntry),
+    ScrollOrcaChat(u64, &'static str),
     ScrollNeedsYou(&'static str),
 }
 
@@ -171,6 +176,7 @@ impl VoiceStateMachine {
             live_text: String::new(),
             pending_prompt: String::new(),
             selected_bot: None,
+            reading_bot: None,
             bots,
             status_hint: String::new(),
             toast_text: String::new(),
@@ -214,6 +220,7 @@ impl VoiceStateMachine {
             pending_prompt: self.pending_prompt.clone(),
             status_hint: self.status_hint.clone(),
             selected_bot: self.selected_bot.clone(),
+            reading_bot: self.reading_bot.clone(),
             bots: self.bots.clone(),
             toast_text: self.toast_text.clone(),
             toast_ok: self.toast_ok,
@@ -264,6 +271,7 @@ impl VoiceStateMachine {
         self.live_text.clear();
         self.pending_prompt.clear();
         self.selected_bot = None;
+        self.reading_bot = None;
         self.last_sent_bot = None;
         self.toast_until = None;
         self.wetype_active = false;
@@ -278,7 +286,7 @@ impl VoiceStateMachine {
         self.fallback_asr_transcribing = false;
         self.dictation_channel = "pending".to_string();
         self.dictation_channel_note.clear();
-        self.status_hint = "说「需要我的 / 第一个~第六个 / 打开+机器人名 / 关闭」或点击".to_string();
+        self.status_hint = "说「需要我的 / 第一个~第六个 / 打开+机器人名 / 往上滚 / 往下滚 / 关闭」".to_string();
         self.set_state(VoiceState::CommandPalette, trigger_label);
     }
 
@@ -360,6 +368,7 @@ impl VoiceStateMachine {
         self.live_text.clear();
         self.pending_prompt.clear();
         self.selected_bot = None;
+        self.reading_bot = None;
         self.last_sent_bot = None;
         self.toast_until = None;
         self.wetype_active = false;
@@ -768,36 +777,6 @@ impl VoiceStateMachine {
         self.set_state(VoiceState::PreviewConfirm, "enter_preview_confirm");
     }
 
-    /// v6.1: Enter OpeningBot state with 7s watchdog (backed by 6s hard-timeout official Orca CLI).
-    pub fn enter_opening_bot(&mut self, new_epoch: u64, bot: BotEntry, reason: &str) {
-        self.epoch = new_epoch;
-        self.wetype_active = false;
-        self.wetype_release_requested = false;
-        self.wetype_release_requested_at = None;
-        self.fallback_asr_transcribing = false;
-        self.toast_until = None;
-        self.last_sent_bot = None;
-        self.selected_bot = Some(bot.clone());
-        self.status_hint = format!("正在打开 {} 主聊天窗...", bot.name);
-        self.set_state(VoiceState::OpeningBot, reason);
-    }
-
-    pub fn on_open_bot_finished(&mut self, epoch: u64, _bot: BotEntry, res: OpenBotResult) -> bool {
-        if epoch != self.epoch || self.state != VoiceState::OpeningBot {
-            return false;
-        }
-        self.last_sent_bot = None;
-        self.toast_ok = res.ok;
-        self.toast_text = res.message;
-        self.toast_until =
-            Some(Instant::now() + Duration::from_millis(if res.ok { 2000 } else { 2800 }));
-        self.set_state(
-            VoiceState::Toast,
-            if res.ok { "open_bot_ok" } else { "open_bot_failed" },
-        );
-        true
-    }
-
     pub fn enter_choosing_bot(&mut self, reason: &str) {
         self.retry_prompt_only = self.pending_prompt.trim().is_empty();
         self.status_hint = if self.retry_prompt_only {
@@ -1134,10 +1113,16 @@ impl VoiceStateMachine {
                 );
                 self.last_sent_bot = None;
                 self.toast_ok = false;
-                self.toast_text = "打开机器人窗口超时（7s），请重试".to_string();
+                self.toast_text = "切换机器人聊天页超时（6s），请重试".to_string();
                 self.toast_until = Some(now + Duration::from_millis(2400));
-                self.set_state(VoiceState::Toast, "watchdog_opening_bot_7s");
+                self.set_state(VoiceState::Toast, "watchdog_opening_bot_6s");
                 return (true, None);
+            }
+            VoiceState::ReadingOrcaChat => {
+                if idle_age >= Duration::from_secs(READING_ORCA_IDLE_SECS) {
+                    self.cancel_to_standby(self.epoch + 1, "reading_orca_chat_35s_idle");
+                    return (true, None);
+                }
             }
             VoiceState::Sending if state_age >= Duration::from_secs(SENDING_TIMEOUT_SECS) => {
                 logger::log_event(
