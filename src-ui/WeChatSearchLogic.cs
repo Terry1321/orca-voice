@@ -33,8 +33,15 @@ namespace OrcaVoiceV5 {
     internal static class WeChatSearchLogic {
         private const string SearchLabel = "搜索";
         private static readonly string[] AllowedHeaders = { "联系人", "群聊", "最常使用", "功能" };
-        private static readonly string[] EndHeaders = { "聊天记录", "搜一搜", "搜索网络结果", "包含" };
-        private static readonly string[] OtherHeaders = { "公众号", "服务号", "小程序", "朋友圈", "收藏", "企业微信联系人", "游戏", "表情" };
+        // Weixin 4.2 may show web results above the section that holds the contact, so no header ends the
+        // list: each one only decides whether the rows below it count.
+        private static readonly string[] DisallowedPrefixes = { "聊天记录", "搜一搜", "搜索网络结果", "网络查找", "包含" };
+        private static readonly string[] DisallowedHeaders = {
+            "公众号", "服务号", "小程序", "视频号", "朋友圈", "收藏", "企业微信联系人", "游戏", "表情", "更多"
+        };
+        // The magnifier in front of the box text is read as one of these. Symbols such as ○ are already
+        // dropped by Normalize.
+        private const string MagnifierReadings = "0oq";
         // OCR sometimes loses one bracket of the count, or reads "(1" as "0".
         private static readonly Regex MemberCount = new Regex(@"(?:[（(]\d{1,4}[)）]?|\d{1,4}[)）])$");
 
@@ -56,6 +63,14 @@ namespace OrcaVoiceV5 {
 
         private static bool SameName(ScreenLine line, string key) {
             return line.Texts.Any(t => Normalize(t) == key);
+        }
+
+        /// <summary>Readings of the search box: as they are, and without one leading magnifier character.</summary>
+        private static IEnumerable<string> BoxTexts(ScreenLine line) {
+            foreach (string t in line.Texts.Select(Normalize)) {
+                yield return t;
+                if (t.Length >= 2 && MagnifierReadings.IndexOf(t[0]) >= 0) yield return t.Substring(1);
+            }
         }
 
         /// <summary>
@@ -87,9 +102,9 @@ namespace OrcaVoiceV5 {
             return new string((s ?? "").Where(c => !char.IsWhiteSpace(c)).ToArray());
         }
 
-        /// <summary>The empty search box shows exactly 「搜索」 at the top left. Anything else is not a search box.</summary>
+        /// <summary>The empty search box shows exactly 「搜索」 (after its magnifier) at the top left. Anything else is not a search box.</summary>
         internal static ScreenLine FindSearchBox(IEnumerable<ScreenLine> lines) {
-            var hits = lines.Where(l => InSearchZone(l) && SameName(l, SearchLabel)).ToList();
+            var hits = lines.Where(l => InSearchZone(l) && BoxTexts(l).Contains(SearchLabel)).ToList();
             return hits.Count == 1 ? hits[0] : null;
         }
 
@@ -117,14 +132,34 @@ namespace OrcaVoiceV5 {
             string key = Normalize(name);
             return lines.Any(l => {
                 if (!InSearchZone(l) || Math.Abs(l.CenterY - box.CenterY) > box.H) return false;
-                if (SameName(l, key)) return true;
-                string t = Normalize(l.Text);
-                return t.Length >= 6 && (key.StartsWith(t, StringComparison.Ordinal) || key.EndsWith(t, StringComparison.Ordinal));
+                return BoxTexts(l).Any(t => t == key
+                    || t.Length >= 6 && (key.StartsWith(t, StringComparison.Ordinal) || key.EndsWith(t, StringComparison.Ordinal)));
             });
         }
 
+        internal static bool IsHeaderText(string text) {
+            string t = HeaderText(text);
+            return AllowedHeaders.Contains(t) || DisallowedHeaders.Contains(t) || DisallowedPrefixes.Any(h => t.StartsWith(h, StringComparison.Ordinal));
+        }
+
+        /// <summary>The fixed header a line shows, or null for any other text.</summary>
+        internal static string HeaderOf(ScreenLine l, ScreenLine box, out bool allowed) {
+            var texts = l.Texts.Select(HeaderText).ToList();
+            allowed = false;
+            string found = DisallowedPrefixes.FirstOrDefault(h => texts.Any(t => t.StartsWith(h, StringComparison.Ordinal)))
+                ?? DisallowedHeaders.FirstOrDefault(h => texts.Contains(h));
+            if (found != null) return found;
+            // Real headers start left of the box text. Web suggestions and contact names start right of it,
+            // so a suggestion that reads 「联系人」 opens no section.
+            if (l.X > box.X + box.W / 4) return null;
+            found = AllowedHeaders.FirstOrDefault(h => texts.Contains(h));
+            allowed = found != null;
+            // A header that was only half read must close the section above it, never leave it open.
+            return found ?? DisallowedPrefixes.Concat(DisallowedHeaders).FirstOrDefault(h => texts.Any(t => t.Distinct().Count(c => h.IndexOf(c) >= 0) >= 2));
+        }
+
         /// <summary>
-        /// Only rows below an allowed section header and above chat records or web search count. Two rows
+        /// Only rows below an allowed section header count, up to the next header of another kind. Two rows
         /// with the same name are never guessed between.
         /// </summary>
         internal static RowMatch FindResultRow(IEnumerable<ScreenLine> lines, ScreenLine box, string name, out ScreenLine row) {
@@ -132,16 +167,11 @@ namespace OrcaVoiceV5 {
             row = null;
             string section = null;
             int hits = 0;
-            foreach (var l in lines.Where(l => InLeftColumn(l, box) && l.Y >= box.Bottom && l.CenterY <= 0.75).OrderBy(l => l.CenterY)) {
-                var texts = l.Texts.Select(HeaderText).ToList();
-                if (texts.Any(t => EndHeaders.Any(h => t.StartsWith(h, StringComparison.Ordinal)))) break;
-                string allowed = texts.FirstOrDefault(t => AllowedHeaders.Contains(t));
-                if (allowed != null) {
-                    section = allowed;
-                    continue;
-                }
-                if (texts.Any(t => OtherHeaders.Contains(t))) {
-                    section = null;
+            foreach (var l in ResultLines(lines, box)) {
+                bool allowed;
+                string header = HeaderOf(l, box, out allowed);
+                if (header != null) {
+                    section = allowed ? header : null;
                     continue;
                 }
                 if (section == null) continue;
@@ -155,18 +185,51 @@ namespace OrcaVoiceV5 {
             return hits == 0 ? RowMatch.None : RowMatch.Ambiguous;
         }
 
+        private static IEnumerable<ScreenLine> ResultLines(IEnumerable<ScreenLine> lines, ScreenLine box) {
+            return lines.Where(l => InLeftColumn(l, box) && l.Y >= box.Bottom).OrderBy(l => l.CenterY);
+        }
+
+        /// <summary>
+        /// For the log: which fixed headers were read and below which of them the wanted name appeared.
+        /// Never contains the name or any other text from the window.
+        /// </summary>
+        internal static string Describe(IEnumerable<ScreenLine> lines, ScreenLine box, string name) {
+            string key = Normalize(name), section = "none";
+            var headers = new List<string>();
+            var seen = new List<string>();
+            int rows = 0;
+            foreach (var l in ResultLines(lines, box)) {
+                rows++;
+                bool allowed;
+                string header = HeaderOf(l, box, out allowed);
+                if (header != null) {
+                    section = header + (allowed ? "+" : "-");
+                    headers.Add(section);
+                } else if (SameNameOrGroup(l, key)) {
+                    seen.Add(section);
+                }
+            }
+            return "rows=" + rows + " headers=[" + string.Join(",", headers) + "] target_seen=" + (seen.Count > 0)
+                + " target_under=[" + string.Join(",", seen) + "]";
+        }
+
         /// <summary>The header of the chat pane equals the name (a group may add its member count).</summary>
         internal static bool TitleMatches(IEnumerable<ScreenLine> lines, ScreenLine box, string name) {
             string key = Normalize(name);
-            double left = box.X + 3.5 * box.W;
-            return lines.Any(l => l.X >= left && l.X <= 0.88 && l.CenterY <= 0.12 && SameNameOrGroup(l, key));
+            double left = box.X + 3 * box.W;
+            return lines.Any(l => l.X >= left && l.X <= 0.9 && l.CenterY <= 0.12 && SameNameOrGroup(l, key));
         }
 
-        /// <summary>Adds the readings of `extra` to the lines they overlap; new places become new lines.</summary>
+        /// <summary>
+        /// Adds the readings of `extra` to the lines they overlap; new places become new lines. OCR may place
+        /// a short text up to a line too low, so equal text that close is the same line; real rows are
+        /// about three text heights apart.
+        /// </summary>
         internal static List<ScreenLine> Merge(List<ScreenLine> lines, IEnumerable<ScreenLine> extra) {
             foreach (var e in extra) {
-                var same = lines.FirstOrDefault(l => Math.Abs(l.CenterY - e.CenterY) < Math.Max(l.H, e.H) * 0.6
-                    && Math.Min(l.Right, e.Right) - Math.Max(l.X, e.X) > 0.5 * Math.Min(l.W, e.W));
+                Func<ScreenLine, double, bool> near = (l, reach) => Math.Abs(l.CenterY - e.CenterY) < Math.Max(l.H, e.H) * reach
+                    && Math.Min(l.Right, e.Right) - Math.Max(l.X, e.X) > 0.5 * Math.Min(l.W, e.W);
+                var same = lines.FirstOrDefault(l => near(l, 0.6)) ?? lines.FirstOrDefault(l => near(l, 1.5) && e.Texts.Any(t => IsName(l, t)));
                 if (same == null) lines.Add(e);
                 else foreach (string t in e.Texts) same.Text = t;
             }

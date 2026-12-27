@@ -109,18 +109,166 @@ namespace OrcaVoiceV5 {
                 Expect(copy.GetDataPresent("ExcludeClipboardContentFromMonitorProcessing"), "marker");
                 Expect(!copy.GetDataPresent("CanUploadToCloudClipboard"), "invented marker");
             });
+            Case("text: exactly one magnifier character is dropped", MagnifierIsDropped);
+            Case("flow: web results above the right section do not hide it", () => {
+                var f = new FakeWeChat { Title = "李四", BoxLabel = "0搜索", BoxPrefix = "0",
+                    Results = { "搜索网络结果", "文件传输助手", "功能", "文件传输助手", "聊天记录", "文件传输助手" } };
+                Expect(f.Open("文件传输助手") == "ok", f.Status);
+                Expect(f.Log == "backup,click:0搜索,paste,restore,click:文件传输助手" && f.ClickedRow == 3, f.Log + f.ClickedRow);
+            });
+            Case("results: sections switch on and off, and a suggestion never opens one", SectionsSwitch);
+            Case("results: a list that moved before the click is read again once", () => {
+                var f = new FakeWeChat { Results = { "联系人", "张三" }, MovedClicks = 1 };
+                Expect(f.Open("张三") == "ok", f.Status);
+                f = new FakeWeChat { Results = { "联系人", "张三" }, MovedClicks = 2 };
+                Expect(f.Open("张三") == "results_moved" && !f.Log.Contains("click:张三"), f.Status + f.Log);
+            });
+            Case("log: the diagnosis names fixed headers only", () => {
+                var lines = Rows("搜索网络结果", "示例研发群", "联系人", "李四", "聊天记录", "张三");
+                string text = WeChatSearchLogic.Describe(lines, RealBox(), "张三");
+                Expect(text == "rows=6 headers=[搜索网络结果-,联系人+,聊天记录-] target_seen=True target_under=[聊天记录-]", text);
+            });
+            Case("dropdown: place, conversion and chat title as measured on Weixin 4.2", DropdownGeometry);
+            Case("ocr: separate results window with web results first", OcrReadsDropdown);
             Case("ocr: finds the search box and section rows at the drawn place", OcrFindsDrawnText);
             Report.AppendLine(_failed == 0 ? "PASS" : "FAIL " + _failed);
             if (!string.IsNullOrEmpty(reportPath)) File.WriteAllText(reportPath, Report.ToString(), new UTF8Encoding(false));
             return _failed == 0 ? 0 : 1;
         }
 
+        /// <summary>The search box and rows at the places measured on a real Weixin 4.2.1.56 window.</summary>
+        private static ScreenLine RealBox() { return new ScreenLine { Text = "0搜索", X = 0.0921, Y = 0.0678, W = 0.0461, H = 0.0168 }; }
+
+        private static List<ScreenLine> Rows(params string[] texts) {
+            return texts.Select((t, i) => new ScreenLine {
+                Text = t, X = WeChatSearchLogic.IsHeaderText(t) ? 0.0843 : 0.1248, Y = 0.11 + i * 0.05, W = 0.046, H = 0.017
+            }).ToList();
+        }
+
+        private static void MagnifierIsDropped() {
+            var box = RealBox();
+            foreach (string ok in new[] { "搜索", "0搜索", "O搜索", "o 搜索", "Q搜索", "○搜索", "◎搜索", "●搜索", "◯搜索", "🔍搜索" }) {
+                var line = RealBox();
+                line.Texts[0] = ok;
+                Expect(WeChatSearchLogic.FindSearchBox(new[] { line }) != null, ok);
+            }
+            foreach (string bad in new[] { "10搜索", "00搜索", "1搜索", "搜索0", "0搜索张三", "0", "0搜" }) {
+                var line = RealBox();
+                line.Texts[0] = bad;
+                Expect(WeChatSearchLogic.FindSearchBox(new[] { line }) == null, "accepted " + bad);
+            }
+            Func<string, string, bool> shows = (text, name) => {
+                var line = RealBox();
+                line.Texts[0] = text;
+                return WeChatSearchLogic.SearchBoxShows(new[] { line }, box, name);
+            };
+            Expect(shows("0文件传输助手", "文件传输助手") && shows("O微信团队", "微信团队") && shows("OPPO群", "OPPO群"), "typed name");
+            Expect(!shows("10微信团队", "微信团队") && !shows("0微信团队2", "微信团队") && !shows("0张三", "张三丰"), "loose match");
+            // Only the search box has a magnifier: everywhere else the character is part of the name.
+            ScreenLine row;
+            Expect(WeChatSearchLogic.FindResultRow(Rows("联系人", "0张三"), box, "张三", out row) == RowMatch.None, "row");
+            var title = new ScreenLine { Text = "0张三", X = 0.2678, Y = 0.0641, W = 0.04, H = 0.0196 };
+            Expect(!WeChatSearchLogic.TitleMatches(new[] { title }, box, "张三"), "title");
+        }
+
+        private static void SectionsSwitch() {
+            var box = RealBox();
+            ScreenLine row;
+            var lines = Rows("搜索网络结果", "文件传输助手", "功能", "文件传输助手", "聊天记录", "文件传输助手");
+            Expect(WeChatSearchLogic.FindResultRow(lines, box, "文件传输助手", out row) == RowMatch.Unique && row == lines[3], "right row");
+            foreach (string header in new[] { "搜索网络结果", "搜一搜", "网络查找", "聊天记录", "包含：示例", "公众号", "服务号", "小程序", "视频号", "更多" }) {
+                Expect(WeChatSearchLogic.FindResultRow(Rows("联系人", "李四", header, "张三"), box, "张三", out row) == RowMatch.None, "below " + header);
+                Expect(WeChatSearchLogic.FindResultRow(Rows(header, "张三", "联系人", "李四"), box, "张三", out row) == RowMatch.None, "above " + header);
+                Expect(WeChatSearchLogic.FindResultRow(Rows(header, "李四", "联系人", "张三"), box, "张三", out row) == RowMatch.Unique, "after " + header);
+            }
+            lines = Rows("联系人", "李四", "聊天记录", "张三");
+            lines[2].Texts[0] = "厌记录";
+            Expect(WeChatSearchLogic.FindResultRow(lines, box, "张三", out row) == RowMatch.None, "half read header left the section open");
+            // The same row read twice, the second time placed too low, is one row; the next row is not.
+            lines = Rows("联系人", "张三");
+            var low = Rows("联系人", "张三")[1];
+            low.Y += 0.9 * low.H;
+            Expect(WeChatSearchLogic.FindResultRow(WeChatSearchLogic.Merge(lines, new[] { low }), box, "张三", out row) == RowMatch.Unique, "one row counted twice");
+            low.Y = lines[1].Y + 0.05;
+            Expect(WeChatSearchLogic.FindResultRow(WeChatSearchLogic.Merge(lines, new[] { low }), box, "张三", out row) == RowMatch.Ambiguous, "two rows taken for one");
+            // A contact may be called like the start of a header.
+            Expect(WeChatSearchLogic.FindResultRow(Rows("群聊", "小程序示例群"), box, "小程序示例群", out row) == RowMatch.Unique, "name like a header");
+            lines = Rows("搜索网络结果", "联系人", "张三");
+            lines[1].X = 0.1082;
+            Expect(WeChatSearchLogic.FindResultRow(lines, box, "张三", out row) == RowMatch.None, "suggestion opened a section");
+        }
+
+        private static AppWindowBridge.RECT Rect(int left, int top, int width, int height) {
+            return new AppWindowBridge.RECT { Left = left, Top = top, Right = left + width, Bottom = top + height };
+        }
+
+        private static void DropdownGeometry() {
+            var box = RealBox();
+            // A main window left of the primary screen, so signs are covered too.
+            var main = Rect(-1500, 40, 1250, 1000);
+            var popup = Rect(-1500 + 83, 40 + 94, 552, 795);
+            Expect(WeChatDropdown.IsBelowBox(popup, main, box) && WeChatDropdown.IsBelowBox(Rect(-1417, 134, 552, 495), main, box), "real place");
+            Expect(!WeChatDropdown.IsBelowBox(Rect(-1417, 134, 140, 795), main, box) && !WeChatDropdown.IsBelowBox(Rect(-1417, 134, 552, 100), main, box), "too small");
+            Expect(!WeChatDropdown.IsBelowBox(Rect(-1000, 134, 552, 495), main, box), "beside the box");
+            Expect(!WeChatDropdown.IsBelowBox(Rect(-1417, 600, 552, 300), main, box) && !WeChatDropdown.IsBelowBox(Rect(-1600, 0, 1400, 1100), main, box), "far below or covering");
+            var line = new ScreenLine { Text = "文件传输助手", X = 0.25, Y = 0.5, W = 0.2, H = 0.02 };
+            line.Text = "文件传输助于";
+            var mapped = WeChatDropdown.ToMain(line, popup, main);
+            Expect(mapped.Texts.SequenceEqual(line.Texts), "readings lost");
+            double x = main.Left + mapped.CenterX * 1250, y = main.Top + mapped.CenterY * 1000;
+            Expect(Math.Abs(x - (popup.Left + line.CenterX * 552)) < 0.01 && Math.Abs(y - (popup.Top + line.CenterY * 795)) < 0.01, "screen point " + x + "," + y);
+            var titles = new[] {
+                new ScreenLine { Text = "微信团队", X = 0.2678, Y = 0.0651, W = 0.0514, H = 0.0187 },
+                new ScreenLine { Text = "文件传输助手", X = 0.2678, Y = 0.0641, W = 0.0772, H = 0.0196 }
+            };
+            foreach (var t in titles) Expect(WeChatSearchLogic.TitleMatches(new[] { t }, box, t.Text), "title " + t.Text);
+            Expect(!WeChatSearchLogic.TitleMatches(new[] { box, Rows("文件传输助手")[0] }, box, "文件传输助手"), "left column taken for the title");
+        }
+
+        /// <summary>The main picture shows only chats; the results exist only in the second picture.</summary>
+        private static void OcrReadsDropdown() {
+            foreach (double k in new[] { 1.0, 1.25, 1.5, 2.0 }) {
+                foreach (bool dark in new[] { false, true }) {
+                    string tag = " scale=" + k + (dark ? " dark" : " light");
+                    const string name = "文件传输助手";
+                    string[] results = { "#搜索网络结果", "文件传输助手怎么用", "#功能", name, "#聊天记录", name };
+                    ScreenLine box;
+                    using (var image = Draw(k, dark, "李四", "搜索", Names, false, true)) {
+                        box = WeChatSearchLogic.FindSearchBox(WeChatLiveSurface.ReadTop(image, k, name));
+                        Expect(box != null, "no search box next to the magnifier" + tag);
+                        if (box == null) continue;
+                    }
+                    using (var image = Draw(k, dark, name, name, results, true, true)) {
+                        var top = WeChatLiveSurface.ReadTop(image, k, name);
+                        Expect(WeChatSearchLogic.SearchBoxShows(top, box, name), "typed name" + tag + " saw " + Seen(top));
+                        Expect(WeChatSearchLogic.TitleMatches(top, box, name), "title" + tag + " saw " + Seen(top));
+                        var part = new Rectangle((int)(52 * k), (int)(68 * k), (int)(250 * k), (int)(500 * k));
+                        var main = Rect(-3000, 25, image.Width, image.Height);
+                        var popup = Rect(main.Left + part.X, main.Top + part.Y, part.Width, part.Height);
+                        Expect(WeChatDropdown.IsBelowBox(popup, main, box), "place" + tag);
+                        using (var picture = image.Clone(part, image.PixelFormat)) {
+                            var clock = System.Diagnostics.Stopwatch.StartNew();
+                            var lines = WeChatLiveSurface.ReadDropdown(picture, k, box, name, popup, main);
+                            Report.AppendLine("  dropdown" + tag + ": " + clock.ElapsedMilliseconds + "ms");
+                            ScreenLine row;
+                            var state = WeChatSearchLogic.FindResultRow(lines, box, name, out row);
+                            // Rows: header 26, row 46, header 26, then the wanted row.
+                            Expect(state == RowMatch.Unique && Math.Abs(row.CenterY - (78 + 98 + 17) / 733.0) < 0.02 && Math.Abs(row.X - 110 / 948.0) < 0.01,
+                                "row " + state + tag + " saw " + Seen(lines));
+                        }
+                    }
+                }
+            }
+        }
+
+        private static string Seen(IEnumerable<ScreenLine> lines) { return string.Join("|", lines.Select(l => string.Join("/", l.Texts))); }
+
         private static readonly string[] Names = {
             "张三", "李四", "赵六", "小明", "示例研发群", "丁一", "王小二", "老张", "刘老师", "周同学", "李工", "Demo Group", "示例客户对接群"
         };
 
         /// <summary>Draws a WeChat-like window: search box, avatars, names, previews, times and a chat title.</summary>
-        private static Bitmap Draw(double k, bool dark, string title, string boxText, IEnumerable<string> rows, bool results) {
+        private static Bitmap Draw(double k, bool dark, string title, string boxText, IEnumerable<string> rows, bool results, bool magnifier = false) {
             var image = new Bitmap((int)(948 * k), (int)(733 * k));
             Color side = dark ? Color.FromArgb(38, 38, 38) : Color.FromArgb(237, 237, 237);
             Color pane = dark ? Color.FromArgb(25, 25, 25) : Color.FromArgb(245, 245, 245);
@@ -134,6 +282,12 @@ namespace OrcaVoiceV5 {
                 g.Clear(side);
                 g.FillRectangle(paneBrush, (float)(310 * k), 0, image.Width, image.Height);
                 g.DrawString(boxText, name, boxText == "搜索" ? pale : ink, (float)(87 * k), (float)(42 * k));
+                if (magnifier) {
+                    using (var pen = new Pen(pale, (float)(1.4 * k))) {
+                        g.DrawEllipse(pen, (float)(74 * k), (float)(46 * k), (float)(9 * k), (float)(9 * k));
+                        g.DrawLine(pen, (float)(82 * k), (float)(54 * k), (float)(85 * k), (float)(57 * k));
+                    }
+                }
                 g.DrawString(title, name, ink, (float)(330 * k), (float)(36 * k));
                 double y = 78;
                 foreach (string row in rows) {
@@ -164,9 +318,9 @@ namespace OrcaVoiceV5 {
                     ScreenLine box;
                     using (var image = Draw(k, dark, "文件传输助手", "搜索", Names, false)) {
                         var topClock = System.Diagnostics.Stopwatch.StartNew();
-                        var top = WeChatLiveSurface.ReadTop(image, k, "张三", false);
+                        var top = WeChatLiveSurface.ReadTop(image, k, "张三");
                         Report.AppendLine("  top" + tag + ": " + topClock.ElapsedMilliseconds + "ms");
-                        box = WeChatSearchLogic.FindSearchBox(top) ?? WeChatSearchLogic.FindSearchBox(WeChatLiveSurface.ReadTop(image, k, "张三", true));
+                        box = WeChatSearchLogic.FindSearchBox(top);
                         Expect(box != null, "no search box" + tag + " saw " + string.Join("|", top.Select(l => l.Text)));
                         if (box == null) continue;
                         Expect(Math.Abs(box.CenterX - 0.11) < 0.02 && Math.Abs(box.CenterY - 0.07) < 0.02, "box place" + tag);
@@ -175,7 +329,7 @@ namespace OrcaVoiceV5 {
                         var missed = new List<string>();
                         int tried = 0;
                         for (int i = 0; i < Names.Length; i++, tried++) {
-                            var row = WeChatSearchLogic.FindSessionRow(WeChatLiveSurface.ReadLeft(image, k, box, Names[i], false), box, Names[i]);
+                            var row = WeChatSearchLogic.FindSessionRow(WeChatLiveSurface.ReadSessions(image, k, box, Names[i]), box, Names[i]);
                             if (row == null) missed.Add(Names[i]);
                             else Expect(Math.Abs(row.CenterY - (78 + 46 * i + 10) / 733.0) < 0.02, "wrong row for " + Names[i] + tag);
                         }
@@ -185,11 +339,11 @@ namespace OrcaVoiceV5 {
                         Expect(missed.Count <= (k < 1.5 ? 2 : 1), "too many unread names" + tag);
                     }
                     using (var image = Draw(k, dark, "示例研发群(12)", "示例研发群", new[] { "#群聊", "示例研发群(12)", "示例研发二群(3)", "#聊天记录", "示例研发群" }, true)) {
-                        var top = WeChatLiveSurface.ReadTop(image, k, "示例研发群", false);
+                        var top = WeChatLiveSurface.ReadTop(image, k, "示例研发群");
                         Expect(WeChatSearchLogic.SearchBoxShows(top, box, "示例研发群"), "typed name" + tag);
                         Expect(WeChatSearchLogic.TitleMatches(top, box, "示例研发群"), "group title" + tag);
                         ScreenLine row;
-                        var left = WeChatLiveSurface.ReadLeft(image, k, box, "示例研发群", true);
+                        var left = WeChatLiveSurface.ReadResults(image, k, box, "示例研发群");
                         var state = WeChatSearchLogic.FindResultRow(left, box, "示例研发群", out row);
                         Expect(state == RowMatch.Unique && Math.Abs(row.CenterY - 122 / 733.0) < 0.02, "result row " + state + tag + " saw " + string.Join("|", left.Select(l => string.Join("/", l.Texts))));
                     }
@@ -218,12 +372,13 @@ namespace OrcaVoiceV5 {
         private sealed class FakeWeChat : IWeChatSurface {
             internal readonly List<string> Sessions = new List<string>();
             internal readonly List<string> Results = new List<string>();
-            internal string BoxLabel = "搜索", Title = "文件传输助手", OpensInstead;
+            internal string BoxLabel = "搜索", BoxPrefix = "", Title = "文件传输助手", OpensInstead;
             internal bool CursorOk = true, PasteWorks = true, BackupWorks = true, CancelWorks = true, Moving, RowCovered;
             internal string Status = "", Message = "";
             private readonly List<string> _log = new List<string>();
             private string _typed;
             private int _reads;
+            internal int MovedClicks, ClickedRow = -1;
 
             internal string Log { get { return string.Join(",", _log); } }
 
@@ -242,20 +397,24 @@ namespace OrcaVoiceV5 {
                 return new ScreenLine { Text = text, X = x, Y = y, W = 0.046, H = 0.017 };
             }
 
-            public List<ScreenLine> ReadTop(string name, bool stretch) {
-                return new List<ScreenLine> { Line(_typed ?? BoxLabel, 0.092, 0.068), Line(Title, 0.35, 0.06) };
+            public List<ScreenLine> ReadTop(string name) {
+                return new List<ScreenLine> { Line(_typed != null ? BoxPrefix + _typed : BoxLabel, 0.092, 0.068), Line(Title, 0.2678, 0.064) };
             }
 
             public List<ScreenLine> ReadLeft(ScreenLine box, string name, bool results) {
                 double shift = Moving && ++_reads % 2 == 0 ? 0.03 : 0;
                 var rows = _typed == null ? Sessions : Results;
-                return rows.Select((t, i) => Line(t, 0.12, 0.13 + shift + i * 0.05)).ToList();
+                return rows.Select((t, i) => Line(t, WeChatSearchLogic.IsHeaderText(t) ? 0.0843 : 0.1248, 0.13 + shift + i * 0.05)).ToList();
             }
+
+            public int CountDropdowns(ScreenLine box) { return 0; }
 
             public void Click(ScreenLine target) {
                 if (RowCovered && target.Text != BoxLabel) throw new SwitchStopException("covered", "");
+                if (target.Text != BoxLabel && MovedClicks-- > 0) throw new SwitchStopException("results_moved", "");
                 _log.Add("click:" + target.Text);
                 if (target.Text == BoxLabel) return;
+                ClickedRow = (int)Math.Round((target.Y - 0.13) / 0.05);
                 Title = OpensInstead ?? target.Text;
                 _typed = null;
             }

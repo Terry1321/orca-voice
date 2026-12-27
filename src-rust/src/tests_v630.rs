@@ -691,12 +691,14 @@ fn code_of(src: &str) -> String {
 fn ce_v63_6_wechat_flow_has_no_confirm_key_and_no_send() {
     let flow = code_of(include_str!("../../src-ui/WeChatContactBridge.cs"));
     let surface = code_of(include_str!("../../src-ui/WeChatLiveSurface.cs"));
+    let dropdown = code_of(include_str!("../../src-ui/WeChatDropdown.cs"));
     let logic = code_of(include_str!("../../src-ui/WeChatSearchLogic.cs"));
     let vision = code_of(include_str!("../../src-ui/WeChatVision.cs"));
     let clipboard = code_of(include_str!("../../src-ui/ClipboardBackup.cs"));
     for (file, code) in [
         ("flow", &flow),
         ("surface", &surface),
+        ("dropdown", &dropdown),
         ("logic", &logic),
         ("vision", &vision),
         ("clipboard", &clipboard),
@@ -711,7 +713,7 @@ fn ce_v63_6_wechat_flow_has_no_confirm_key_and_no_send() {
         }
     }
     // Input leaves through one checked place; the only virtual keys are Ctrl, V and Esc.
-    for code in [&flow, &logic, &vision, &clipboard] {
+    for code in [&flow, &dropdown, &logic, &vision, &clipboard] {
         assert!(!code.contains("SendInput"));
     }
     assert_eq!(surface.matches("SendInput(").count(), 2, "declaration and one call");
@@ -736,7 +738,7 @@ fn ce_v63_6_wechat_flow_has_no_confirm_key_and_no_send() {
     // Clipboard restore sits in finally, before any result row is clicked.
     let restore = flow.rfind("s.RestoreClipboard()").expect("restore");
     assert!(flow[..restore].trim_end().ends_with("finally {"));
-    assert!(restore < flow.find("WaitForResult(s, box, name);").expect("result step"));
+    assert!(restore < flow.find("ClickResult(s, box, name);").expect("result step"));
 }
 
 #[test]

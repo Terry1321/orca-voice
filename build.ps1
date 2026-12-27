@@ -114,6 +114,7 @@ if (-not $SkipUi) {
         "WeChatSearchLogic.cs",
         "WeChatVision.cs",
         "ClipboardBackup.cs",
+        "WeChatDropdown.cs",
         "WeChatLiveSurface.cs",
         "WeChatContactBridge.cs",
         "WeChatSelfTest.cs",

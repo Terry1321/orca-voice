@@ -79,6 +79,8 @@ namespace OrcaVoiceV5 {
         private readonly double _scale;
         private readonly bool _useAutomation;
         private ClipboardBackup _clipboard;
+        /// <summary>The window the last ReadLeft looked at; null for the main window.</summary>
+        private WeChatDropdown _dropdown;
         private bool _pressed;
 
         internal WeChatLiveSurface(IntPtr main, SwitchStep step) {
@@ -104,12 +106,41 @@ namespace OrcaVoiceV5 {
             throw new SwitchStopException("not_wechat", "找到的窗口不是微信，已停止");
         }
 
-        public List<ScreenLine> ReadTop(string name, bool stretch) {
-            return Read(image => ReadTop(image, _scale, name, stretch));
+        public List<ScreenLine> ReadTop(string name) {
+            return Read(image => ReadTop(image, _scale, name));
         }
 
         public List<ScreenLine> ReadLeft(ScreenLine box, string name, bool results) {
-            return Read(image => ReadLeft(image, _scale, box, name, results));
+            _dropdown = null;
+            if (!results) return Read(image => ReadSessions(image, _scale, box, name));
+            if (!_useAutomation) {
+                var dropdown = WeChatDropdown.Find(_main, _rect, box).FirstOrDefault();
+                if (dropdown != null) return ReadDropdown(dropdown, box, name);
+            }
+            return Read(image => ReadResults(image, _scale, box, name));
+        }
+
+        public int CountDropdowns(ScreenLine box) { return WeChatDropdown.Find(_main, _rect, box).Count; }
+
+        private List<ScreenLine> ReadDropdown(WeChatDropdown dropdown, ScreenLine box, string name) {
+            _step.Check();
+            RequireSameWindow();
+            _dropdown = dropdown;
+            var r = dropdown.Rect;
+            try {
+                using (var image = WeChatVision.Capture(dropdown.Handle, r.Right - r.Left, r.Bottom - r.Top)) {
+                    return ReadDropdown(image, _scale, box, name, r, _rect);
+                }
+            } catch (SwitchStopException) {
+                // Closed or resized while it was being read: the next poll looks again.
+                if (dropdown.Unchanged()) throw;
+                return new List<ScreenLine>();
+            }
+        }
+
+        internal static List<ScreenLine> ReadDropdown(Bitmap image, double scale, ScreenLine box, string name,
+            AppWindowBridge.RECT from, AppWindowBridge.RECT main) {
+            return ReadResults(image, scale, box, name, new RectangleF(0, 0, 1, 1), l => WeChatDropdown.ToMain(l, from, main));
         }
 
         private List<ScreenLine> Read(Func<Bitmap, List<ScreenLine>> ocr) {
@@ -125,24 +156,42 @@ namespace OrcaVoiceV5 {
             }
         }
 
-        // The plain reading of the search corner is the one measured on a real Weixin 4.2 window; the
-        // row-by-row reading adds short names and the chat title.
-        internal static List<ScreenLine> ReadTop(Bitmap image, double scale, string name, bool stretch) {
+        // The readings of the search corner and the chat title were measured on a real Weixin 4.2 window;
+        // the row-by-row reading adds short names.
+        internal static List<ScreenLine> ReadTop(Bitmap image, double scale, string name) {
             double max = (WeChatSearchLogic.TextWidth(name) * 1.6 + 50) * scale / image.Width;
-            var rows = WeChatVision.ReadRows(image, new RectangleF(0, 0, 0.88f, 0.15f), scale,
+            var rows = WeChatVision.ReadRows(image, new RectangleF(0, 0, 0.9f, 0.15f), scale,
                 l => l.W <= max, l => WeChatSearchLogic.IsName(l, name));
-            return WeChatSearchLogic.Merge(rows, WeChatVision.Read(image, new RectangleF(0.03f, 0, 0.39f, 0.15f), stretch));
+            WeChatSearchLogic.Merge(rows, WeChatVision.ReadBoth(image, new RectangleF(0.03f, 0, 0.39f, 0.15f)));
+            return WeChatSearchLogic.Merge(rows, WeChatVision.Read(image, new RectangleF(0.22f, 0, 0.68f, 0.14f), false));
         }
 
-        // Section headers start further left than names, next to the pictures; previews never do.
-        internal static List<ScreenLine> ReadLeft(Bitmap image, double scale, ScreenLine box, string name, bool results) {
+        internal static List<ScreenLine> ReadSessions(Bitmap image, double scale, ScreenLine box, string name) {
             double unit = scale / image.Width, width = WeChatSearchLogic.TextWidth(name);
-            double max = width * 1.3 + (results ? 45 : 5);
-            const double longestHeader = 90;
             return WeChatVision.ReadRows(image, new RectangleF(0, 0, 0.5f, 0.95f), scale, l =>
-                WeChatSearchLogic.InLeftColumn(l, box) && l.Y >= box.Bottom
-                && (results && l.X <= box.X + box.W / 2 ? l.W <= longestHeader * unit : l.W >= width * 0.7 * unit && l.W <= max * unit),
+                WeChatSearchLogic.InLeftColumn(l, box) && l.Y >= box.Bottom && l.W >= width * 0.7 * unit && l.W <= (width * 1.3 + 5) * unit,
                 l => WeChatSearchLogic.IsName(l, name));
+        }
+
+        /// <summary>Results drawn inside the main window (older versions).</summary>
+        internal static List<ScreenLine> ReadResults(Bitmap image, double scale, ScreenLine box, string name) {
+            return ReadResults(image, scale, box, name, new RectangleF(0, 0, 0.5f, 0.95f), l => l);
+        }
+
+        /// <summary>
+        /// Section headers and names, in fractions of the main window. `toMain` converts from the picture,
+        /// which is either the main window or the separate results window.
+        /// </summary>
+        private static List<ScreenLine> ReadResults(Bitmap image, double scale, ScreenLine box, string name, RectangleF region,
+            Func<ScreenLine, ScreenLine> toMain) {
+            const double longestHeader = 90;
+            double max = Math.Max(longestHeader, WeChatSearchLogic.TextWidth(name) * 1.3 + 45) * scale / image.Width;
+            Func<ScreenLine, bool> inColumn = l => {
+                var m = toMain(l);
+                return WeChatSearchLogic.InLeftColumn(m, box) && m.Y >= box.Bottom;
+            };
+            var rows = WeChatVision.ReadRows(image, region, scale, l => l.W <= max && inColumn(l), l => WeChatSearchLogic.IsName(l, name));
+            return WeChatSearchLogic.Merge(rows, WeChatVision.ReadBoth(image, region).Where(inColumn)).Select(toMain).ToList();
         }
 
         private static bool HasAutomationSearch(List<ScreenLine> lines) {
@@ -225,7 +274,11 @@ namespace OrcaVoiceV5 {
                 Mouse(dx, dy, MOVE_ABSOLUTE_VIRTUAL | (swapped ? RIGHT_DOWN : LEFT_DOWN)),
                 Mouse(dx, dy, MOVE_ABSOLUTE_VIRTUAL | (swapped ? RIGHT_UP : LEFT_UP))
             }, () => {
-                if (GetAncestor(WindowFromPoint(p), GA_ROOT) != _main) {
+                // The list may have moved since it was read; the same point could now be another row.
+                if (_dropdown != null && !_dropdown.Unchanged()) {
+                    throw new SwitchStopException(WeChatContactBridge.ResultsMoved, "微信搜索结果还在变化，已停止，请重试");
+                }
+                if (GetAncestor(WindowFromPoint(p), GA_ROOT) != (_dropdown != null ? _dropdown.Handle : _main)) {
                     throw new SwitchStopException("covered", "微信窗口被其他窗口挡住，已停止");
                 }
             });
@@ -294,7 +347,7 @@ namespace OrcaVoiceV5 {
 
         private void RequireSameWindow() {
             AppWindowBridge.RECT now;
-            if (!AppWindowBridge.IsInFront(_main)) throw new SwitchStopException("focus_lost", "微信窗口失去焦点，已停止");
+            if (!AppWindowBridge.IsInFront(_main) && !WeChatDropdown.IsInFront(_main)) throw new SwitchStopException("focus_lost", "微信窗口失去焦点，已停止");
             if (!GetWindowRect(_main, out now) || now.Left != _rect.Left || now.Top != _rect.Top
                 || now.Right != _rect.Right || now.Bottom != _rect.Bottom) {
                 throw new SwitchStopException("window_moved", "微信窗口位置变了，已停止");

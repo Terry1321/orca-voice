@@ -34,7 +34,8 @@ namespace OrcaVoiceV5 {
         [ThreadStatic] private static OcrEngine _engine;
 
         internal static Bitmap Capture(IntPtr hwnd, int width, int height) {
-            var bmp = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+            // No alpha: a floating window would otherwise come out partly transparent.
+            var bmp = new Bitmap(width, height, PixelFormat.Format32bppRgb);
             bool ok;
             using (var g = Graphics.FromImage(bmp)) {
                 IntPtr hdc = g.GetHdc();
@@ -73,6 +74,14 @@ namespace OrcaVoiceV5 {
                     H = l.H / scale / image.Height
                 }).ToList();
             }
+        }
+
+        /// <summary>
+        /// The natural colours and the stretched ones. Each reads text the other one misses: the plain
+        /// picture keeps section headers, the stretched one the pale search placeholder.
+        /// </summary>
+        internal static List<ScreenLine> ReadBoth(Bitmap image, RectangleF region) {
+            return WeChatSearchLogic.Merge(Read(image, region, false), Read(image, region, true));
         }
 
         /// <summary>

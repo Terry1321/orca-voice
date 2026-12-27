@@ -5,9 +5,12 @@ namespace OrcaVoiceV5 {
     /// <summary>What the flow may do to WeChat. Deliberately has no way to confirm or send anything.</summary>
     internal interface IWeChatSurface {
         /// <summary>Top strip: search box and chat title. `name` only limits which rows are read.</summary>
-        List<ScreenLine> ReadTop(string name, bool stretch);
-        /// <summary>Left column: chat list, or search results while searching.</summary>
+        List<ScreenLine> ReadTop(string name);
+        /// <summary>Left column: chat list, or search results while searching, wherever WeChat shows them.</summary>
         List<ScreenLine> ReadLeft(ScreenLine box, string name, bool results);
+        /// <summary>Separate result windows open right now; only for the log.</summary>
+        int CountDropdowns(ScreenLine box);
+        /// <summary>`target` must come from the latest reading.</summary>
         void Click(ScreenLine target);
         void BackupClipboard();
         void PasteName(string name);
@@ -29,6 +32,7 @@ namespace OrcaVoiceV5 {
         private const int HardTimeoutMs = 6000;
         private const int ResultPolls = 5;
         private const int PollMs = 150;
+        internal const string ResultsMoved = "results_moved";
 
         internal static OrcaBridgeResult OpenChat(SwitchAppDto dto, Func<bool> cancelled) {
             return AppWindowBridge.RunSerialized("wechat_contact", HardTimeoutMs, cancelled, step => {
@@ -40,9 +44,12 @@ namespace OrcaVoiceV5 {
 
         internal static void OpenChatCore(IWeChatSurface s, string name) {
             if (WeChatSearchLogic.Normalize(name).Length < 2) throw new SwitchStopException("failed", "未指定联系人");
-            var top = s.ReadTop(name, false);
-            var box = WeChatSearchLogic.FindSearchBox(top) ?? WeChatSearchLogic.FindSearchBox(s.ReadTop(name, true));
+            var top = s.ReadTop(name);
+            var box = WeChatSearchLogic.FindSearchBox(top);
             if (box == null) {
+                int popups = s.CountDropdowns(null);
+                UiLogger.Warn("WeChatContact", "search_box_missing popup_found=" + (popups > 0) + " popup_count=" + popups
+                    + " top_rows=" + top.Count + " target_seen=" + top.Exists(l => WeChatSearchLogic.IsName(l, name)));
                 throw new SwitchStopException("search_box_missing", "未识别到微信搜索框，已取消以防误操作；框内如有文字请先清空");
             }
             if (WeChatSearchLogic.TitleMatches(top, box, name)) return;
@@ -68,7 +75,7 @@ namespace OrcaVoiceV5 {
                 s.PasteName(name);
                 for (int i = 0; i < ResultPolls && !typed; i++) {
                     s.Pause(PollMs);
-                    typed = WeChatSearchLogic.SearchBoxShows(s.ReadTop(name, false), box, name);
+                    typed = WeChatSearchLogic.SearchBoxShows(s.ReadTop(name), box, name);
                 }
             } finally {
                 s.RestoreClipboard();
@@ -77,8 +84,7 @@ namespace OrcaVoiceV5 {
             if (!typed) throw new SwitchStopException("search_unverified", "未能确认微信搜索框内容，已停止，请清空微信搜索框后重试");
 
             try {
-                var row = WaitForResult(s, box, name);
-                s.Click(row);
+                ClickResult(s, box, name);
             } catch (SwitchStopException stop) {
                 // Leftover text would hide the search label and block every later request.
                 if (TryCloseSearch(s)) throw;
@@ -89,20 +95,35 @@ namespace OrcaVoiceV5 {
             }
         }
 
+        /// <summary>One more try when the list moved between reading and clicking; nothing was clicked then.</summary>
+        private static void ClickResult(IWeChatSurface s, ScreenLine box, string name) {
+            try {
+                s.Click(WaitForResult(s, box, name));
+            } catch (SwitchStopException stop) {
+                if (stop.Status != ResultsMoved) throw;
+                s.Click(WaitForResult(s, box, name));
+            }
+        }
+
         /// <summary>Needs the same unique row twice in a row, so a list that is still moving is never clicked.</summary>
         private static ScreenLine WaitForResult(IWeChatSurface s, ScreenLine box, string name) {
             ScreenLine last = null;
             var state = RowMatch.None;
+            var lines = new List<ScreenLine>();
             for (int i = 0; i < ResultPolls; i++) {
                 s.Pause(PollMs);
                 ScreenLine row;
-                state = WeChatSearchLogic.FindResultRow(s.ReadLeft(box, name, true), box, name, out row);
+                lines = s.ReadLeft(box, name, true);
+                state = WeChatSearchLogic.FindResultRow(lines, box, name, out row);
                 if (state == RowMatch.Unique && WeChatSearchLogic.SamePlace(row, last)) return row;
                 last = row;
             }
             if (state == RowMatch.Ambiguous) {
                 throw new SwitchStopException("ambiguous", "微信里有多个「" + name + "」，请手动选择");
             }
+            int popups = s.CountDropdowns(box);
+            UiLogger.Warn("WeChatContact", "not_found popup_found=" + (popups > 0) + " popup_count=" + popups
+                + " " + WeChatSearchLogic.Describe(lines, box, name));
             throw new SwitchStopException("not_found", "未在微信搜索结果中找到「" + name + "」");
         }
 
@@ -119,7 +140,7 @@ namespace OrcaVoiceV5 {
         private static bool WaitForTitle(IWeChatSurface s, ScreenLine box, string name) {
             for (int i = 0; i < 4; i++) {
                 s.Pause(PollMs);
-                if (WeChatSearchLogic.TitleMatches(s.ReadTop(name, false), box, name)) return true;
+                if (WeChatSearchLogic.TitleMatches(s.ReadTop(name), box, name)) return true;
             }
             return false;
         }
