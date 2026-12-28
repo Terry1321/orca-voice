@@ -119,8 +119,14 @@ struct CloudSlot;
 
 impl CloudSlot {
     fn take() -> Option<Self> {
-        let more = |n| (n < MAX_CLOUD_REQUESTS).then_some(n + 1);
-        CLOUD_REQUESTS.fetch_update(Ordering::SeqCst, Ordering::SeqCst, more).ok().map(|_| Self)
+        let mut held = CLOUD_REQUESTS.load(Ordering::SeqCst);
+        while held < MAX_CLOUD_REQUESTS {
+            match CLOUD_REQUESTS.compare_exchange_weak(held, held + 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return Some(Self),
+                Err(now) => held = now,
+            }
+        }
+        None
     }
 }
 
