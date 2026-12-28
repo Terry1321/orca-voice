@@ -26,6 +26,10 @@ namespace OrcaVoiceV5 {
             WeChatSelfTest.Case("numbers: badges lie on their rows and nowhere else", BadgesOnRows);
             WeChatSelfTest.Case("elements: dangerous buttons, duplicates, page before frame, 30 at most", ElementsPicked);
             WeChatSelfTest.Case("draft: bright green #07C160 counts, the pale button does not", BrightButton);
+            WeChatSelfTest.Case("draft: the measured 72x40 pill #00B96F is the button, though nothing can read it", PillIsButton);
+            WeChatSelfTest.Case("draft: the pill keeps every place of the empty chat, at every scaling", PillKeepsPlaces);
+            WeChatSelfTest.Case("draft: green bubbles, pictures and flat blocks are no button, two buttons stop", PillLookalikes);
+            WeChatSelfTest.Case("draft: fill, send, focus and scroll on pictures of the measured window", PillFlow);
             WeChatSelfTest.Case("draft: a similar or changed title is another chat", TitlesDiffer);
             WeChatSelfTest.Case("draft: title and button read from a drawn chat", ReadsDrawnChat);
             WeChatSelfTest.Case("draft: fill never clicks send; send clicks once, after everything matched", DraftFlow);
@@ -299,6 +303,175 @@ namespace OrcaVoiceV5 {
                 Expect(WeChatComposeBridge.IsBrightGreen(active, ControlSelfTest.NormalSend), "bright button missed");
                 Expect(!WeChatComposeBridge.IsBrightGreen(idle, ControlSelfTest.NormalSend), "pale button accepted");
                 Expect(!WeChatComposeBridge.IsBrightGreen(active, new Rectangle(700, 730, 102, 27)), "message bubble accepted");
+            }
+        }
+
+        // Measured at 150% on Weixin 4.2.1.56 without a side panel: the pale label, and the pill once there is text.
+        private static readonly Size Narrow = new Size(1092, 1099);
+        private static readonly Rectangle NarrowSend = new Rectangle(943, 1028, 102, 27), Pill = new Rectangle(973, 1016, 72, 40);
+
+        private static Bitmap NarrowChat(bool active, Action<Graphics> more = null, bool button = true, string title = "文件传输助手") {
+            var image = ControlSelfTest.DrawChat(Narrow, NarrowSend, active, button, active ? "好的，明天见" : "", 0, false, title);
+            if (more != null) using (var g = Graphics.FromImage(image)) more(g);
+            return image;
+        }
+
+        private static string FindIn(Bitmap image, double scale = 1.5) {
+            try {
+                var send = WeChatChatLayout.FindSend(image, scale);
+                return send == null ? "none" : send.Value == Pill ? "pill" : send.Value.ToString();
+            } catch (SwitchStopException stop) {
+                return stop.Status;
+            }
+        }
+
+        private static void PillIsButton() {
+            Expect(ControlSelfTest.PillOf(NarrowSend) == Pill, "picture differs from the measurement");
+            using (var image = NarrowChat(true)) {
+                var edge = image.GetPixel(Pill.X + 5, Pill.Y + 5);
+                var middle = image.GetPixel(Pill.X + 36, Pill.Y + 20);
+                Expect(edge.ToArgb() == Color.FromArgb(0, 185, 111).ToArgb() && middle.ToArgb() == Color.FromArgb(80, 207, 156).ToArgb(), "colours " + edge + middle);
+                // What v7.0.0 had before: without a readable label there was no button at all.
+                var area = new RectangleF(0.2f, 0.7f, 0.8f, 0.3f);
+                var read = WeChatVision.ReadInk(image, area).Concat(WeChatVision.Read(image, area, false)).Concat(WeChatVision.Read(image, area, true));
+                Expect(WeChatChatLayout.PickSend(read, image.Width, image.Height, 1.5) == null, "the label can be read, so the case proves nothing");
+                Expect(FindIn(image) == "pill", "found " + FindIn(image));
+                var layout = WeChatChatLayout.Find(image, 1.5);
+                Expect(layout != null && layout.Send == Pill && layout.ChatLeft == 412, "layout");
+                Expect(WeChatComposeBridge.IsBrightGreen(image, Pill) && WeChatComposeBridge.IsBrightGreen(image, NarrowSend), "not seen as active");
+            }
+            using (var image = NarrowChat(false)) {
+                Expect(!WeChatComposeBridge.IsBrightGreen(image, Pill) && !WeChatComposeBridge.IsBrightGreen(image, NarrowSend), "empty chat seen as active");
+            }
+        }
+
+        private static void PillKeepsPlaces() {
+            using (var idle = NarrowChat(false))
+            using (var active = NarrowChat(true)) {
+                var a = WeChatChatLayout.Find(idle, 1.5);
+                var b = WeChatChatLayout.Find(active, 1.5);
+                Expect(a != null && b != null, "layout " + (a != null) + (b != null));
+                if (a == null || b == null) return;
+                WeChatSelfTest.Note("idle " + a.Send + a.History + a.Focus + a.Scroll + " pill " + b.Send + b.History + b.Focus + b.Scroll);
+                Func<int, int, bool> near = (x, y) => Math.Abs(x - y) <= 4;
+                Expect(a.ChatLeft == b.ChatLeft && near(a.ChatRight, b.ChatRight) && near(a.InputTop, b.InputTop) && a.PageNotches == b.PageNotches, "chat " + a.History + b.History);
+                Expect(near(a.Focus.X, b.Focus.X) && near(a.Focus.Y, b.Focus.Y) && near(a.Scroll.X, b.Scroll.X) && near(a.Scroll.Y, b.Scroll.Y), "points " + a.Focus + b.Focus + a.Scroll + b.Scroll);
+                Expect(b.Send.X - b.Focus.X >= 80 && b.Send.Y - b.Focus.Y >= 60, "too close to the pill " + b.Focus);
+            }
+            // The same button at other scalings, alone in an empty strip.
+            foreach (double scale in new[] { 1.0, 1.25, 1.5, 1.75, 2.0, 2.5 }) {
+                double k = scale / 1.5;
+                using (var image = new Bitmap((int)(Narrow.Width * k), (int)(Narrow.Height * k)))
+                using (var measured = NarrowChat(true)) {
+                    using (var g = Graphics.FromImage(image)) {
+                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                        g.DrawImage(measured, 0, 0, image.Width, image.Height);
+                    }
+                    var layout = WeChatChatLayout.Find(image, scale);
+                    Expect(layout != null && Math.Abs(layout.Send.X - Pill.X * k) <= 3 && Math.Abs(layout.Send.Right - Pill.Right * k) <= 3 && Math.Abs(layout.Send.Y - Pill.Y * k) <= 3,
+                        "scale " + scale + " " + (layout == null ? "none" : layout.Send.ToString()));
+                    Expect(layout == null || layout.Send.Y - layout.Focus.Y >= 60 && layout.Send.X - layout.Focus.X >= 80, "too close at " + scale);
+                }
+            }
+        }
+
+        private static void PillLookalikes() {
+            Action<string, string, bool, bool, Action<Graphics>> check = (what, wanted, active, button, more) => {
+                using (var image = NarrowChat(active, more, button)) {
+                    string got = FindIn(image);
+                    Expect(got == wanted, what + ": " + got);
+                }
+            };
+            Func<int, int, int, int, Color, Action<Graphics>> block = (x, y, w, h, c) => g => {
+                using (var b = new SolidBrush(c)) g.FillRectangle(b, x, y, w, h);
+            };
+            var green = Color.FromArgb(0, 185, 111);
+            var bubble = Color.FromArgb(149, 236, 105);
+            Action<Graphics, Rectangle, Color> bubbleAt = (g, r, c) => {
+                using (var b = new SolidBrush(c)) g.FillRectangle(b, r);
+                g.DrawLine(Pens.White, r.X + 10, r.Y + r.Height / 2, r.Right - 10, r.Y + r.Height / 2);
+            };
+            // Nothing but lookalikes: no button may be invented.
+            check("pill among the messages", "none", false, false, g => ControlSelfTest.DrawPill(g, new Rectangle(900, 600, 72, 40)));
+            check("pill just above the button row", "none", false, false, g => ControlSelfTest.DrawPill(g, new Rectangle(973, 960, 72, 40)));
+            check("tall green picture that reaches into the row", "none", false, false, g => {
+                bubbleAt(g, new Rectangle(900, 900, 72, 120), green);
+                g.DrawLine(Pens.White, 910, 1000, 960, 1000);
+            });
+            check("green message bubble in the row", "none", false, false, g => bubbleAt(g, Pill, bubble));
+            check("flat green block without a label", "none", false, false, block(Pill.X, Pill.Y, Pill.Width, Pill.Height, green));
+            check("wide green bar", "none", false, false, g => bubbleAt(g, new Rectangle(700, 1016, 300, 40), green));
+            check("small green dot", "none", false, false, g => bubbleAt(g, new Rectangle(973, 1020, 24, 24), green));
+            check("pill in the chat list", "none", false, false, g => ControlSelfTest.DrawPill(g, new Rectangle(100, 1016, 72, 40)));
+            check("pill in a chat list pulled wide", "none", false, false, g => ControlSelfTest.DrawPill(g, new Rectangle(330, 1016, 72, 40)));
+            // The real button stays the only one beside them.
+            check("messages above an active button", "pill", true, true, g => ControlSelfTest.DrawPill(g, new Rectangle(900, 600, 72, 40)));
+            check("two active buttons", "two_send_buttons", true, true, g => ControlSelfTest.DrawPill(g, new Rectangle(700, 1016, 72, 40)));
+            check("active beside idle", "two_send_buttons", false, true, g => ControlSelfTest.DrawPill(g, new Rectangle(600, 1016, 72, 40)));
+        }
+
+        /// <summary>The steps of the message card on drawn pictures, read by the same code as the real window.</summary>
+        private sealed class DrawnDraft : IWeChatDraft, IWeChatChat {
+            internal string Log = "", TitleAfterPaste = "文件传输助手";
+            internal bool Text;
+            internal Point Clicked;
+
+            private Bitmap Picture() { return NarrowChat(Text, null, true, Text ? TitleAfterPaste : "文件传输助手"); }
+            private void Do(string what) { Log += (Log.Length > 0 ? "," : "") + what; }
+
+            public ChatView Look(TitleStamp expected) { using (var image = Picture()) return WeChatComposeBridge.ViewOf(image, 1.5, expected); }
+            public bool HasText(WeChatChatLayout layout) { using (var image = Picture()) return WeChatComposeBridge.IsBrightGreen(image, layout.Send); }
+            public void FocusInput(WeChatChatLayout layout) { Do("focus"); }
+            public void BackupClipboard() { Do("backup"); }
+            public void PasteDraft(string text) { Do("paste"); Text = true; }
+            public void RestoreClipboard() { Do("restore"); }
+            public void ClickSend(WeChatChatLayout layout) {
+                Do("send");
+                Clicked = new Point(layout.Send.X + layout.Send.Width / 2, layout.Send.Y + layout.Send.Height / 2);
+                Text = false;
+            }
+            public void Pause(int ms) { }
+
+            public WeChatChatLayout FindLayout() { using (var image = Picture()) return WeChatChatLayout.Find(image, 1.5); }
+            public Rectangle? FindSend() { using (var image = Picture()) return WeChatChatLayout.FindSend(image, 1.5); }
+            public void Click(Point at) { Do("click"); }
+            public bool ScrollHistory(WeChatChatLayout layout, string direction) { Do(direction); return true; }
+
+            internal string Deliver(ChatView seen, bool send) {
+                try {
+                    return WeChatComposeBridge.DeliverCore(this, seen, "文件传输助手", "好的，明天见", send);
+                } catch (SwitchStopException stop) {
+                    return stop.Status + " " + stop.Message;
+                }
+            }
+        }
+
+        private static void PillFlow() {
+            var seen = new DrawnDraft().Look(null);
+            Expect(seen.Title == "文件传输助手", "title " + seen.Title);
+            var fill = new DrawnDraft();
+            string got = fill.Deliver(seen, false);
+            Expect(got == "已填入，未发送" && fill.Log == "backup,focus,paste,restore" && fill.Text, "fill " + got + " " + fill.Log);
+            var send = new DrawnDraft();
+            got = send.Deliver(seen, true);
+            Expect(got == "已发送" && send.Log == "backup,focus,paste,restore,send" && send.Clicked == new Point(1009, 1036), "send " + got + " " + send.Log + send.Clicked);
+            foreach (bool really in new[] { false, true }) {
+                var other = new DrawnDraft { TitleAfterPaste = "示例研发群(12)" };
+                got = other.Deliver(seen, really);
+                Expect(got.StartsWith("not_sent", StringComparison.Ordinal) && other.Log == "backup,focus,paste,restore", "another chat " + got + " " + other.Log);
+                var used = new DrawnDraft { Text = true };
+                got = used.Deliver(seen, really);
+                Expect(got.Contains("已有内容") && used.Log == "", "text in the box " + got + " " + used.Log);
+            }
+            foreach (string action in new[] { "focus", "up", "down", "bottom" }) {
+                var chat = new DrawnDraft { Text = true };
+                string status = "";
+                try {
+                    WeChatChatActions.RunCore(chat, action, (s, m) => status = s);
+                } catch (SwitchStopException stop) {
+                    status = stop.Status;
+                }
+                Expect(status == "ok" && chat.Log == (action == "focus" ? "click" : action), action + " with a draft: " + status);
             }
         }
 

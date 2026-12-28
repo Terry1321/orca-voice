@@ -130,7 +130,7 @@ fn a2_the_confirm_key_is_for_the_address_bar_only() {
     let shipped = ui.iter().filter(|(name, _)| !name.ends_with("SelfTest.cs"));
     assert_eq!(shipped.map(|(_, code)| code.matches(".ClickSend(").count()).sum::<usize>(), 1);
     let compose = file("WeChatComposeBridge.cs");
-    let order = ["chat.PasteDraft(text);", "var last = RequireSameChat(", "if (!send) return", "if (!chat.HasText(last))", "chat.ClickSend(last);"];
+    let order = ["chat.PasteDraft(text);", "var last = RequireSameChat(", "if (!chat.HasText(last))", "if (!send) return", "chat.ClickSend(last);"];
     assert!(order.windows(2).all(|w| at(compose, w[0]) < at(compose, w[1])));
 }
 

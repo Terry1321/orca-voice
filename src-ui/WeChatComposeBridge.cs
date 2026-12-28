@@ -143,8 +143,8 @@ namespace OrcaVoiceV5 {
                 }
                 // The last picture decides about both the name and, before the click, the button.
                 var last = RequireSameChat(chat, seen, layout);
-                if (!send) return "已填入，未发送";
                 if (!chat.HasText(last)) throw new SwitchStopException(NotSent, "发送按钮没有亮起，内容留在输入框里");
+                if (!send) return "已填入，未发送";
                 chat.ClickSend(last);
                 clicked = true;
                 if (!WaitFor(chat, last, false, SentPolls)) throw new SwitchStopException(Unknown, "已点发送，但没有看到结果");
@@ -160,11 +160,11 @@ namespace OrcaVoiceV5 {
             string left = before == null ? "，已停止" : "，没有发送。文字可能填进了别的输入框，请看一眼微信";
             if (now.Layout == null) throw new SwitchStopException(NotSent, "没有看清微信输入框" + left);
             if (!now.LooksTheSame || !now.Readings.Intersect(seen.Readings).Any()) throw new SwitchStopException(NotSent, "微信聊天标题和预览时不一样" + left);
-            if (before != null && !SameButton(before.Send, now.Layout.Send)) throw new SwitchStopException(NotSent, "微信界面还在变化" + left);
+            if (before != null && !SameButton(before.Anchor, now.Layout.Anchor)) throw new SwitchStopException(NotSent, "微信界面还在变化" + left);
             return now.Layout;
         }
 
-        /// <summary>The pale and the bright button are read slightly differently, so only their middles are compared.</summary>
+        /// <summary>Labels are read slightly differently each time, so only their middles are compared.</summary>
         internal static bool SameButton(Rectangle a, Rectangle b) {
             return Math.Abs(a.X + a.Width / 2 - b.X - b.Width / 2) <= a.Width / 3 && Math.Abs(a.Y + a.Height / 2 - b.Y - b.Height / 2) <= a.Height / 2;
         }
@@ -178,8 +178,8 @@ namespace OrcaVoiceV5 {
         }
 
         /// <summary>
-        /// Share of pixels close to #07C160 on and around the label. The idle button has a pale label on
-        /// grey; the active one is filled.
+        /// Share of filled green on and around the button. The idle one has a pale label on grey. `send` may
+        /// still be the place of the pale label, of which the bright pill covers a little more than half.
         /// </summary>
         internal static bool IsBrightGreen(Bitmap image, Rectangle send) {
             var r = Rectangle.Inflate(send, send.Height / 5, send.Height / 5);
@@ -188,7 +188,7 @@ namespace OrcaVoiceV5 {
             int stride, green = 0;
             byte[] p = WeChatVision.Pixels(image, r, out stride);
             for (int i = 0; i < p.Length; i += 4) {
-                if (Math.Abs(p[i + 2] - 0x07) <= 36 && Math.Abs(p[i + 1] - 0xC1) <= 30 && Math.Abs(p[i] - 0x60) <= 36) green++;
+                if (WeChatChatLayout.IsButtonGreen(p[i + 2], p[i + 1], p[i])) green++;
             }
             return green >= p.Length / 4 * 0.35;
         }

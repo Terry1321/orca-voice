@@ -194,9 +194,42 @@ namespace OrcaVoiceV5 {
             return image;
         }
 
+        /// <summary>
+        /// `at` is where the pale label with its icon is read. The active button is another shape: a pill of
+        /// 48 by 27 DIP without the icon, with the same right edge and a little higher.
+        /// </summary>
+        internal static Rectangle PillOf(Rectangle at) { return new Rectangle(at.Right - 72, at.Y - 12, 72, 40); }
+
+        /// <summary>Colours measured on Weixin 4.2.1.56: edge #00B96F, thin label, #50CF9C in the middle.</summary>
+        internal static void DrawPill(Graphics g, Rectangle at) {
+            using (var fill = new SolidBrush(Color.FromArgb(0, 185, 111)))
+            using (var middle = new SolidBrush(Color.FromArgb(80, 207, 156)))
+            using (var stroke = new Pen(Color.FromArgb(235, 255, 255, 255), 1.1f)) {
+                // Rounded corners, cut in whole pixels so the size is exact.
+                g.SmoothingMode = SmoothingMode.None;
+                g.FillRectangle(fill, at.X + 4, at.Y, at.Width - 8, at.Height);
+                g.FillRectangle(fill, at.X + 1, at.Y + 1, at.Width - 2, at.Height - 2);
+                g.FillRectangle(fill, at.X, at.Y + 4, at.Width, at.Height - 8);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                // Two characters of which only a few hairlines are left, so no reading makes 「发送」 of them.
+                foreach (int x in new[] { at.X + 15, at.X + 39 }) {
+                    g.DrawLine(stroke, x, at.Y + 14, x + 18, at.Y + 14);
+                    g.DrawLine(stroke, x + 9, at.Y + 9, x + 2, at.Y + 30);
+                    g.DrawLine(stroke, x + 5, at.Y + 20, x + 17, at.Y + 30);
+                }
+                g.SmoothingMode = SmoothingMode.None;
+                g.FillRectangle(middle, at.X + at.Width / 2 - 1, at.Y + at.Height / 2 - 1, 3, 3);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+            }
+        }
+
         private static void DrawButton(Graphics g, Font font, Rectangle at, bool active) {
-            using (var fill = new SolidBrush(active ? Color.FromArgb(7, 193, 96) : Color.FromArgb(240, 240, 240)))
-            using (var label = new SolidBrush(active ? Color.White : Color.FromArgb(206, 232, 216)))
+            if (active) {
+                DrawPill(g, PillOf(at));
+                return;
+            }
+            using (var fill = new SolidBrush(Color.FromArgb(240, 240, 240)))
+            using (var label = new SolidBrush(Color.FromArgb(206, 232, 216)))
             using (var icon = new Pen(label.Color, 2.5f)) {
                 g.FillRectangle(fill, at.X - 16, at.Y - 10, at.Width + 32, at.Height + 20);
                 g.DrawEllipse(icon, at.X + 2, at.Y + 3, 20, 20);
@@ -300,7 +333,8 @@ namespace OrcaVoiceV5 {
                         WeChatSelfTest.Note("anchor" + tag + ": " + clock.ElapsedMilliseconds + "ms");
                         Expect(layout != null, "not found" + tag);
                         if (layout == null) continue;
-                        Expect(Math.Abs(layout.Send.Right - window.Send.Right) <= 12 && Math.Abs(layout.Send.X - window.Send.X) <= 12 && Math.Abs(layout.Send.Y - window.Send.Y) <= 8, "place " + layout.Send + tag);
+                        var place = active ? PillOf(window.Send) : window.Send;
+                        Expect(Math.Abs(layout.Send.Right - place.Right) <= 12 && Math.Abs(layout.Send.X - place.X) <= 12 && Math.Abs(layout.Send.Y - place.Y) <= 8, "place " + layout.Send + tag);
                         Expect(Math.Abs(layout.ChatLeft - 412) <= 12, "left " + layout.ChatLeft + tag);
                         Expect(window.Send.X - layout.Focus.X >= 80 && window.Send.Y - layout.Focus.Y >= 60, "distance " + layout.Focus + tag);
                         Expect(layout.ChatLeft == 412 && WeChatVision.Read(image, new RectangleF(0.2f, 0, 0.1f, 0.14f), false).Concat(WeChatVision.ReadBoth(image, new RectangleF(0.03f, 0, 0.39f, 0.15f)))
