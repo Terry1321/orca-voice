@@ -60,6 +60,10 @@ pub fn is_lone_negation(text: &str) -> bool {
     norm.chars().count() <= 3 && norm.contains(['别', '不', '没', '甭', '勿', '莫'])
 }
 
+fn takes_back(norm: &str) -> bool {
+    TAKE_BACK.iter().any(|w| norm.contains(w))
+}
+
 impl HostCore {
     pub fn new(registry: Registry) -> Self {
         Self { registry, hold_until: None, taken_back: false, doubt_until: None }
@@ -74,6 +78,27 @@ impl HostCore {
     /// A sound too short to be read came right before the sentence that is decided next.
     pub fn after_sound(&mut self, started: Instant) {
         self.doubt_until = Some(started);
+    }
+
+    /// A sentence that is not acted on: it was read too late (`text`), or nothing could be read (`None`).
+    /// It may have been the user taking the message back. True when a confirmation is doubted from now on.
+    pub fn passed_over(&mut self, text: Option<&str>, ended: Instant, ctx: &ScreenContext) -> bool {
+        if !self.can_send(ctx.state) {
+            return false;
+        }
+        let text = text.unwrap_or("");
+        let norm = normalize(text);
+        if AGREE.contains(&norm.as_str()) {
+            return false;
+        }
+        match self.understand(text, ctx) {
+            Verdict::Do(plan) if self.risk(&plan) == RiskTier::L2ExternalSend => return false,
+            Verdict::NotMine | Verdict::Unclear => self.doubt_until = Some(ended + NEGATION_HOLD),
+            // 「重说」, 「关闭」: something else was wanted than sending.
+            _ => self.taken_back = true,
+        }
+        self.taken_back |= takes_back(&norm);
+        true
     }
 
     /// One complete sentence. `template` names the phrase of the user's own recording that sounds like
@@ -98,7 +123,7 @@ impl HostCore {
             }
         } else if self.can_send(ctx.state) {
             let norm = normalize(text);
-            self.taken_back |= TAKE_BACK.iter().any(|w| norm.contains(w));
+            self.taken_back |= takes_back(&norm);
             if matches!(verdict, Verdict::NotMine | Verdict::Unclear) && !AGREE.contains(&norm.as_str()) {
                 self.doubt_until = Some(ended + NEGATION_HOLD);
             }

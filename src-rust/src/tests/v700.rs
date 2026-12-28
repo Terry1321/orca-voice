@@ -175,7 +175,7 @@ fn a_message_taken_back_is_not_sent_by_the_next_word() {
     for state in [DRAFT, "preview_confirm", "confirming_needs_you_reply"] {
         let ctx = desk.ctx(state);
         let mut host = HostCore::new(registry());
-        let mut say = |host: &mut HostCore, text: &str, from: f32| {
+        let say = |host: &mut HostCore, text: &str, from: f32| {
             let decision = host.decide(text, at(from), at(from + 0.8), &ctx, || None);
             host.sends(&decision)
         };
@@ -202,6 +202,43 @@ fn a_message_taken_back_is_not_sent_by_the_next_word() {
         host.new_card();
         assert!(say(&mut host, "确认发送", 9.0), "{state}");
     }
+}
+
+/// Gate A R2 P2-1: a sentence read too late, not at all or as nothing never reaches `decide`, and still counts.
+#[test]
+fn a_sentence_that_was_passed_over_raises_a_doubt() {
+    let desk = desk();
+    let start = Instant::now();
+    let at = |secs: f32| start + Duration::from_secs_f32(secs);
+    for state in [DRAFT, "preview_confirm", "confirming_needs_you_reply"] {
+        let ctx = desk.ctx(state);
+        // Passed over at 1 s, then 「确认发送」 at `from`: is it sent?
+        let sent = |text: Option<&str>, from: f32| {
+            let mut host = HostCore::new(registry());
+            let doubted = host.passed_over(text, at(1.0), &ctx);
+            let mut confirm = |from: f32| {
+                let decision = host.decide("确认发送", at(from), at(from + 0.8), &ctx, || None);
+                host.sends(&decision)
+            };
+            let first = confirm(from);
+            assert!(first || doubted, "{text:?} @ {state}");
+            assert!(first || confirm(from + 2.0), "asked for twice, {text:?} @ {state}");
+            first
+        };
+        for word in ["不要发送", "先别发送", "等一下", "停", "重说", "关闭"] {
+            assert!(!sent(Some(word), 1.5) && !sent(Some(word), 20.0), "{word} @ {state}");
+        }
+        for unread in [None, Some(""), Some("。"), Some("今天天气真好")] {
+            assert!(!sent(unread, 2.0) && sent(unread, 4.0), "{unread:?} @ {state}");
+        }
+        for yes in ["确认发送", "好的，确认发送。", "好的"] {
+            assert!(sent(Some(yes), 1.5), "{yes} @ {state}");
+        }
+    }
+    assert!(!HostCore::new(registry()).passed_over(Some("不要"), start, &desk.ctx(WECHAT)), "nothing to send here");
+    // Every way out of the daemon before `decide` leaves its mark.
+    let daemon = std::fs::read_to_string(repo().join("src-rust/src/daemon/voice.rs")).expect("voice.rs");
+    assert_eq!(daemon.matches("self.pass_over(").count(), 3);
 }
 
 /// Gate A R1 P2-3: a number is clicked only after the user has seen and said it.
@@ -239,7 +276,7 @@ fn logs_hold_no_words_of_the_user() {
         for call in code.split("log_event(").skip(1) {
             let call = call.split(");").next().unwrap_or("");
             lines += 1;
-            for field in ["\"text\"", "\"input\"", "\"asr\"", "\"raw_output\"", "\"body\"", "\"prompt\"", "\"sentence\"", "\"query\"", "\"title\"", "clean_message", "\"decision\": trace"] {
+            for field in ["\"text\"", "\"input\"", "\"asr\"", "\"raw_output\"", "\"body\"", "\"prompt\"", "\"sentence\"", "\"query\"", "\"title\"", "preview\":", ".take(", "clean_message", "\"decision\": trace"] {
                 assert!(!call.contains(field), "{field} in a log line of {path:?}: {call}");
             }
         }

@@ -263,7 +263,7 @@ impl VoiceStateMachine {
                     "dedup_blocked",
                     json!({
                         "bot": bot.name,
-                        "body_preview": body.chars().take(32).collect::<String>(),
+                        "len": body.chars().count(),
                         "elapsed_ms": prev_at.elapsed().as_millis() as u64,
                     }),
                 );

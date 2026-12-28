@@ -3,6 +3,7 @@ use super::default_eval_bots;
 use crate::asr::local::LocalAsr;
 use crate::asr::{AsrProvider, AsrRequest};
 use crate::config::AppConfig;
+use crate::host::normalize;
 use crate::host::planner::{Decision, HostCore, Layout};
 use crate::plugins::orca::cli::BotEntry;
 use crate::plugins::windows_desktop::apps::SwitchCatalog;
@@ -116,10 +117,16 @@ impl Listener {
         let mut outcome = Outcome::default();
         for s in self.sentences(samples) {
             let text = self.recognise(&s.pcm)?;
-            if s.after_sound {
-                self.host.after_sound(s.started);
+            if normalize(&text).is_empty() {
+                // As in the daemon: nothing is decided, but it raises a doubt.
+                let ctx = ScreenContext { state: state.as_str(), catalog: &self.catalog, bots: &self.bots, choices: &[] };
+                self.host.passed_over(None, s.ended, &ctx);
+            } else {
+                if s.after_sound {
+                    self.host.after_sound(s.started);
+                }
+                outcome.got.extend(self.understand(&text, state, s.started, s.ended));
             }
-            outcome.got.extend(self.understand(&text, state, s.started, s.ended));
             outcome.heard.push(text);
         }
         Ok(outcome)

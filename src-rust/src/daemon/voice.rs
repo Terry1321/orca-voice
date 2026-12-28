@@ -123,12 +123,13 @@ impl Daemon {
             return;
         }
         if is_superseded(heard.ended.elapsed(), self.spoke_again(&heard), false) {
-            return logger::log_event("sentence_superseded", json!({ "state": heard.state.as_str() }));
+            return self.pass_over(&heard, "sentence_superseded", result.as_ref().ok().map(|out| out.text.as_str()));
         }
         let text = match result {
             Ok(out) => out.text,
             Err(e) => {
                 logger::log_event("sentence_failed", json!({ "error": e }));
+                self.pass_over(&heard, "sentence_unread", None);
                 return self.caption("", "语音识别失败，请重试", -2);
             }
         };
@@ -154,6 +155,13 @@ impl Daemon {
         }
     }
 
+    /// Nothing is done about this sentence, but on a card that can send it raises a doubt. Never logs words.
+    fn pass_over(&mut self, heard: &Heard, why: &str, text: Option<&str>) {
+        let doubted = self.host.passed_over(text, heard.ended, &self.sm.screen());
+        let len = text.map_or(0, |t| normalize(t).chars().count());
+        logger::log_event(why, json!({ "state": heard.state.as_str(), "len": len, "send_doubted": doubted }));
+    }
+
     fn spoke_again(&self, heard: &Heard) -> bool {
         heard.utterance != self.utterance || self.pipeline.is_hearing()
     }
@@ -163,6 +171,7 @@ impl Daemon {
         // One syllable from the far end of the room is more likely not a command at all.
         let faint = matches!(norm.as_str(), "上" | "下") && heard.peak_rms < CMD_DTW_MIN_RMS;
         if norm.is_empty() || faint {
+            self.pass_over(heard, "sentence_unread", None);
             return self.caption("", "", -1);
         }
         let state = self.sm.state.as_str();
