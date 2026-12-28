@@ -1,11 +1,12 @@
 use crate::logger;
 use crate::plugins::orca::cli::{DispatchResult, NeedsYouFetchResult, NeedsYouItem};
+use crate::session::handed_over::{now_secs, Standing};
 use crate::session::{VoiceState, VoiceStateMachine};
 use crate::session::reading::PostToastAction;
 use serde_json::json;
 use std::time::{Duration, Instant};
 
-const RECENTLY_REPLIED_TTL_SECS: u64 = 120;
+const REVIEW_HINT: &str = "可说「第一个~第六个 / 其他 / 上一个 / 下一个 / 往下翻 / 关闭」或点击";
 
 impl VoiceStateMachine {
     pub fn enter_loading_needs_you(&mut self, new_epoch: u64, reason: &str) {
@@ -27,16 +28,13 @@ impl VoiceStateMachine {
         self.set_state(VoiceState::LoadingNeedsYou, reason);
     }
 
-    fn prune_recently_replied(&mut self, now: Instant) {
-        let ttl = Duration::from_secs(RECENTLY_REPLIED_TTL_SECS);
-        self.recently_replied
-            .retain(|(_, _, _, ts)| now.saturating_duration_since(*ts) < ttl);
-    }
-
-    fn is_recently_replied(&self, item: &NeedsYouItem) -> bool {
-        self.recently_replied.iter().any(|(env, num, eid, _)| {
-            env == &item.environment && *num == item.number && eid == &item.event_id
-        })
+    /// What the open item needs, in front of what can be said.
+    fn review_hint(&self) -> String {
+        let item = self.needs_you_items.get(self.needs_you_index);
+        match item.map(|it| self.handed_over.standing(it, now_secs())) {
+            Some(Standing::Overdue(minutes)) => format!("已转交 {minutes} 分钟，对方未签收 · {REVIEW_HINT}"),
+            _ => REVIEW_HINT.to_string(),
+        }
     }
 
     pub fn apply_needs_you_fetched(
@@ -47,28 +45,34 @@ impl VoiceStateMachine {
         if epoch != self.epoch || self.state != VoiceState::LoadingNeedsYou {
             return false;
         }
-        self.prune_recently_replied(Instant::now());
         match res {
             Ok(fetched) => {
                 let total_raw = fetched.items.len();
+                let now = now_secs();
+                let taken = self.handed_over.refresh(&fetched, now);
+                let news = if taken.is_empty() { String::new() } else { format!("{} 已签收，处理中", taken.join("、")) };
                 let filtered: Vec<NeedsYouItem> = fetched
                     .items
                     .into_iter()
-                    .filter(|it| !self.is_recently_replied(it))
+                    .filter(|it| self.handed_over.standing(it, now) != Standing::Waiting)
                     .collect();
                 self.failed_hosts = fetched.failed_hosts;
+                let waiting = total_raw - filtered.len();
                 logger::log_event(
                     "needs_you_fetched",
                     json!({
                         "epoch": epoch,
                         "count": filtered.len(),
-                        "filtered_recent": total_raw.saturating_sub(filtered.len()),
+                        "filtered_recent": waiting,
+                        "taken": taken.len(),
                         "failed_hosts": self.failed_hosts,
                     }),
                 );
                 if filtered.is_empty() {
                     self.toast_ok = self.failed_hosts.is_empty();
-                    self.toast_text = if self.failed_hosts.is_empty() {
+                    self.toast_text = if self.failed_hosts.is_empty() && waiting > 0 {
+                        format!("没有新的待处理 · {waiting} 项已转交，等待对方签收")
+                    } else if self.failed_hosts.is_empty() {
                         "目前没有需要你处理的任务".to_string()
                     } else {
                         format!(
@@ -76,6 +80,9 @@ impl VoiceStateMachine {
                             self.failed_hosts.join("、")
                         )
                     };
+                    if !news.is_empty() {
+                        self.toast_text = format!("{news} · {}", self.toast_text);
+                    }
                     self.toast_until = Some(Instant::now() + Duration::from_millis(2400));
                     self.set_state(VoiceState::Toast, "needs_you_empty");
                     return true;
@@ -85,14 +92,16 @@ impl VoiceStateMachine {
                 self.needs_you_reply_text.clear();
                 self.needs_you_reply_option_index = None;
                 self.status_hint = if self.failed_hosts.is_empty() {
-                    "可说「第一个~第六个 / 其他 / 上一个 / 下一个 / 往下翻 / 关闭」或点击"
-                        .to_string()
+                    self.review_hint()
                 } else {
                     format!(
                         "{} 离线，仅显示在线主机 · 可说编号或点击",
                         self.failed_hosts.join("、")
                     )
                 };
+                if !news.is_empty() {
+                    self.status_hint = format!("{news} · {}", self.status_hint);
+                }
                 self.set_state(VoiceState::ReviewingNeedsYou, "needs_you_loaded");
                 true
             }
@@ -117,8 +126,7 @@ impl VoiceStateMachine {
             return true;
         }
         self.needs_you_index = (self.needs_you_index + 1) % self.needs_you_items.len();
-        self.status_hint =
-            "可说「第一个~第六个 / 其他 / 上一个 / 下一个 / 往下翻 / 关闭」或点击".to_string();
+        self.status_hint = self.review_hint();
         true
     }
 
@@ -133,8 +141,7 @@ impl VoiceStateMachine {
         }
         let n = self.needs_you_items.len();
         self.needs_you_index = (self.needs_you_index + n - 1) % n;
-        self.status_hint =
-            "可说「第一个~第六个 / 其他 / 上一个 / 下一个 / 往下翻 / 关闭」或点击".to_string();
+        self.status_hint = self.review_hint();
         true
     }
 
@@ -210,8 +217,7 @@ impl VoiceStateMachine {
         if self.state != VoiceState::ConfirmingNeedsYouReply {
             return false;
         }
-        self.status_hint =
-            "可说「第一个~第六个 / 其他 / 上一个 / 下一个 / 往下翻 / 关闭」或点击".to_string();
+        self.status_hint = self.review_hint();
         self.set_state(VoiceState::ReviewingNeedsYou, "needs_you_back_to_options");
         true
     }
@@ -250,8 +256,7 @@ impl VoiceStateMachine {
         self.needs_you_reply_text = body.clone();
         self.status_hint = format!("正在发送批复给 {}...", item.bot_name);
         self.pending_send_dedup = Some((dedup_key, norm_body));
-        self.pending_replied_key =
-            Some((item.environment.clone(), item.number, item.event_id.clone()));
+        self.pending_replied = Some(item.clone());
         self.set_state(VoiceState::Sending, "needs_you_confirmed_send");
         Some((epoch, item, body))
     }
@@ -261,7 +266,7 @@ impl VoiceStateMachine {
             return false;
         }
         let pending_dedup = self.pending_send_dedup.take();
-        let pending_replied = self.pending_replied_key.take();
+        let pending_replied = self.pending_replied.take();
 
         if !res.ok {
             self.status_hint = format!("{}（可立即重试或关闭）", res.message);
@@ -275,8 +280,8 @@ impl VoiceStateMachine {
         if let Some((k, b)) = pending_dedup {
             self.last_sent = Some((k, b, Instant::now()));
         }
-        if let Some((env, num, eid)) = pending_replied {
-            self.recently_replied.push((env, num, eid, Instant::now()));
+        if let Some(item) = pending_replied {
+            self.handed_over.add(&item, now_secs());
         }
 
         if self.needs_you_index < self.needs_you_items.len() {

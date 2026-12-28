@@ -30,6 +30,7 @@ const CHECKS: &[(&str, Check)] = &[
     ("--e2e-app-switch", eval::app_switch::run),
     ("--e2e-v631", eval::v631::run),
     ("--e2e-v700", eval::v700::run),
+    ("--e2e-v701", eval::v701::run),
     ("--bench-asr", asr::bench::run),
     ("--e2e-gate3-chaos", eval::chaos::run_gate3_chaos),
     ("--e2e-v61-open-live", eval::chaos::run_v61_open_live),

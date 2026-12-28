@@ -182,7 +182,7 @@ fn ce_v63_8b_lone_negation_holds_the_next_sentence() {
         matches!(next, Decision::Refused(_))
     };
     for first in ["别", "不要", "不用。", "先别"] {
-        assert!(held(first, 0) && held(first, 1500) && !held(first, 1501), "{first}");
+        assert!(held(first, 0) && held(first, 800) && !held(first, 801), "{first}");
     }
     for first in ["", "微信", "不要打开微信"] {
         assert!(!held(first, 100), "{first}");

@@ -1,13 +1,22 @@
 //! Order of planning: fixed phrases, then the user's own recordings, then (optional) a cloud model.
 //! A sentence refused by the first is never offered to the others.
 use super::policy::{Gate, PolicyGate, Source};
-use super::tool::{ActionPlan, RiskTier, ToolCall};
-use super::{normalize, Registry, Route, Said, Verdict};
+use super::tool::{ActionPlan, ArgKind, ArgSpec, RiskTier, ToolCall};
+use super::{normalize, strip_particle, Registry, Route, Said, Verdict};
 use crate::plugins::{Choice, DesktopStep, ScreenContext};
 use std::time::{Duration, Instant};
 
-/// After a lone 「别」 a sentence that starts within this time does nothing.
+/// After a lone 「别」 on a card that can send, a sentence that starts within this time does nothing.
 const NEGATION_HOLD: Duration = Duration::from_millis(1500);
+/// The same on a card where everything can be undone.
+const BROWSING_HOLD: Duration = Duration::from_millis(800);
+/// Refusals that are complete on their own. Anything longer, or merely with one of these characters in it
+/// (「识别」, 「到底不」), is not one.
+const LONE_NEGATIONS: &[&str] = &[
+    "别", "不", "没", "甭", "勿", "莫", "不要", "不行", "不用", "不对", "不是", "不可以", "不能", "不许", "不准", "别别", "不不", "不不不",
+    "别动", "先别", "先不", "先不要", "先别动", "别这样", "别点", "别滚", "别翻", "别切", "别打开", "别关", "别发", "不要动", "不要点",
+    "不要滚", "不要翻", "不要切", "不要发", "不要打开", "不要了", "算了", "停", "停下", "停一下", "暂停", "等等", "等一下", "慢着",
+];
 /// Said on a card that can send, these take the message back until the user asks for it twice.
 const TAKE_BACK: &[&str] = &[
     "不", "别", "没", "甭", "勿", "莫", "免", "停", "等", "慢", "先", "无需", "无须", "拒绝", "禁止", "算了", "撤回", "取消",
@@ -37,10 +46,27 @@ pub enum Decision {
 
 pub struct HostCore {
     pub registry: Registry,
-    hold_until: Option<Instant>,
+    hold: Option<Hold>,
+    /// Characters of the refusal that stopped the last sentence; 0 when none did.
+    pub negated_by: usize,
     /// The user took the message on this card back, or said something nobody understood just before.
     taken_back: bool,
     doubt_until: Option<Instant>,
+}
+
+/// When a sentence was said, and whether it was loud enough to be somebody speaking to this computer.
+#[derive(Debug, Clone, Copy)]
+pub struct Moment {
+    pub started: Instant,
+    pub ended: Instant,
+    /// Breath and noise turn into words too. Such words never stop what is said next.
+    pub faint: bool,
+}
+
+/// Left behind by a lone 「别」.
+struct Hold {
+    until: Instant,
+    chars: usize,
 }
 
 /// Where an allowed plan goes.
@@ -56,8 +82,16 @@ pub enum Layout {
 
 /// 「别」 / 「不要」 on its own: what follows after a short pause is probably still negated.
 pub fn is_lone_negation(text: &str) -> bool {
-    let norm = normalize(text);
-    norm.chars().count() <= 3 && norm.contains(['别', '不', '没', '甭', '勿', '莫'])
+    LONE_NEGATIONS.contains(&strip_particle(&normalize(text)))
+}
+
+/// The recogniser puts a question mark behind plain commands. Returns the sentence without it, unless its
+/// words ask something themselves.
+fn without_added_mark(text: &str) -> Option<&str> {
+    const ASKING: &[char] = &['吗', '么', '嘛', '呢', '啥', '谁', '哪', '几', '怎', '多', '何', '否', '是', '能', '可'];
+    let plain = text.trim_end().strip_suffix(['?', '？'])?;
+    let short = (1..=8).contains(&normalize(plain).chars().count());
+    (short && !plain.contains(['?', '？']) && !plain.contains(ASKING)).then_some(plain)
 }
 
 fn takes_back(norm: &str) -> bool {
@@ -66,7 +100,7 @@ fn takes_back(norm: &str) -> bool {
 
 impl HostCore {
     pub fn new(registry: Registry) -> Self {
-        Self { registry, hold_until: None, taken_back: false, doubt_until: None }
+        Self { registry, hold: None, negated_by: 0, taken_back: false, doubt_until: None }
     }
 
     /// Another message is on the card now; what was said about the last one no longer counts.
@@ -101,8 +135,8 @@ impl HostCore {
         true
     }
 
-    /// One complete sentence. `template` names the phrase of the user's own recording that sounds like
-    /// it; it is only asked when the words said nothing.
+    /// One clear sentence.
+    #[cfg(test)]
     pub fn decide(
         &mut self,
         text: &str,
@@ -111,29 +145,50 @@ impl HostCore {
         ctx: &ScreenContext,
         template: impl FnOnce() -> Option<String>,
     ) -> Decision {
-        let held = self.hold_until.take().is_some_and(|t| started <= t);
-        if is_lone_negation(text) {
-            self.hold_until = Some(ended + NEGATION_HOLD);
-        }
+        self.decide_at(text, Moment { started, ended, faint: false }, ctx, template)
+    }
+
+    /// One complete sentence. `template` names the phrase of the user's own recording that sounds like
+    /// it; it is only asked when the words said nothing.
+    pub fn decide_at(
+        &mut self,
+        text: &str,
+        moment: Moment,
+        ctx: &ScreenContext,
+        template: impl FnOnce() -> Option<String>,
+    ) -> Decision {
+        let Moment { started, ended, faint } = moment;
         let verdict = self.understand(text, ctx);
+        let lost = matches!(verdict, Verdict::NotMine | Verdict::Unclear);
+        let held = self.hold.as_ref().filter(|h| started <= h.until).map(|h| h.chars);
+        // Noise between 「别」 and the next sentence does not use the refusal up.
+        if !(lost && faint) {
+            self.hold = None;
+        }
+        self.negated_by = 0;
+        if lost && !faint && is_lone_negation(text) {
+            let hold = if self.can_send(ctx.state) { NEGATION_HOLD } else { BROWSING_HOLD };
+            self.hold = Some(Hold { until: ended + hold, chars: normalize(text).chars().count() });
+        }
         if matches!(&verdict, Verdict::Do(plan) if self.risk(plan) == RiskTier::L2ExternalSend) {
             let doubted = self.doubt_until.take().is_some_and(|t| started <= t);
-            if std::mem::take(&mut self.taken_back) || doubted || held {
+            if std::mem::take(&mut self.taken_back) || doubted || held.is_some() {
                 return Decision::Hint(SAY_AGAIN.to_string());
             }
         } else if self.can_send(ctx.state) {
             let norm = normalize(text);
             self.taken_back |= takes_back(&norm);
-            if matches!(verdict, Verdict::NotMine | Verdict::Unclear) && !AGREE.contains(&norm.as_str()) {
+            if lost && !AGREE.contains(&norm.as_str()) {
                 self.doubt_until = Some(ended + NEGATION_HOLD);
             }
         }
-        if held && !matches!(verdict, Verdict::Reply(_)) {
+        if let Some(chars) = held.filter(|_| !matches!(verdict, Verdict::Reply(_))) {
+            self.negated_by = chars;
             return Decision::Refused("after_negation".to_string());
         }
         match verdict {
             Verdict::NotMine => {}
-            Verdict::Unclear => return Decision::Unknown { worth_asking: worth_asking(text, ctx) },
+            Verdict::Unclear => return Decision::Unknown { worth_asking: !faint && worth_asking(text, ctx) },
             other => return self.gate(other, Source::Rules, ctx),
         }
         if !ctx.is_vetoed(text) {
@@ -141,7 +196,7 @@ impl HostCore {
                 return self.gate(self.understand(&phrase, ctx), Source::Template, ctx);
             }
         }
-        Decision::Unknown { worth_asking: worth_asking(text, ctx) }
+        Decision::Unknown { worth_asking: !faint && worth_asking(text, ctx) }
     }
 
     /// Any other source of a plan: a button or a cloud answer.
@@ -181,6 +236,29 @@ impl HostCore {
     }
 
     pub fn understand(&self, text: &str, ctx: &ScreenContext) -> Verdict {
+        let verdict = self.understand_or_repair(text, ctx);
+        if !matches!(verdict, Verdict::NotMine | Verdict::Unclear | Verdict::Refused) || self.can_send(ctx.state) {
+            return verdict;
+        }
+        match without_added_mark(text).map(|plain| self.understand_or_repair(plain, ctx)) {
+            Some(Verdict::Do(plan)) if self.is_plain_navigation(&plan) => Verdict::Do(plan),
+            Some(Verdict::Reply(r)) => Verdict::Reply(r),
+            _ => verdict,
+        }
+    }
+
+    /// One reversible step that names nothing: no search, no person, no program, no numbered button.
+    fn is_plain_navigation(&self, plan: &ActionPlan) -> bool {
+        let [step] = plan.steps.as_slice() else {
+            return false;
+        };
+        self.registry.spec(&step.tool).is_some_and(|t| {
+            let fixed = |a: &ArgSpec| !matches!(a.kind, ArgKind::Line { .. } | ArgKind::Message { .. });
+            t.risk == RiskTier::L0Reversible && !t.by_user_only && t.args.iter().all(fixed)
+        })
+    }
+
+    fn understand_or_repair(&self, text: &str, ctx: &ScreenContext) -> Verdict {
         let verdict = self.understand_exactly(text, ctx);
         if !matches!(verdict, Verdict::NotMine | Verdict::Unclear) {
             return verdict;
@@ -201,7 +279,8 @@ impl HostCore {
         matches!(decision, Decision::Run { plan, .. } if self.risk(plan) == RiskTier::L2ExternalSend)
     }
 
-    fn can_send(&self, state: &str) -> bool {
+    /// A sentence on this card can send something out of the computer.
+    pub fn can_send(&self, state: &str) -> bool {
         self.registry.specs().any(|t| t.risk == RiskTier::L2ExternalSend && t.states.contains(&state))
     }
 

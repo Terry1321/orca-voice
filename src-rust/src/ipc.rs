@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 pub const PROTOCOL_VERSION: u32 = 6;
-pub const CORE_VERSION: &str = "7.0.0";
+pub const CORE_VERSION: &str = "7.0.1";
 const CLIENT_QUEUE_CAPACITY: usize = 64;
 const LEVELS_WATERMARK: usize = 48;
 const CONTROL_HARD_LIMIT: usize = 128;
@@ -139,6 +139,12 @@ pub enum UiCommand {
         wire_api: String,
         model: String,
         reasoning_effort: String,
+        #[serde(default)]
+        api_key: Option<String>,
+    },
+    TestAsrConnection {
+        base_url: String,
+        model: String,
         #[serde(default)]
         api_key: Option<String>,
     },

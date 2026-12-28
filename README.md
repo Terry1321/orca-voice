@@ -12,7 +12,7 @@
 
 ## 简介 / Overview
 
-**OrcaVoice（小冰小冰 v7.0.0）** 是一款面向 Windows 10/11 的**纯本地语音唤醒与 Orca 多机器人免手调度桌面助手**（Rust 高性能音频/状态机核心 + C# WPF 无焦点毛玻璃浮窗）。
+**OrcaVoice（小冰小冰 v7.0.1）** 是一款面向 Windows 10/11 的**纯本地语音唤醒与 Orca 多机器人免手调度桌面助手**（Rust 高性能音频/状态机核心 + C# WPF 无焦点毛玻璃浮窗）。
 
 在电脑上安装 Orca 后，无需切窗口、无需动手，喊一声 **「小冰小冰」** 即可自动发现本机及已配对远端主机上的全部 Orca 机器人，实现**车机级连续对话（免重复唤醒）、零句中抢断收音、全机器人统一「确认发送」防误发、两步编号原地主窗零新建窗口切页、双阅读页极简「上 / 下 / 到底部」高优势 DTW 免手翻页与全端待处理（Needs-You）富文本语音审批**。
 
@@ -20,6 +20,11 @@
 
 ## 核心特性 / Key Features
 
+- **听得更全、转交有回音（v7.0.1）**：
+  - 新卡片刚出现就开口，翻页、选择等口令的句首不再被截掉；确认发送的卡片上说早了会整句作废，并提示再说一次；
+  - 远处的微弱杂音不再被当成「别」而挡住下一句；常见的少字、同音说法和多出来的「？」不影响翻页、选编号和切换；
+  - 待处理批复后先隐藏 30 分钟，对方处理后提示已签收，超时未处理会重新出现并注明；
+  - 设置里新增 **「测试识别」**，用内置测试音检查云端识别的地址、模型和 API Key。
 - **四层新架构、整句识别与屏幕编号（v7.0.0）**：
   - 唤醒后的口令改由本机 `SenseVoiceSmall` 整句识别，替换旧的 14M 流式小模型和口令词表；设置里可选云端识别优先，断网或 2.5 秒没有结果时自动用本机；
   - Rust 核心分为收音、识别、总控、插件四层：总控只认识工具表，微信、浏览器、Orca 都是插件，每个动作先过 L0 / L1 / L2 安全闸门（设计参考微软 UFO²，见 `docs/V70_RUST_ARCHITECTURE_BLUEPRINT.md`）；
@@ -236,14 +241,14 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 ### 1. 在构建机打包（生成 ~2.5 MB 校验压缩包，零权重）
 
 ```powershell
-# 自动编译并打包 build\OrcaVoice-v7.0.0-portable-update.zip（含二进制、keywords.txt、热更脚本与 SHA256SUMS.txt）
+# 自动编译并打包 build\OrcaVoice-v7.0.1-portable-update.zip（含二进制、keywords.txt、热更脚本与 SHA256SUMS.txt）
 .\scripts\package-portable-update.ps1 -BuildFirst
 ```
 
 ### 2. 在主力机解压并一键热更新
 
 ```powershell
-# 解压 OrcaVoice-v7.0.0-portable-update.zip 后在解压目录执行：
+# 解压 OrcaVoice-v7.0.1-portable-update.zip 后在解压目录执行：
 powershell -ExecutionPolicy Bypass -File .\apply-portable-update.ps1
 ```
 

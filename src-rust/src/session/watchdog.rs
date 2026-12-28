@@ -293,9 +293,9 @@ impl VoiceStateMachine {
                     "watchdog_recovered",
                     json!({ "state": "sending", "epoch": self.epoch }),
                 );
-                let was_ny = self.pending_replied_key.is_some();
+                let was_ny = self.pending_replied.is_some();
                 self.pending_send_dedup = None;
-                self.pending_replied_key = None;
+                self.pending_replied = None;
                 if was_ny {
                     self.status_hint = "发送超时（12s），已保留批复正文，可立即重试或关闭".to_string();
                     self.set_state(

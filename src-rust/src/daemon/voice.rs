@@ -4,10 +4,10 @@ use super::bg::{
 };
 use super::{Daemon, PendingListen, PALETTE_RECEIPT};
 use crate::asr::worker::AsrJob;
-use crate::asr::AsrOutput;
+use crate::asr::{cloud, AsrMode, AsrOutput};
 use crate::cmd_enrollment::CMD_DTW_MIN_RMS;
 use crate::host::llm_planner::{self, Question};
-use crate::host::planner::{Decision, Layout};
+use crate::host::planner::{Decision, Layout, Moment};
 use crate::host::policy::Source;
 use crate::host::tool::{ActionPlan, ToolCall};
 use crate::host::normalize;
@@ -31,8 +31,13 @@ use std::time::{Duration, Instant};
 
 /// Where only a few short words count, longer sentences are not even transcribed. Includes the silence
 /// around the words.
-const SHORT_SENTENCE_SECS: f32 = 3.2;
+const SHORT_SENTENCE_SECS: f32 = 3.4;
 const MAX_HOTWORDS: usize = 60;
+/// Quieter than this at its loudest is breath or the room: the quietest real command measured was 0.040.
+pub const FAINT_RMS: f32 = 0.015;
+const SAY_IT_FULLY: &str = "没听清，请完整说：确认发送";
+const SAID_TOO_EARLY: &str = "刚才说早了，请再说一次：确认发送";
+const CLOUD_MISSED: &str = "云端识别没回应，已用本机";
 
 /// A sentence on its way through the recogniser, with the moment it belongs to.
 #[derive(Debug, Clone)]
@@ -45,9 +50,30 @@ pub struct Heard {
     /// See `Sentence::after_sound`.
     pub after_sound: bool,
     pub peak_rms: f32,
+    /// See `Sentence::in_guard`.
+    pub in_guard: bool,
+    pub speech_ms: u64,
+    /// From the change of card to the first sound of the sentence.
+    pub since_card_ms: u64,
     pub pcm: Arc<Vec<f32>>,
     /// The recording of a long dictation rather than a command.
     pub dictation: bool,
+}
+
+impl Heard {
+    fn is_faint(&self) -> bool {
+        self.peak_rms < FAINT_RMS
+    }
+
+    /// When and how it was said, for the log.
+    fn circumstances(&self) -> serde_json::Value {
+        json!({
+            "peak_rms": self.peak_rms,
+            "since_transition_ms": self.since_card_ms,
+            "started_in_guard": self.in_guard,
+            "speech_ms": self.speech_ms,
+        })
+    }
 }
 
 /// Names a cloud recogniser may be told. Contacts and bookmarks stay on this computer.
@@ -103,6 +129,9 @@ impl Daemon {
             ended: sentence.ended,
             after_sound: sentence.after_sound,
             peak_rms: sentence.peak_rms,
+            in_guard: sentence.in_guard,
+            speech_ms: sentence.speech_ms,
+            since_card_ms: sentence.started.saturating_duration_since(self.card_since).as_millis() as u64,
             pcm: Arc::clone(&pcm),
             dictation: false,
         };
@@ -126,13 +155,25 @@ impl Daemon {
             return self.pass_over(&heard, "sentence_superseded", result.as_ref().ok().map(|out| out.text.as_str()));
         }
         let text = match result {
-            Ok(out) => out.text,
+            Ok(out) => {
+                let missed = AsrMode::parse(&self.cfg.asr_mode) == AsrMode::CloudFirst && out.provider != cloud::PROVIDER;
+                if missed && !std::mem::replace(&mut self.cloud_miss_told, true) {
+                    self.notice.set(Some(CLOUD_MISSED));
+                }
+                out.text
+            }
             Err(e) => {
                 logger::log_event("sentence_failed", json!({ "error": e }));
                 self.pass_over(&heard, "sentence_unread", None);
                 return self.caption("", "语音识别失败，请重试", -2);
             }
         };
+        // Half of it may be older than the card: it can take a message back, never send it.
+        if heard.in_guard && self.host.can_send(heard.state.as_str()) {
+            self.pass_over(&heard, "sentence_in_guard", Some(&text));
+            let spoken = !heard.is_faint() && !normalize(&text).is_empty();
+            return if spoken { self.caption(&text, SAID_TOO_EARLY, -2) } else { self.caption("", "", -1) };
+        }
         match heard.state {
             VoiceState::Standby => {
                 if self.settings_visible && hides_settings(&text) {
@@ -159,7 +200,7 @@ impl Daemon {
     fn pass_over(&mut self, heard: &Heard, why: &str, text: Option<&str>) {
         let doubted = self.host.passed_over(text, heard.ended, &self.sm.screen());
         let len = text.map_or(0, |t| normalize(t).chars().count());
-        logger::log_event(why, json!({ "state": heard.state.as_str(), "len": len, "send_doubted": doubted }));
+        logger::log_event(why, json!({ "state": heard.state.as_str(), "len": len, "send_doubted": doubted, "said": heard.circumstances() }));
     }
 
     fn spoke_again(&self, heard: &Heard) -> bool {
@@ -172,14 +213,16 @@ impl Daemon {
         let faint = matches!(norm.as_str(), "上" | "下") && heard.peak_rms < CMD_DTW_MIN_RMS;
         if norm.is_empty() || faint {
             self.pass_over(heard, "sentence_unread", None);
-            return self.caption("", "", -1);
+            let missed = !heard.is_faint() && self.host.can_send(heard.state.as_str());
+            return if missed { self.caption("", SAY_IT_FULLY, -2) } else { self.caption("", "", -1) };
         }
         let state = self.sm.state.as_str();
         let templates = &self.cmd_enroll_profile;
+        let moment = Moment { started: heard.started, ended: heard.ended, faint: heard.is_faint() };
         if heard.after_sound {
             self.host.after_sound(heard.started);
         }
-        let decision = self.host.decide(text, heard.started, heard.ended, &self.sm.screen(), || {
+        let decision = self.host.decide_at(text, moment, &self.sm.screen(), || {
             let hit = templates.match_utterance(&heard.pcm, state, text, false);
             hit.best_cmd.filter(|_| hit.accepted)
         });
@@ -191,14 +234,17 @@ impl Daemon {
                 "len": norm.chars().count(),
                 "decision": decision.kind(),
                 "tools": decision.tools(),
-                "peak_rms": heard.peak_rms,
+                "neg_trigger_len": self.host.negated_by,
+                "said": heard.circumstances(),
             }),
         );
         if self.host.sends(&decision) && is_superseded(heard.ended.elapsed(), self.spoke_again(heard), true) {
             logger::log_event("send_superseded", json!({ "state": state }));
             return self.caption(text, "你又开口了，没有发送。要发请再说「确认发送」", -2);
         }
-        self.carry_out(decision, text);
+        // Words made of noise are not worth showing.
+        let noise = heard.is_faint() && matches!(decision, Decision::Unknown { .. });
+        self.carry_out(decision, if noise { "" } else { text });
     }
 
     pub(super) fn carry_out(&mut self, decision: Decision, spoken: &str) {
@@ -211,7 +257,9 @@ impl Daemon {
                 self.caption(spoken, "", -1);
             }
             Decision::Unknown { worth_asking } => {
-                if worth_asking && self.ask_cloud(spoken) {
+                if !spoken.is_empty() && self.host.can_send(self.sm.state.as_str()) {
+                    self.caption(spoken, SAY_IT_FULLY, -2);
+                } else if worth_asking && self.ask_cloud(spoken) {
                     self.caption(spoken, "正在理解…", -1);
                 } else if normalize(spoken).contains(['第', '号']) && normalize(spoken).chars().count() <= 6 {
                     self.caption(spoken, "没听清编号，请说「第一个 / 一号」", -2);

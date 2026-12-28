@@ -7,8 +7,8 @@ use crate::config::AppConfig;
 use crate::enrollment::EnrollmentProfile;
 use crate::logger;
 use crate::sherpa_ffi::{KeywordSpotter, SherpaLib, SileroVad};
-use capture::{AudioChunkStats, SmoothHoldAgc};
-use segmenter::{push_ring, Segmenter, Sentence};
+use capture::{AudioChunkStats, SmoothHoldAgc, FRAME_SAMPLES};
+use segmenter::{Segmenter, Sentence};
 use serde_json::json;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -20,6 +20,17 @@ const WAKE_BUFFER_SAMPLES: usize = 16000 * 4;
 const WAKE_RESET_SILENCE_FRAMES: u32 = 38;
 const WAKE_RESET_INTERVAL: Duration = Duration::from_secs(3);
 
+const FRAME: Duration = Duration::from_millis(1000 * FRAME_SAMPLES as u64 / 16000);
+/// 256ms in front of a wake word or a dictation; the recorded wake words were cut the same way.
+const RING_FRAMES: usize = 8;
+
+fn push_ring(ring: &mut VecDeque<Vec<f32>>, frame: &[f32]) {
+    if ring.len() >= RING_FRAMES {
+        ring.pop_front();
+    }
+    ring.push_back(frame.to_vec());
+}
+
 /// What the microphone is used for right now. Chosen by the session, once per frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListenMode {
@@ -29,6 +40,15 @@ pub enum ListenMode {
     /// Long dictation through another recogniser. `record` keeps the raw sound as a fallback.
     Dictation { record: bool },
     Off,
+}
+
+/// The first moments of a card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guard {
+    /// A word begun too early is kept and heard whole as soon as the card listens.
+    KeepWord,
+    /// A sentence begun too early is cut out whole and marked (`Sentence::in_guard`); it must not be obeyed.
+    MarkSentence,
 }
 
 #[derive(Debug, Clone)]
@@ -65,6 +85,8 @@ pub struct AudioPipeline {
     wake_silence_frames: u32,
     last_wake_reset: Instant,
     deaf_until: Option<Instant>,
+    /// What a card does with a sentence begun while it is deaf.
+    guard: Guard,
     dictation: Vec<f32>,
 }
 
@@ -99,6 +121,7 @@ impl AudioPipeline {
             wake_silence_frames: 0,
             last_wake_reset: Instant::now(),
             deaf_until: None,
+            guard: Guard::KeepWord,
             dictation: Vec::new(),
         })
     }
@@ -116,9 +139,11 @@ impl AudioPipeline {
         }
     }
 
-    /// Ignores sentences until `ms` from now, so the tail of the last one cannot act on a new card.
-    pub fn arm_guard(&mut self, now: Instant, ms: u64) {
+    /// Obeys no sentence until `ms` from now, so the tail of the last one cannot act on a new card.
+    pub fn arm_guard(&mut self, now: Instant, ms: u64, guard: Guard) {
         self.reset(false);
+        self.guard = guard;
+        self.segmenter.set_guard(true);
         self.deaf_until = Some(now + Duration::from_millis(ms));
     }
 
@@ -174,11 +199,14 @@ impl AudioPipeline {
 
     fn sentence_frame(&mut self, frame: &[f32], stats: &AudioChunkStats, vad: bool, now: Instant) -> AudioAction {
         if let Some(until) = self.deaf_until {
-            if now < until {
+            // `now` is the end of this frame; its beginning counts.
+            if now >= until + FRAME {
+                self.deaf_until = None;
+                self.segmenter.set_guard(false);
+            } else if self.guard == Guard::KeepWord {
+                self.segmenter.hold_back(frame, stats.raw_rms);
                 return AudioAction::None;
             }
-            self.deaf_until = None;
-            self.segmenter.reset();
         }
         self.segmenter.push(frame, vad, stats.raw_rms, now).map_or(AudioAction::None, AudioAction::Sentence)
     }

@@ -125,3 +125,35 @@ impl CloudJob {
         Ok(AsrOutput { text, provider: PROVIDER, elapsed_ms: started.elapsed().as_millis() as u64 })
     }
 }
+
+/// 1.2 s with a soft tone in the middle: enough to be a valid recording, and nobody's voice.
+pub fn test_sound() -> Vec<f32> {
+    let tone = |i: usize| (i as f32 * 440.0 * std::f32::consts::TAU / 16000.0).sin() * 0.1;
+    (0..19200).map(|i| if (4800..14400).contains(&i) { tone(i) } else { 0.0 }).collect()
+}
+
+/// Sends the test sound exactly as a sentence is sent, with the same time limit. Any well-formed answer
+/// counts, an empty text included. Returns whether it worked, the time it took and what to tell the user.
+pub fn test_connection(base_url: &str, model: &str, typed_key: Option<String>) -> (bool, u64, String) {
+    let typed = typed_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+    let key = typed.or_else(|| dpapi::load_secret_from_file(&AppConfig::asr_key_path()).ok().flatten());
+    let Some(asr) = CloudAsr::new(base_url, model, key) else {
+        return (false, 0, "请填写识别接口 URL 和识别模型".to_string());
+    };
+    let sound = test_sound();
+    let request = AsrRequest { pcm_16k: &sound, hotwords: &[], context_hint: "" };
+    let started = Instant::now();
+    let answer = asr.prepare(&request).run();
+    let spent = started.elapsed();
+    let message = match answer {
+        Ok(_) => return (true, spent.as_millis() as u64, String::new()),
+        Err(_) if spent >= CLOUD_DEADLINE => "2.5 秒内没有结果，平时会改用本机识别".to_string(),
+        Err(e) => match e.as_str() {
+            "http_401" | "http_403" => "API Key 不对或没有权限".to_string(),
+            "http_404" => "地址或模型不对（404）".to_string(),
+            "bad_json" | "missing_text" => "接口能连上，但返回的不是 OpenAI 转写格式".to_string(),
+            other => format!("连接失败（{other}）"),
+        },
+    };
+    (false, spent.as_millis() as u64, message)
+}

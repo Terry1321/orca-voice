@@ -66,10 +66,13 @@ pub struct NeedsYouItem {
     pub decisions: Vec<NeedsYouDecision>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NeedsYouFetchResult {
     pub items: Vec<NeedsYouItem>,
     pub failed_hosts: Vec<String>,
+    /// Computer and bot of every list that was read completely.
+    #[serde(default)]
+    pub answered: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -820,8 +823,8 @@ impl OrcaCli {
         for (env, bot_name) in targets {
             let cli = self.clone();
             handles.push(std::thread::spawn(
-                move || -> (Vec<NeedsYouItem>, Option<String>) {
-                    let mut found = Vec::new();
+                move || -> (Vec<NeedsYouItem>, Option<String>, Option<(String, String)>) {
+                    let (mut found, mut complete) = (Vec::new(), true);
                     let list_args = vec![
                         "bot".to_string(),
                         "item".to_string(),
@@ -836,15 +839,17 @@ impl OrcaCli {
                     ];
                     let list_out = match cli.run_orca_timeout(&list_args, ORCA_LIST_TIMEOUT_SECS) {
                         Ok(o) => o,
-                        Err(_) => return (found, Some(Self::host_display_label(&env))),
+                        Err(_) => return (found, Some(Self::host_display_label(&env)), None),
                     };
                     let val: serde_json::Value = match serde_json::from_str(&list_out) {
                         Ok(v) => v,
-                        Err(_) => return (found, Some(Self::host_display_label(&env))),
+                        Err(_) => return (found, Some(Self::host_display_label(&env)), None),
                     };
                     if val.get("ok").and_then(|v| v.as_bool()) == Some(false) {
-                        return (found, Some(Self::host_display_label(&env)));
+                        return (found, Some(Self::host_display_label(&env)), None);
                     }
+                    let list = val.get("result").and_then(|r| r.get("items")).and_then(|a| a.as_array());
+                    complete &= list.is_some();
                     if let Some(items) = val
                         .get("result")
                         .and_then(|r| r.get("items"))
@@ -873,19 +878,22 @@ impl OrcaCli {
                                 cli.fetch_latest_item_show_paginated(&env, &bot_name, num, &title)
                             {
                                 found.push(parsed);
+                            } else {
+                                complete = false;
                             }
                         }
                     }
-                    (found, None)
+                    (found, None, complete.then_some((env, bot_name)))
                 },
             ));
         }
 
         let mut all = Vec::new();
-        let mut failed_hosts = Vec::new();
+        let (mut failed_hosts, mut answered) = (Vec::new(), Vec::new());
         for h in handles {
-            if let Ok((mut part, failed)) = h.join() {
+            if let Ok((mut part, failed, complete)) = h.join() {
                 all.append(&mut part);
+                answered.extend(complete);
                 if let Some(host) = failed {
                     if !failed_hosts.contains(&host) {
                         failed_hosts.push(host);
@@ -896,6 +904,7 @@ impl OrcaCli {
         Ok(NeedsYouFetchResult {
             items: all,
             failed_hosts,
+            answered,
         })
     }
 
@@ -942,11 +951,16 @@ impl OrcaCli {
 
     pub fn format_needs_you_reply_body(item: &NeedsYouItem, reply_text: &str) -> String {
         format!(
-            "【小冰小冰语音批复】\n待处理事项：#{} {}\n提问：{}\n主人回复：{}\n\n请按主人的上述批复记录到该事项并继续推进。",
-            item.number,
+            "【主人已批复事项 #{n}，请先更新状态】\n\
+             1. 运行 orca bot item show {n} ，核对主人答复的就是下面这个问题。\n\
+             2. 立即运行 orca bot item set {n} --status in-progress ，解除「需要你」占位。\n\
+             3. 再按主人的回复继续推进，并把进展写到该事项的评论里。\n\
+             如果该事项已关闭，或问题已经变了，不要改状态，先向主人说明。\n\n\
+             【小冰小冰语音批复】\n待处理事项：#{n} {}\n提问：{}\n主人回复：{}",
             item.title.trim(),
             item.prompt.trim(),
-            reply_text.trim()
+            reply_text.trim(),
+            n = item.number,
         )
     }
 
@@ -969,7 +983,7 @@ impl OrcaCli {
                 ok: true,
                 dry_run: true,
                 command_preview: preview,
-                message: format!("已模拟转交 {} 处理批复", item.bot_name),
+                message: format!("已模拟转交 {}", item.bot_name),
             };
         }
 
@@ -989,7 +1003,7 @@ impl OrcaCli {
                 ok: true,
                 dry_run: false,
                 command_preview: preview,
-                message: format!("已转交 {} 处理批复（处理中）", item.bot_name),
+                message: format!("已转交 {}，等待对方签收", item.bot_name),
             },
             Err(e) => DispatchResult {
                 ok: false,

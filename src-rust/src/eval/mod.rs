@@ -7,6 +7,7 @@ pub mod listener;
 pub mod ordinal;
 pub mod v631;
 pub mod v700;
+pub mod v701;
 
 use crate::config::AppConfig;
 use crate::plugins::orca::cli::BotEntry;

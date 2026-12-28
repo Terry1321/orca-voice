@@ -19,15 +19,17 @@ use crate::llama::LlamaServerManager;
 use crate::logger;
 use crate::plugins::orca::cli::{BotEntry, OrcaCli};
 use crate::plugins::windows_desktop::apps::SwitchCatalog;
+use crate::session::handed_over::HandedOver;
 use crate::session::{VoiceState, VoiceStateMachine, WetypeFinalOutcome};
 use crate::sherpa_ffi::SherpaLib;
 use crate::wake_audio::capture::{AudioChunkStats, MicCapture, FRAME_SAMPLES};
-use crate::wake_audio::{AudioAction, AudioPipeline, ListenMode};
+use crate::wake_audio::{AudioAction, AudioPipeline, Guard, ListenMode};
 use bg::{
     make_settings_snapshot, spawn_async_route, spawn_fetch_needs_you, spawn_index_bookmarks, spawn_refresh_bots, BgEvent,
 };
 use enroll::{make_cmd_enroll_status, process_cmd_enrollment_frame, process_enrollment_frame, EnrollmentSession};
 use serde_json::json;
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -65,6 +67,12 @@ pub struct Daemon {
     /// Counts sentences, so an answer about an older one can be recognised.
     utterance: u64,
     last_level_push: Instant,
+    /// When the card last changed.
+    card_since: Instant,
+    /// The user has been told since the last wake that the cloud recogniser did not answer.
+    cloud_miss_told: bool,
+    /// Goes out once, behind the next receipt.
+    notice: Cell<Option<&'static str>>,
     audio_rx: mpsc::Receiver<(Vec<f32>, usize, usize)>,
     llama: Arc<LlamaServerManager>,
     orca: Arc<OrcaCli>,
@@ -91,7 +99,17 @@ pub fn listen_mode(sm: &VoiceStateMachine, settings_visible: bool) -> ListenMode
     }
 }
 
-/// How long a new card ignores sound: longer where a word sends something.
+/// Where a word sends something, a sentence begun too early is not obeyed at all.
+pub fn entry_guard(state: VoiceState) -> Guard {
+    match state {
+        VoiceState::PreviewConfirm | VoiceState::ConfirmingNeedsYouReply | VoiceState::PreviewWeChatDraft => {
+            Guard::MarkSentence
+        }
+        _ => Guard::KeepWord,
+    }
+}
+
+/// How long a new card obeys nothing: longer where a word sends something.
 pub fn entry_guard_ms(state: VoiceState) -> u64 {
     match state {
         VoiceState::PreviewConfirm | VoiceState::ConfirmingNeedsYouReply | VoiceState::PreviewWeChatDraft => 800,
@@ -127,6 +145,7 @@ pub fn run(mut cfg: AppConfig, dry_run: bool) -> Result<(), String> {
     let llama = Arc::new(LlamaServerManager::new(cfg.clone()));
     let mut sm = VoiceStateMachine::new(cfg.clone(), Arc::clone(&llama), crate::eval::default_eval_bots(&cfg));
     sm.set_switch_catalog(Arc::new(SwitchCatalog::load()));
+    sm.handed_over = HandedOver::load(&AppConfig::handed_over_path());
 
     let (cmd_tx, cmd_rx) = mpsc::channel::<UiCommand>();
     let (bg_tx, bg_rx) = mpsc::channel::<BgEvent>();
@@ -175,6 +194,9 @@ pub fn run(mut cfg: AppConfig, dry_run: bool) -> Result<(), String> {
         vad_speech: false,
         utterance: 0,
         last_level_push: Instant::now(),
+        card_since: Instant::now(),
+        cloud_miss_told: false,
+        notice: Cell::new(None),
         audio_rx,
         llama,
         orca,
@@ -263,11 +285,15 @@ impl Daemon {
 
     /// `highlight`: the chosen number, -1 for none, -2 for a warning.
     fn caption(&self, text: &str, receipt: impl Into<String>, highlight: i32) {
+        let mut receipt: String = receipt.into();
+        if let Some(notice) = self.notice.take() {
+            receipt = if receipt.is_empty() { notice.to_string() } else { format!("{receipt} · {notice}") };
+        }
         self.ipc.broadcast_json(&LiveCaptionEvent {
             event: "live_caption",
             text: text.to_string(),
             is_final: true,
-            matched_action: receipt.into(),
+            matched_action: receipt,
             highlight_index: highlight,
             speech_active: !text.is_empty(),
             rms_level: 0.0,
@@ -278,12 +304,13 @@ impl Daemon {
     fn settle(&mut self) {
         self.pipeline.clear_dictation();
         self.host.new_card();
+        self.card_since = Instant::now();
         if self.sm.state == VoiceState::Standby {
             self.pending_listen = None;
             self.pipeline.reset(true);
             self.vad_speech = false;
         } else {
-            self.pipeline.arm_guard(Instant::now(), entry_guard_ms(self.sm.state));
+            self.pipeline.arm_guard(Instant::now(), entry_guard_ms(self.sm.state), entry_guard(self.sm.state));
         }
     }
 
@@ -317,6 +344,7 @@ impl Daemon {
     // --- events ---
 
     fn wake(&mut self, via_hotkey: bool, how: &str) {
+        self.cloud_miss_told = false;
         self.pending_listen = None;
         let mut catalog = SwitchCatalog::load();
         catalog.bookmarks = Arc::clone(&self.sm.switch_catalog.bookmarks);
@@ -493,6 +521,9 @@ impl Daemon {
             ended: now,
             after_sound: false,
             peak_rms: 0.0,
+            in_guard: false,
+            speech_ms: 0,
+            since_card_ms: 0,
             pcm: Arc::clone(&pcm),
             dictation: true,
         };

@@ -4,7 +4,8 @@ use crate::asr::local::LocalAsr;
 use crate::asr::{AsrProvider, AsrRequest};
 use crate::config::AppConfig;
 use crate::host::normalize;
-use crate::host::planner::{Decision, HostCore, Layout};
+use crate::daemon::voice::FAINT_RMS;
+use crate::host::planner::{Decision, HostCore, Layout, Moment};
 use crate::plugins::orca::cli::BotEntry;
 use crate::plugins::windows_desktop::apps::SwitchCatalog;
 use crate::plugins::{DesktopStep, ScreenContext};
@@ -108,8 +109,12 @@ impl Listener {
 
     /// One text on one card, as the command that would run.
     pub fn understand(&mut self, text: &str, state: VoiceState, started: Instant, ended: Instant) -> Option<String> {
+        self.understand_at(text, state, Moment { started, ended, faint: false })
+    }
+
+    fn understand_at(&mut self, text: &str, state: VoiceState, moment: Moment) -> Option<String> {
         let ctx = ScreenContext { state: state.as_str(), catalog: &self.catalog, bots: &self.bots, choices: &[] };
-        let decision = self.host.decide(text, started, ended, &ctx, || None);
+        let decision = self.host.decide_at(text, moment, &ctx, || None);
         command_of(&self.host, decision, &ctx)
     }
 
@@ -117,15 +122,17 @@ impl Listener {
         let mut outcome = Outcome::default();
         for s in self.sentences(samples) {
             let text = self.recognise(&s.pcm)?;
-            if normalize(&text).is_empty() {
+            let voided = s.in_guard && self.host.can_send(state.as_str());
+            if voided || normalize(&text).is_empty() {
                 // As in the daemon: nothing is decided, but it raises a doubt.
                 let ctx = ScreenContext { state: state.as_str(), catalog: &self.catalog, bots: &self.bots, choices: &[] };
-                self.host.passed_over(None, s.ended, &ctx);
+                self.host.passed_over(voided.then_some(text.as_str()), s.ended, &ctx);
             } else {
                 if s.after_sound {
                     self.host.after_sound(s.started);
                 }
-                outcome.got.extend(self.understand(&text, state, s.started, s.ended));
+                let moment = Moment { started: s.started, ended: s.ended, faint: s.peak_rms < FAINT_RMS };
+                outcome.got.extend(self.understand_at(&text, state, moment));
             }
             outcome.heard.push(text);
         }

@@ -3,6 +3,7 @@
 pub mod commands;
 pub mod control;
 pub mod desktop;
+pub mod handed_over;
 pub mod needs_you;
 pub mod reading;
 pub mod switch;
@@ -17,6 +18,7 @@ use crate::plugins::Choice;
 use control::{AppControlRequest, AppReadingMode};
 use desktop::{ComposeRequest, Dictation, PlanRequest};
 use reading::PostToastAction;
+use handed_over::HandedOver;
 use switch::PendingSwitch;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -161,9 +163,9 @@ pub struct VoiceStateMachine {
     /// Committed ONLY when `res.ok == true`! Never locks out retries after failure.
     pub(crate) last_sent: Option<(String, String, Instant)>,
     pub(crate) pending_send_dedup: Option<(String, String)>,
-    pub(crate) pending_replied_key: Option<(String, u64, String)>,
-    /// 120s local cache of replied Needs-You items `(env, number, event_id, replied_at)`.
-    pub(crate) recently_replied: Vec<(String, u64, String, Instant)>,
+    pub(crate) pending_replied: Option<NeedsYouItem>,
+    /// Answered items that wait for their bot.
+    pub handed_over: HandedOver,
 
     pub llama: Arc<LlamaServerManager>,
 }
@@ -247,8 +249,8 @@ impl VoiceStateMachine {
             toast_until: None,
             last_sent: None,
             pending_send_dedup: None,
-            pending_replied_key: None,
-            recently_replied: Vec::new(),
+            pending_replied: None,
+            handed_over: HandedOver::default(),
             llama,
         }
     }
@@ -485,7 +487,7 @@ impl VoiceStateMachine {
         self.wetype_release_requested_at = None;
         self.fallback_asr_transcribing = false;
         self.pending_send_dedup = None;
-        self.pending_replied_key = None;
+        self.pending_replied = None;
         self.dictation_channel = "pending".to_string();
         self.dictation_channel_note.clear();
         self.status_hint.clear();

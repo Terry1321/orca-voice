@@ -109,6 +109,6 @@ if (-not ($winmdNames | Where-Object { -not (Test-Path $_) })) {
     @sources
 
 if ($LASTEXITCODE -ne 0) {
-    throw "OrcaVoice v7.0.0 UI compilation failed with exit code $LASTEXITCODE"
+    throw "OrcaVoice v7.0.1 UI compilation failed with exit code $LASTEXITCODE"
 }
-Write-Host "UI v7.0.0 build succeeded (zero warnings): $outExe ($([math]::Round((Get-Item $outExe).Length/1KB,1)) KB)"
+Write-Host "UI v7.0.1 build succeeded (zero warnings): $outExe ($([math]::Round((Get-Item $outExe).Length/1KB,1)) KB)"

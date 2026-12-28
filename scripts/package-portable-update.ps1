@@ -8,7 +8,7 @@
     or overwriting personal settings / voice enrollment templates / keywords_custom.txt.
 .EXAMPLE
     .\scripts\package-portable-update.ps1 -BuildFirst
-    .\scripts\package-portable-update.ps1 -BuildDir .\build -OutputZip .\build\OrcaVoice-v7.0.0-portable-update.zip
+    .\scripts\package-portable-update.ps1 -BuildDir .\build -OutputZip .\build\OrcaVoice-v7.0.1-portable-update.zip
 #>
 param(
     [string]$BuildDir = "",

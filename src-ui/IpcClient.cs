@@ -126,7 +126,7 @@ namespace OrcaVoiceV5 {
 
     internal sealed class SettingsSnapshotDto {
         public int ProtocolVersion = 6;
-        public string CoreVersion = "7.0.0";
+        public string CoreVersion = "7.0.1";
         public string WakeWord = "小冰小冰";
         public string RouterBackend = "local_qwen3_0.6b";
         public string CloudWireApi = "responses";
@@ -237,6 +237,8 @@ namespace OrcaVoiceV5 {
         public event Action<SettingsSnapshotDto> SettingsSnapshotReceived;
         public event Action<CloudModelsDto> CloudModelsReceived;
         public event Action<CloudTestDto> CloudTestReceived;
+        /// <summary>v7.0.1: whether the speech service answered the test sound.</summary>
+        public event Action<CloudTestDto> AsrTestReceived;
         public event Action<EnrollStatusDto> EnrollStatusReceived;
         public event Action<CmdEnrollStatusDto> CmdEnrollStatusReceived;
         public event Action<bool> ConnectionStateChanged;
@@ -491,7 +493,7 @@ namespace OrcaVoiceV5 {
                 } else if (ev == "settings_snapshot") {
                     var dto = new SettingsSnapshotDto {
                         ProtocolVersion = (int)GetDouble(dict, "protocol_version"),
-                        CoreVersion = GetStr(dict, "core_version", "7.0.0"),
+                        CoreVersion = GetStr(dict, "core_version", "7.0.1"),
                         WakeWord = GetStr(dict, "wake_word", "小冰小冰"),
                         RouterBackend = GetStr(dict, "router_backend", "local_qwen3_0.6b"),
                         CloudWireApi = GetStr(dict, "cloud_wire_api", "responses"),
@@ -522,14 +524,14 @@ namespace OrcaVoiceV5 {
                     }
                     var h = CloudModelsReceived;
                     if (h != null) h(dto);
-                } else if (ev == "cloud_test") {
+                } else if (ev == "cloud_test" || ev == "asr_test") {
                     var dto = new CloudTestDto {
                         Ok = GetBool(dict, "ok"),
                         LatencyMs = GetUlong(dict, "latency_ms"),
                         Model = GetStr(dict, "model", ""),
                         Message = GetStr(dict, "message", "")
                     };
-                    var h = CloudTestReceived;
+                    var h = ev == "asr_test" ? AsrTestReceived : CloudTestReceived;
                     if (h != null) h(dto);
                 } else if (ev == "enroll_status") {
                     var dto = new EnrollStatusDto {
@@ -726,7 +728,7 @@ namespace OrcaVoiceV5 {
             SendRaw(new Dictionary<string, object> {
                 { "cmd", "hello" },
                 { "protocol_version", ExpectedProtocolVersion },
-                { "client", "OrcaVoice-UI-7.0.0" }
+                { "client", "OrcaVoice-UI-7.0.1" }
             });
         }
 
@@ -948,6 +950,19 @@ namespace OrcaVoiceV5 {
             };
             if (!string.IsNullOrWhiteSpace(apiKeyOrNull)) {
                 d["api_key"] = apiKeyOrNull;
+            }
+            return SendRaw(d);
+        }
+
+        /// <summary>False when the core is not connected and nothing was sent.</summary>
+        public bool SendTestAsrConnection(AsrSettings asr) {
+            var d = new Dictionary<string, object> {
+                { "cmd", "test_asr_connection" },
+                { "base_url", asr.BaseUrl ?? "" },
+                { "model", asr.Model ?? "" }
+            };
+            if (!string.IsNullOrWhiteSpace(asr.ApiKey)) {
+                d["api_key"] = asr.ApiKey;
             }
             return SendRaw(d);
         }

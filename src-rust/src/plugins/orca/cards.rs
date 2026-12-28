@@ -25,6 +25,19 @@ pub fn has_negation_or_edit_intent(text: &str) -> bool {
     BLOCKERS.iter().any(|w| norm.contains(w))
 }
 
+/// How 「切换机器人」 is written when it was clipped or misheard. It only opens the list to choose from.
+const SWITCH_BOT_ALIKE: &[&str] = &[
+    "切换机器", "切换机器仁", "切换机器认", "切换机器任", "切换机器忍", "切换机械人", "切换激器人", "切换及其人", "切换极其人", "切换鸡器人",
+    "切换机企人", "切换机七人", "切换基器人", "切换几个人", "且换机器人", "切换的机器人", "切花机器人", "切换了机器人", "机器人", "换机器", "切机器",
+];
+
+/// 「有什么需要我的」 with a syllable lost or misheard. Only on the palette, where nothing is dictated.
+const NEEDS_YOU_ALIKE: &[&str] = &[
+    "有什么需要的", "有什么需要", "有什么需要吗", "有什么需要做的", "有什么需要您的", "有什么须要我", "有什么须要我的", "有什么要我的", "有什么要我做的",
+    "有什么需我的", "有什么需要握", "有什么需要握的", "有什么需要窝的", "有啥需要的", "有啥需要", "有啥要我的", "有没有需要的", "有没有什么需要的",
+    "看看有什么需要的", "看看有什么需要", "看有什么需要的", "什么需要的", "又什么需要的",
+];
+
 /// All that may stand before 「确认发送」. Refusals, questions and delays cannot be listed completely, and
 /// one misheard syllable (「何时」 as 「核实」) gets past any such list, so everything else does not send.
 const SEND_OPENERS: &[&str] = &["", "好", "好的", "嗯", "行", "请", "那", "直接"];
@@ -699,7 +712,7 @@ pub fn parse_spoken_card_command_with_bots(
         "command_palette" | "reading_orca_chat" | "choosing_bot_to_open"
     ) {
         // Two-step switch-bot picker entry (CommandPalette / ReadingOrcaChat)
-        if state == "reading_orca_chat" && norm == "换一个" {
+        if state == "reading_orca_chat" && (norm == "换一个" || SWITCH_BOT_ALIKE.contains(&norm.as_str())) {
             return Some("切换机器人".to_string());
         }
         if matches!(state, "command_palette" | "reading_orca_chat")
@@ -830,6 +843,10 @@ pub fn parse_spoken_card_command_with_bots(
     // 1) Close / Cancel / Exit (any interactive card)
     if is_close_phrase(&norm) {
         return is_command_allowed_in_state("关闭", state).then(|| "关闭".to_string());
+    }
+
+    if state == "command_palette" && NEEDS_YOU_ALIKE.contains(&norm.as_str()) {
+        return Some("查看待处理".to_string());
     }
 
     // 2) Needs-You check

@@ -3,7 +3,7 @@
 pub mod contacts;
 
 use super::orca::cards::{is_clean_affirmative_confirm_send, is_close_phrase};
-use super::phrases::{after_any, direction, direction_label, numbered_item};
+use super::phrases::{after_any, direction, direction_label, loose_number, numbered_item};
 use super::windows_desktop::{list_direction, DIRECTIONS};
 use super::{
     has_question_or_negation, DesktopStep, ScreenContext, DESK, PALETTE, PREVIEW_DRAFT, READING_BROWSER, READING_ORCA,
@@ -190,7 +190,7 @@ impl WeChatPlugin {
         if state != READING_WECHAT {
             return None;
         }
-        if let Some(n) = numbered_item(body).filter(|n| (1..=MAX_ROW).contains(n)) {
+        if let Some(n) = numbered_item(body).or_else(|| loose_number(body)).filter(|n| (1..=MAX_ROW).contains(n)) {
             return Some(ToolCall::new("wechat_open_visible_row").with("row", n));
         }
         COMPOSE.contains(&body).then(|| ToolCall::new(CONFIRM))
@@ -219,7 +219,7 @@ impl AppPlugin for WeChatPlugin {
         }
         if ctx.state == READING_WECHAT && !step {
             // 「不」 and 「吗」 are ordinary words of a message, so there is no veto here.
-            if let Some(text) = after_any(&said.raw, REPLY_HEADS).filter(|t| !t.is_empty()) {
+            if let Some(text) = after_any(&said.raw, REPLY_HEADS).filter(|t| t.contains(char::is_alphanumeric)) {
                 let content = normalize(text);
                 let remark = ["不了", "了吗", "了没"].iter().any(|r| content.starts_with(r));
                 let fits = text.chars().count() <= MAX_DRAFT_CHARS;

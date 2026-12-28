@@ -9,7 +9,8 @@ namespace OrcaVoiceV5 {
         private StackPanel _asrForm;
         private TextBox _asrUrlBox, _asrModelBox;
         private PasswordBox _asrKeyBox;
-        private TextBlock _asrKeyStatus;
+        private TextBlock _asrKeyStatus, _asrTestStatus;
+        private Button _asrTestBtn;
         private bool _asrCloud, _hasSavedAsrKey;
         /// <summary>The saved local mode; `auto` also covers another local model named in the settings file.</summary>
         private string _asrLocalMode = "auto";
@@ -44,9 +45,46 @@ namespace OrcaVoiceV5 {
                 Text = "选择云端后，唤醒后说的每句话会上传到这个接口；2.5 秒内没有结果就用本机识别。",
                 FontSize = 11, Foreground = GlassTheme.TextTertiary, TextWrapping = TextWrapping.Wrap
             });
+            var testRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+            _asrTestBtn = GlassTheme.CreateSecondaryPill("测试识别", 28, 12, 78);
+            _asrTestBtn.Click += (s, e) => TestAsr();
+            _asrTestStatus = new TextBlock {
+                Text = "只发送一段内置提示音，不含你的声音", FontSize = 11.5, Foreground = GlassTheme.TextTertiary,
+                TextWrapping = TextWrapping.Wrap, MaxWidth = 300, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0)
+            };
+            testRow.Children.Add(_asrTestBtn);
+            testRow.Children.Add(_asrTestStatus);
+            _asrForm.Children.Add(testRow);
             panel.Children.Add(_asrForm);
             SetAsrMode(false);
             return panel;
+        }
+
+        /// <summary>Tries what is in the boxes now, saved or not.</summary>
+        private void TestAsr() {
+            string problem = AsrProblem();
+            if (problem != null) {
+                ShowAsrTest(problem, GlassTheme.AccentAmber);
+                return;
+            }
+            ShowAsrTest("正在测试识别...", GlassTheme.TextSecondary);
+            if (_ipc != null && _ipc.SendTestAsrConnection(CurrentAsr())) {
+                _asrTestBtn.IsEnabled = false;
+            } else {
+                ShowNotSent(_asrTestStatus, "没有测试");
+            }
+        }
+
+        internal void ApplyAsrTest(CloudTestDto dto) {
+            if (dto == null) return;
+            _asrTestBtn.IsEnabled = true;
+            if (dto.Ok) ShowAsrTest("识别接口可用（" + dto.LatencyMs + " ms）", GlassTheme.AccentGreen);
+            else ShowAsrTest("测试失败：" + dto.Message, GlassTheme.AccentAmber);
+        }
+
+        private void ShowAsrTest(string text, Brush color) {
+            _asrTestStatus.Text = text;
+            _asrTestStatus.Foreground = color;
         }
 
         private static T AsrField<T>(T box) where T : Control {
@@ -75,6 +113,7 @@ namespace OrcaVoiceV5 {
             _asrUrlBox.Text = dto.AsrCloudBaseUrl;
             _asrModelBox.Text = dto.AsrCloudModel;
             _asrKeyBox.Clear();
+            _asrTestBtn.IsEnabled = true;
             _asrKeyStatus.Text = "识别 API Key · " + (dto.HasAsrApiKey ? "已加密保存（重新输入才会覆盖）" : "将通过 Windows DPAPI 加密保存");
             SetAsrMode(dto.AsrMode == "cloud_first");
         }

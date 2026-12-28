@@ -126,7 +126,7 @@ fn short_commands(who: &mut Listener) -> Result<(), String> {
     samples.truncate(16000 * 7 / 10);
     samples.extend(room_noise(12800, 0.00015, 707));
     who.pipe.reset(true);
-    who.pipe.arm_guard(who.now, crate::daemon::entry_guard_ms(PREVIEW));
+    who.pipe.arm_guard(who.now, crate::daemon::entry_guard_ms(PREVIEW), crate::daemon::entry_guard(PREVIEW));
     let leaked = who.hear(&samples, PREVIEW)?;
     println!("  [800ms guard] {leaked:?}");
     if !leaked.got.is_empty() {

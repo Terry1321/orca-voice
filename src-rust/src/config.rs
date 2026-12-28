@@ -290,6 +290,11 @@ impl AppConfig {
         Self::app_data_dir().join("api_key.dpapi")
     }
 
+    /// Which answered items wait for their bot (`session::handed_over`). Holds no text.
+    pub fn handed_over_path() -> PathBuf {
+        Self::app_data_dir().join("needs_you_handed_over.json")
+    }
+
     /// The speech service may belong to another account than the planner, so it has its own key.
     pub fn asr_key_path() -> PathBuf {
         Self::app_data_dir().join("asr_api_key.dpapi")

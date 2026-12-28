@@ -183,4 +183,4 @@ if (-not $SkipUi) {
     Write-Host "  -> UI OK: $uiDst ($uiKb KB)" -ForegroundColor Green
 }
 
-Write-Host "`nOrcaVoice v7.0.0 build complete: $OutputDir" -ForegroundColor Green
+Write-Host "`nOrcaVoice v7.0.1 build complete: $OutputDir" -ForegroundColor Green

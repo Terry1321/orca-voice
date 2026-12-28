@@ -1,7 +1,7 @@
 //! Requests from the UI process: buttons, settings, enrolment, and the results of what it carried out.
 use super::bg::{resolve_api_key_for_probe, spawn_async_send, spawn_refresh_bots, spawn_send_needs_you_reply, BgEvent};
 use super::Daemon;
-use crate::asr::AsrMode;
+use crate::asr::{cloud, AsrMode};
 use crate::cloud_api;
 use crate::config::{sanitize_continuous_listen_sec, AppConfig};
 use crate::dpapi;
@@ -116,7 +116,9 @@ impl Daemon {
             }
             UiCommand::RefreshBots => spawn_refresh_bots(Arc::clone(&self.orca), self.bg_tx.clone()),
             update @ UiCommand::UpdateSettings { .. } => self.update_settings(update),
-            probe @ (UiCommand::FetchCloudModels { .. } | UiCommand::TestCloudConnection { .. }) => self.probe_cloud(probe),
+            probe @ (UiCommand::FetchCloudModels { .. }
+            | UiCommand::TestCloudConnection { .. }
+            | UiCommand::TestAsrConnection { .. }) => self.probe_cloud(probe),
             UiCommand::StartEnroll
             | UiCommand::EnrollRetryStep
             | UiCommand::EnrollClear
@@ -211,6 +213,14 @@ impl Daemon {
                         model: res.model,
                         message: res.message,
                     }));
+                });
+            }
+            UiCommand::TestAsrConnection { base_url, model, api_key } => {
+                std::thread::spawn(move || {
+                    let (ok, latency_ms, message) = cloud::test_connection(&base_url, &model, api_key);
+                    logger::log_event("asr_test", json!({ "ok": ok, "latency_ms": latency_ms }));
+                    let event = CloudTestEvent { event: "asr_test", ok, latency_ms, model, message };
+                    let _ = tx.send(BgEvent::CloudTestFinished(event));
                 });
             }
             _ => {}

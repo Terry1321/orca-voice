@@ -61,6 +61,19 @@ pub fn numbered_item(body: &str) -> Option<usize> {
     number(counted.unwrap_or(core))
 }
 
+/// `numbered_item` as it is written when the word was clipped or misheard: 「第六格」, 「嗯第六个」, 「地六个」, 「6个」.
+/// Only for lists where a wrong row can simply be left again. 「一个」 and 「两个」 are ordinary words.
+pub fn loose_number(body: &str) -> Option<usize> {
+    const COUNTERS: [char; 9] = ['个', '格', '课', '各', '歌', '哥', '号', '行', '条'];
+    let body = body.strip_prefix(['嗯', '啊', '呃', '额', '哦', '那', '就', '其', '个', '点']).unwrap_or(body);
+    let core = body.strip_suffix(COUNTERS)?;
+    if let Some(n) = core.strip_prefix(['第', '地', '弟', '递', '帝']) {
+        let alike = "溜刘留流柳伍午武拾".chars().zip([6, 6, 6, 6, 6, 5, 5, 5, 10]).find(|(c, _)| n == c.to_string());
+        return number(n).or(alike.map(|(_, n)| n));
+    }
+    number(core).filter(|_| body.ends_with('个') && !matches!(core, "一" | "两" | "1"))
+}
+
 /// What follows `head` in the original text. Spaces and punctuation inside the head do not matter.
 fn after_head<'a>(raw: &'a str, head: &str) -> Option<&'a str> {
     let mut want = head.chars();

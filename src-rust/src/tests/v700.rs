@@ -238,7 +238,7 @@ fn a_sentence_that_was_passed_over_raises_a_doubt() {
     assert!(!HostCore::new(registry()).passed_over(Some("不要"), start, &desk.ctx(WECHAT)), "nothing to send here");
     // Every way out of the daemon before `decide` leaves its mark.
     let daemon = std::fs::read_to_string(repo().join("src-rust/src/daemon/voice.rs")).expect("voice.rs");
-    assert_eq!(daemon.matches("self.pass_over(").count(), 3);
+    assert_eq!(daemon.matches("self.pass_over(").count(), 4);
 }
 
 /// Gate A R1 P2-3: a number is clicked only after the user has seen and said it.

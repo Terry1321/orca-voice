@@ -143,6 +143,7 @@ pub fn run_gate3_chaos(cfg: &AppConfig) -> Result<(), String> {
             Ok(NeedsYouFetchResult {
                 items: vec![local_item],
                 failed_hosts: vec!["Workstation-B".to_string()],
+                ..Default::default()
             }),
         );
         if sm.state != VoiceState::ReviewingNeedsYou

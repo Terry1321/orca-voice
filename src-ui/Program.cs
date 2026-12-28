@@ -30,7 +30,7 @@ namespace OrcaVoiceV5 {
         [STAThread]
         internal static int Main(string[] args) {
             GlassTheme.EnablePerMonitorV2Dpi();
-            UiLogger.Info("App", "OrcaVoice v7.0.0 starting args=" + string.Join(" ", args));
+            UiLogger.Info("App", "OrcaVoice v7.0.1 starting args=" + string.Join(" ", args));
 
             bool gate2Wetype = false;
             bool gate4UiMd = false;
@@ -167,6 +167,7 @@ namespace OrcaVoiceV5 {
                 settingsWin.WakeHotkeyChangeRequested += mode => win.ApplyWakeHotkey(mode);
                 ipc.CloudModelsReceived += cm => win.Dispatcher.BeginInvoke(new Action(() => settingsWin.ApplyCloudModels(cm)));
                 ipc.CloudTestReceived += ct => win.Dispatcher.BeginInvoke(new Action(() => settingsWin.ApplyCloudTest(ct)));
+                ipc.AsrTestReceived += at => win.Dispatcher.BeginInvoke(new Action(() => settingsWin.ApplyAsrTest(at)));
                 ipc.EnrollStatusReceived += es => win.Dispatcher.BeginInvoke(new Action(() => settingsWin.ApplyEnrollStatus(es)));
                 ipc.CmdEnrollStatusReceived += cs => win.Dispatcher.BeginInvoke(new Action(() => settingsWin.ApplyCmdEnrollStatus(cs)));
 
@@ -177,7 +178,7 @@ namespace OrcaVoiceV5 {
                     settingsWin.AllowRealClose = true;
                     weType.ReleaseHold("app_exit");
                     if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
-                    UiLogger.Info("App", "OrcaVoice v7.0.0 exited cleanly");
+                    UiLogger.Info("App", "OrcaVoice v7.0.1 exited cleanly");
                 };
 
                 bool background = Array.Exists(args, a => string.Equals(a, "--background", StringComparison.OrdinalIgnoreCase));
@@ -208,7 +209,7 @@ namespace OrcaVoiceV5 {
             }
             _tray = new Forms.NotifyIcon {
                 Icon = trayIcon,
-                Text = "小冰小冰 v7.0.0",
+                Text = "小冰小冰 v7.0.1",
                 Visible = true
             };
             var menu = new Forms.ContextMenuStrip();

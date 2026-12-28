@@ -701,6 +701,17 @@ namespace OrcaVoiceV5 {
                     string said = Field<System.Windows.Controls.TextBlock>(settings, save[1]).Text;
                     Expect(said.StartsWith("保存失败", StringComparison.Ordinal), save[0] + " said " + said);
                 }
+                Field<System.Windows.Controls.TextBox>(settings, "_asrUrlBox").Text = "https://example.com/v1";
+                Field<System.Windows.Controls.TextBox>(settings, "_asrModelBox").Text = "example-asr";
+                Call(settings, "SetAsrMode", true);
+                var testButton = Field<System.Windows.Controls.Button>(settings, "_asrTestBtn");
+                Func<string> testSays = () => Field<System.Windows.Controls.TextBlock>(settings, "_asrTestStatus").Text;
+                Call(settings, "TestAsr");
+                Expect(testSays().StartsWith("没有测试", StringComparison.Ordinal) && testButton.IsEnabled, "speech test without a core said " + testSays());
+                settings.ApplyAsrTest(new CloudTestDto { Ok = true, LatencyMs = 12 });
+                Expect(testSays().Contains("可用（12 ms）"), "speech test said " + testSays());
+                settings.ApplyAsrTest(new CloudTestDto { Ok = false, Message = "示例原因" });
+                Expect(testSays() == "测试失败：示例原因", "speech test said " + testSays());
                 Expect(key.Password == secret + "llm" && asrKey.Password == secret + "asr", "typed keys were thrown away");
                 settings.Close();
 
@@ -710,7 +721,7 @@ namespace OrcaVoiceV5 {
                 bubble.Close();
 
                 string log = string.Concat(System.IO.Directory.GetFiles(System.IO.Path.Combine(home, "logs")).Select(f => System.IO.File.ReadAllText(f)));
-                Expect(log.Contains("not sent: update_settings") && log.Contains("not sent: draft_action") && log.Contains("not sent: test_cloud_connection"), "commands are not named");
+                Expect(log.Contains("not sent: update_settings") && log.Contains("not sent: draft_action") && log.Contains("not sent: test_cloud_connection") && log.Contains("not sent: test_asr_connection"), "commands are not named");
                 Expect(!log.Contains(secret) && !log.Contains("{"), "content in the log: " + log.Split('\n').FirstOrDefault(l => l.Contains(secret) || l.Contains("{")));
             } finally {
                 Environment.SetEnvironmentVariable("ORCAVOICE_HOME", before);
