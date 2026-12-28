@@ -43,7 +43,8 @@ const TOOLS: &[ToolSpec] = &[
         // In WeChat the numbers belong to the chat list (`wechat_open_visible_row`).
         &[READING_BROWSER, READING_SCREEN],
     )
-    .follows(),
+    // Not after another step either: the user has to see the number first.
+    .by_user_only(),
     ToolSpec::new("focus_input", "把光标放进当前软件的输入框，不输入任何内容", L0, &[], BARS).follows(),
 ];
 

@@ -364,15 +364,12 @@ namespace OrcaVoiceV5 {
             string val = SelectedComboVal(_continuousCombo, "30");
             int sec = 30;
             int.TryParse(val, out sec);
-            _currentContinuousListenSec = (sec == 0 || sec == 10 || sec == 15 || sec == 30) ? sec : 30;
-            if (_ipc != null) {
-                string backend = _isCloudMode ? "cloud_api" : "local_qwen3_0.6b";
-                string wire = SelectedComboVal(_wireCombo, "responses");
-                string url = (_urlBox.Text ?? "").Trim();
-                string model = (_modelCombo.Text ?? "").Trim();
-                string effort = SelectedComboVal(_effortCombo, "none");
-                _ipc.SendUpdateSettings(backend, wire, url, model, effort, null, _currentWakeHotkey, _currentContinuousListenSec);
+            if (sec != 0 && sec != 10 && sec != 15) sec = 30;
+            if (!SendCurrentSettings(_currentWakeHotkey, sec)) {
+                ShowNotSent(_continuousStatusBlock, "保存失败");
+                return;
             }
+            _currentContinuousListenSec = sec;
             if (_continuousStatusBlock != null) {
                 _continuousStatusBlock.Foreground = GlassTheme.AccentGreen;
                 _continuousStatusBlock.Text = _currentContinuousListenSec == 0

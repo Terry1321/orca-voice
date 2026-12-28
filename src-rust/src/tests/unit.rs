@@ -246,7 +246,8 @@ fn v601_t2_tolerant_leading_bleed_and_conflict_rejection() {
         parse_spoken_card_command("啊第二个", "command_palette").as_deref(),
         Some("第二个")
     );
-    for s in &["好确认发送", "确认发送吧", "个人确认发送"] {
+    assert_eq!(parse_spoken_card_command("个人确认发送", "preview_confirm"), None);
+    for s in &["好确认发送", "好的，确认发送。"] {
         assert_eq!(
             parse_spoken_card_command(s, "preview_confirm").as_deref(),
             Some("确认发送"),

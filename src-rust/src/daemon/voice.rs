@@ -42,6 +42,8 @@ pub struct Heard {
     pub utterance: u64,
     pub started: Instant,
     pub ended: Instant,
+    /// See `Sentence::after_sound`.
+    pub after_sound: bool,
     pub peak_rms: f32,
     pub pcm: Arc<Vec<f32>>,
     /// The recording of a long dictation rather than a command.
@@ -67,14 +69,9 @@ pub fn hides_settings(text: &str) -> bool {
 }
 
 /// With the model still loading an answer can take seconds. If the user has gone on talking by then,
-/// perhaps to take it back, the old sentence no longer counts.
-pub fn is_superseded(age: Duration, spoke_again: bool) -> bool {
-    spoke_again && age > Duration::from_millis(1200)
-}
-
-/// Messages are private: their cards only log how long a sentence was.
-fn is_private(state: VoiceState) -> bool {
-    matches!(state, VoiceState::ReadingApp(AppReadingMode::WeChat) | VoiceState::PreviewWeChatDraft)
+/// perhaps to take it back, the old sentence no longer counts. One that `sends` never does.
+pub fn is_superseded(age: Duration, spoke_again: bool, sends: bool) -> bool {
+    spoke_again && (sends || age > Duration::from_millis(1200))
 }
 
 impl Daemon {
@@ -104,6 +101,7 @@ impl Daemon {
             utterance: self.utterance,
             started: sentence.started,
             ended: sentence.ended,
+            after_sound: sentence.after_sound,
             peak_rms: sentence.peak_rms,
             pcm: Arc::clone(&pcm),
             dictation: false,
@@ -124,8 +122,7 @@ impl Daemon {
             logger::log_event("sentence_outdated", json!({ "said_on": heard.state.as_str(), "now": self.sm.state.as_str() }));
             return;
         }
-        let spoke_again = heard.utterance != self.utterance || self.pipeline.is_hearing();
-        if is_superseded(heard.ended.elapsed(), spoke_again) {
+        if is_superseded(heard.ended.elapsed(), self.spoke_again(&heard), false) {
             return logger::log_event("sentence_superseded", json!({ "state": heard.state.as_str() }));
         }
         let text = match result {
@@ -157,6 +154,10 @@ impl Daemon {
         }
     }
 
+    fn spoke_again(&self, heard: &Heard) -> bool {
+        heard.utterance != self.utterance || self.pipeline.is_hearing()
+    }
+
     fn on_card_sentence(&mut self, heard: &Heard, text: &str) {
         let norm = normalize(text);
         // One syllable from the far end of the room is more likely not a command at all.
@@ -166,21 +167,28 @@ impl Daemon {
         }
         let state = self.sm.state.as_str();
         let templates = &self.cmd_enroll_profile;
+        if heard.after_sound {
+            self.host.after_sound(heard.started);
+        }
         let decision = self.host.decide(text, heard.started, heard.ended, &self.sm.screen(), || {
             let hit = templates.match_utterance(&heard.pcm, state, text, false);
             hit.best_cmd.filter(|_| hit.accepted)
         });
+        // Never the words: they may name a contact or a bookmark, or be part of a message.
         logger::log_event(
             "sentence_decided",
             json!({
                 "state": state,
-                "text": if is_private(self.sm.state) { "" } else { text },
                 "len": norm.chars().count(),
                 "decision": decision.kind(),
                 "tools": decision.tools(),
                 "peak_rms": heard.peak_rms,
             }),
         );
+        if self.host.sends(&decision) && is_superseded(heard.ended.elapsed(), self.spoke_again(heard), true) {
+            logger::log_event("send_superseded", json!({ "state": state }));
+            return self.caption(text, "你又开口了，没有发送。要发请再说「确认发送」", -2);
+        }
         self.carry_out(decision, text);
     }
 

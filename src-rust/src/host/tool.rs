@@ -45,6 +45,8 @@ pub struct ToolSpec {
     pub may_follow: bool,
     /// The tool that opens the confirmation card for this one. A tool that names itself is that opener.
     pub confirm_via: Option<&'static str>,
+    /// Only words or a button of the user may ask for it, never a model.
+    pub by_user_only: bool,
 }
 
 impl ArgSpec {
@@ -66,7 +68,7 @@ impl ToolSpec {
         args: &'static [ArgSpec],
         states: &'static [&'static str],
     ) -> Self {
-        Self { name, about, risk, args, states, may_lead: false, may_follow: false, confirm_via: None }
+        Self { name, about, risk, args, states, may_lead: false, may_follow: false, confirm_via: None, by_user_only: false }
     }
 
     pub const fn leads(self) -> Self {
@@ -75,6 +77,10 @@ impl ToolSpec {
 
     pub const fn follows(self) -> Self {
         Self { may_follow: true, ..self }
+    }
+
+    pub const fn by_user_only(self) -> Self {
+        Self { by_user_only: true, ..self }
     }
 
     pub const fn confirmed_via(self, opener: &'static str) -> Self {

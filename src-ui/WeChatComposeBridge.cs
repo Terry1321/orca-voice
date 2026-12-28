@@ -141,10 +141,9 @@ namespace OrcaVoiceV5 {
                 } finally {
                     chat.RestoreClipboard();
                 }
-                if (!send) return "已填入，未发送";
-
-                // The last picture before the click decides about both the name and the button.
+                // The last picture decides about both the name and, before the click, the button.
                 var last = RequireSameChat(chat, seen, layout);
+                if (!send) return "已填入，未发送";
                 if (!chat.HasText(last)) throw new SwitchStopException(NotSent, "发送按钮没有亮起，内容留在输入框里");
                 chat.ClickSend(last);
                 clicked = true;
@@ -158,9 +157,10 @@ namespace OrcaVoiceV5 {
 
         private static WeChatChatLayout RequireSameChat(IWeChatDraft chat, ChatView seen, WeChatChatLayout before) {
             var now = chat.Look(seen.Stamp);
-            if (now.Layout == null) throw new SwitchStopException(NotSent, "没有看清微信输入框，已停止");
-            if (!now.LooksTheSame || !now.Readings.Intersect(seen.Readings).Any()) throw new SwitchStopException(NotSent, "微信聊天标题和预览时不一样，已停止");
-            if (before != null && !SameButton(before.Send, now.Layout.Send)) throw new SwitchStopException(NotSent, "微信界面还在变化，已停止");
+            string left = before == null ? "，已停止" : "，没有发送。文字可能填进了别的输入框，请看一眼微信";
+            if (now.Layout == null) throw new SwitchStopException(NotSent, "没有看清微信输入框" + left);
+            if (!now.LooksTheSame || !now.Readings.Intersect(seen.Readings).Any()) throw new SwitchStopException(NotSent, "微信聊天标题和预览时不一样" + left);
+            if (before != null && !SameButton(before.Send, now.Layout.Send)) throw new SwitchStopException(NotSent, "微信界面还在变化" + left);
             return now.Layout;
         }
 

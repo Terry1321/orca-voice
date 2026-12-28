@@ -1127,17 +1127,19 @@ impl IntentRouter {
             "qwen_raw_output",
             json!({
                 "state": state,
-                "input": text,
+                "input_len": text.chars().count(),
                 "via": trace.via,
                 "latency_ms": trace.latency_ms,
-                "raw_output": trace.raw_output,
+                "raw_output_len": trace.raw_output.chars().count(),
             }),
         );
         logger::log_event(
             "guard_decision",
             json!({
                 "state": state,
-                "decision": trace.decision,
+                "action": trace.decision.action,
+                "bot": trace.decision.bot_name,
+                "option": trace.decision.option_index,
                 "notes": trace.guardrail_notes,
             }),
         );

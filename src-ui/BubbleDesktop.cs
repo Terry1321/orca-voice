@@ -72,6 +72,8 @@ namespace OrcaVoiceV5 {
             _contentStack.Children.Add(_draftPanel);
         }
 
+        private const string CoreGone = "小冰后台没有连上，没有发送，请过几秒再试";
+
         private void RunDraftAction(string action) {
             if (_current.State != "preview_wechat_draft" || _ipc == null) return;
             _draftSyncTimer.Stop();
@@ -79,7 +81,7 @@ namespace OrcaVoiceV5 {
                 BubbleUiHelpers.SetCaptionBarDefault(_draftCaptionBar, "正文为空，请先输入内容或点击「重说」");
                 return;
             }
-            _ipc.SendDraftAction(action, _draftBox.Text ?? "", _current.Epoch);
+            if (!_ipc.SendDraftAction(action, _draftBox.Text ?? "", _current.Epoch)) BubbleUiHelpers.SetCaptionBarDefault(_draftCaptionBar, CoreGone);
         }
 
         private void RenderDraftCard(StateDto st) {

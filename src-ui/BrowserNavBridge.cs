@@ -16,7 +16,8 @@ namespace OrcaVoiceV5 {
         void BackupClipboard();
         void Paste(string text);
         void RestoreClipboard();
-        void Confirm();
+        /// <summary>Only while the address bar has the cursor and shows `typed`.</summary>
+        void Confirm(string typed);
         void Pause(int ms);
     }
 
@@ -98,11 +99,21 @@ namespace OrcaVoiceV5 {
                 f.Paste(typed);
                 if (!WaitForBar(f, t => SameAddress(t, typed))) throw new SwitchStopException("address_bar", "地址栏内容没有核对上，已停止");
                 f.RequireFront();
-                f.Confirm();
+                f.Confirm(typed);
                 f.Pause(PollMs);
             } finally {
                 f.RestoreClipboard();
             }
+        }
+
+        /// <summary>
+        /// The last check before a key goes down, after any wait for free hands: the cursor is still in the
+        /// address bar, the bar shows what it should, and then the window in front is still this browser.
+        /// </summary>
+        internal static void RequireBar(IBrowserFrame f, Func<string, bool> good) {
+            string text = f.AddressText();
+            if (text == null || !good(text)) throw new SwitchStopException("address_bar", "光标离开了地址栏，已停止");
+            f.RequireFront();
         }
 
         private static bool WaitForBar(IBrowserFrame f, Func<string, bool> good) {
@@ -143,15 +154,15 @@ namespace OrcaVoiceV5 {
                 }
             }
 
-            public void NewTab() { Press(NativeInput.Ctrl, 'T'); }
+            public void NewTab() { Press(RequireFront, NativeInput.Ctrl, 'T'); }
 
-            public void GoToAddressBar() { Press(NativeInput.Ctrl, 'L'); }
+            public void GoToAddressBar() { Press(RequireFront, NativeInput.Ctrl, 'L'); }
 
-            public void Confirm() { Press(Enter); }
+            public void Confirm(string typed) { Press(() => RequireBar(this, t => SameAddress(t, typed)), Enter); }
 
-            private void Press(params ushort[] keys) {
+            private void Press(Action mayPress, params ushort[] keys) {
                 NativeInput.WaitForFreeHands(_step);
-                NativeInput.Chord(keys, RequireFront);
+                NativeInput.Chord(keys, mayPress);
             }
 
             public string AddressText() {
@@ -173,7 +184,7 @@ namespace OrcaVoiceV5 {
 
             public void Paste(string text) {
                 _clipboard.PutTemporaryText(text);
-                Press(NativeInput.Ctrl, 'V');
+                Press(() => RequireBar(this, t => t.Length == 0), NativeInput.Ctrl, 'V');
             }
 
             public void RestoreClipboard() { if (_clipboard != null) _clipboard.Restore(); }

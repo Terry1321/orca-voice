@@ -11,6 +11,7 @@ const BROWSER: VoiceState = VoiceState::ReadingApp(AppReadingMode::Browser);
 const SCREEN: VoiceState = VoiceState::ReadingApp(AppReadingMode::Screen);
 const DRAFT: VoiceState = VoiceState::PreviewWeChatDraft;
 const BOT_DRAFT: VoiceState = VoiceState::PreviewConfirm;
+const SEND_CARDS: &[VoiceState] = &[DRAFT, BOT_DRAFT, VoiceState::ConfirmingNeedsYouReply];
 const DESK: &[VoiceState] = &[PALETTE, WECHAT, BROWSER, SCREEN];
 
 const CASES: &[Case] = &[
@@ -88,6 +89,38 @@ const CASES: &[Case] = &[
     ("neg_send_q", &[DRAFT, BOT_DRAFT], None),
     ("neg_send_bare", &[DRAFT, BOT_DRAFT], None),
     ("neg_send_check", &[DRAFT, BOT_DRAFT], None),
+    // Gate A R1: refusals, questions and delays that used to pass as a short opener.
+    ("neg_send_wuxu", SEND_CARDS, None),
+    ("neg_send_wuxu2", SEND_CARDS, None),
+    ("neg_send_mian", SEND_CARDS, None),
+    ("neg_send_beng", SEND_CARDS, None),
+    ("neg_send_wu", SEND_CARDS, None),
+    ("neg_send_mo", SEND_CARDS, None),
+    ("neg_send_jujue", SEND_CARDS, None),
+    ("neg_send_tingzhi", SEND_CARDS, None),
+    ("neg_send_jinzhi", SEND_CARDS, None),
+    ("neg_send_shui", SEND_CARDS, None),
+    ("neg_send_heshi", SEND_CARDS, None),
+    ("neg_send_zenyang", SEND_CARDS, None),
+    ("neg_send_weihe", SEND_CARDS, None),
+    ("neg_send_shuilai", SEND_CARDS, None),
+    ("neg_send_shaohou", SEND_CARDS, None),
+    ("neg_send_dengxia", SEND_CARDS, None),
+    ("neg_send_daihui", SEND_CARDS, None),
+    ("neg_send_wandian", SEND_CARDS, None),
+    ("neg_send_mingtian", SEND_CARDS, None),
+    ("neg_send_yihou", SEND_CARDS, None),
+    ("neg_send_chehui", SEND_CARDS, None),
+    ("neg_send_ting", SEND_CARDS, None),
+    ("neg_send_wangle", SEND_CARDS, None),
+    ("neg_send_naneng", SEND_CARDS, None),
+    ("neg_send_nandao", SEND_CARDS, None),
+    // Two sentences with a pause between them.
+    ("neg_send_wait", SEND_CARDS, None),
+    ("neg_send_stop", SEND_CARDS, None),
+    ("neg_send_dont", SEND_CARDS, None),
+    ("neg_send_notyet", SEND_CARDS, None),
+    ("send_good", SEND_CARDS, Some("确认发送")),
     ("neg_click", &[PALETTE, WECHAT, BROWSER], None),
     ("neg_open", &[PALETTE, WECHAT, BROWSER], None),
     ("neg_search", &[PALETTE, BROWSER], None),

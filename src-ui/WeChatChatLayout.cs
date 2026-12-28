@@ -141,8 +141,9 @@ namespace OrcaVoiceV5 {
         internal static WeChatChatLayout From(Rectangle send, double? chatLeft, int width, int height, double dpiScale) {
             double k = dpiScale / MeasuredScale;
             double lowest = 240 * k, highest = send.X - 180 * k;
-            double left = chatLeft ?? 0;
-            if (left < lowest || left > highest) left = Math.Max(lowest, Math.Min(Math.Min(412 * k, width * 0.26), highest));
+            // A border that was seen but does not fit is never replaced by a guess: the click would land in the chat list.
+            if (chatLeft < lowest) return null;
+            double left = chatLeft ?? Math.Max(lowest, Math.Min(Math.Min(412 * k, width * 0.26), highest));
             var c = new WeChatChatLayout {
                 Send = send,
                 ChatLeft = (int)Math.Round(left),

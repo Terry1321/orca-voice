@@ -690,7 +690,6 @@ impl VoiceStateMachine {
             "wetype_text",
             json!({
                 "epoch": epoch,
-                "text": if self.dictation.is_some() { "" } else { trimmed.as_str() },
                 "len": trimmed.chars().count(),
                 "channel": self.dictation_channel,
                 "mode": if was_needs_you_custom { "needs_you_custom" } else { "listening" },

@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::ffi::c_void;
 use std::ptr;
-use std::time::Instant;
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 // Native Windows WinHTTP FFI (supports HTTP & TLS 1.2/1.3 HTTPS + Keep-Alive with 0 external crates)
 const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;
@@ -15,6 +16,9 @@ const WINHTTP_ADDREQ_FLAG_ADD: u32 = 0x20000000;
 const WINHTTP_ADDREQ_FLAG_REPLACE: u32 = 0x80000000;
 const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
 const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x20000000;
+const WINHTTP_OPTION_REDIRECT_POLICY: u32 = 88;
+const WINHTTP_OPTION_REDIRECT_POLICY_NEVER: u32 = 0;
+const TOO_LATE: &str = "云端请求超过总时限";
 
 #[link(name = "winhttp")]
 extern "system" {
@@ -32,6 +36,7 @@ extern "system" {
         send_timeout: i32,
         receive_timeout: i32,
     ) -> i32;
+    fn WinHttpSetOption(h_internet: *mut c_void, option: u32, buffer: *const c_void, length: u32) -> i32;
     fn WinHttpConnect(
         h_session: *mut c_void,
         pswz_server_name: *const u16,
@@ -89,6 +94,52 @@ impl Drop for WinHttpHandle {
                 WinHttpCloseHandle(self.0);
             }
         }
+    }
+}
+
+/// A request that ends when its time is up, however slowly the server goes on answering. WinHTTP itself
+/// only limits each single wait; closing the handle ends the call that is waiting on it.
+struct TimedRequest {
+    /// `None` once it is closed.
+    handle: Arc<Mutex<Option<usize>>>,
+    /// Dropped with the request, which ends the watching thread.
+    _done: mpsc::Sender<()>,
+}
+
+fn close_request(handle: &Mutex<Option<usize>>) {
+    let open = handle.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(h) = open {
+        unsafe {
+            WinHttpCloseHandle(h as *mut c_void);
+        }
+    }
+}
+
+impl TimedRequest {
+    fn new(request: *mut c_void, left: Duration) -> Self {
+        let handle = Arc::new(Mutex::new(Some(request as usize)));
+        let (done, finished) = mpsc::channel::<()>();
+        let watched = Arc::clone(&handle);
+        std::thread::spawn(move || {
+            if finished.recv_timeout(left) == Err(mpsc::RecvTimeoutError::Timeout) {
+                close_request(&watched);
+            }
+        });
+        Self { handle, _done: done }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.handle.lock().map_or(true, |h| h.is_none())
+    }
+
+    fn problem(&self, otherwise: &str) -> String {
+        if self.is_closed() { TOO_LATE } else { otherwise }.to_string()
+    }
+}
+
+impl Drop for TimedRequest {
+    fn drop(&mut self) {
+        close_request(&self.handle);
     }
 }
 
@@ -158,7 +209,8 @@ pub fn winhttp_request(
     winhttp_send(method, url, api_key, body, timeout_ms)
 }
 
-/// Execute HTTP/HTTPS request via WinHTTP (never logs Authorization header!).
+/// Execute HTTP/HTTPS request via WinHTTP (never logs Authorization header!). `timeout_ms` is the limit for
+/// the whole request. Redirects are not followed: they would carry the key to another host.
 pub fn winhttp_send(
     method: &str,
     url: &str,
@@ -166,6 +218,7 @@ pub fn winhttp_send(
     body: Option<HttpBody>,
     timeout_ms: i32,
 ) -> Result<(u16, String), String> {
+    let started = Instant::now();
     let parsed = parse_url(url)?;
     let agent_w = to_wide("OrcaVoice/5.2");
     let h_sess_raw = unsafe {
@@ -192,7 +245,7 @@ pub fn winhttp_send(
     }
     let _h_sess = WinHttpHandle(h_sess_raw);
     unsafe {
-        WinHttpSetTimeouts(h_sess_raw, 4000, 4000, timeout_ms, timeout_ms);
+        WinHttpSetTimeouts(h_sess_raw, timeout_ms.min(4000), timeout_ms.min(4000), timeout_ms, timeout_ms);
     }
 
     let host_w = to_wide(&parsed.host);
@@ -219,7 +272,15 @@ pub fn winhttp_send(
     if h_req_raw.is_null() {
         return Err("WinHttpOpenRequest 失败".to_string());
     }
-    let _h_req = WinHttpHandle(h_req_raw);
+    let limit = Duration::from_millis(timeout_ms.max(1) as u64);
+    let request = TimedRequest::new(h_req_raw, limit.saturating_sub(started.elapsed()));
+    let never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    let kept_here = unsafe {
+        WinHttpSetOption(h_req_raw, WINHTTP_OPTION_REDIRECT_POLICY, &never as *const u32 as *const c_void, 4)
+    };
+    if kept_here == 0 {
+        return Err(request.problem("无法关闭自动跳转，已停止"));
+    }
 
     let content_type = body.as_ref().map_or("application/json", |b| b.content_type);
     let mut hdrs = format!("Content-Type: {content_type}\r\nAccept: application/json\r\n");
@@ -258,12 +319,12 @@ pub fn winhttp_send(
         )
     };
     if sent == 0 {
-        return Err("云端请求发送失败（请检查网络或 API URL）".to_string());
+        return Err(request.problem("云端请求发送失败（请检查网络或 API URL）"));
     }
 
     let recvd = unsafe { WinHttpReceiveResponse(h_req_raw, ptr::null_mut()) };
     if recvd == 0 {
-        return Err("云端接口响应超时或中断".to_string());
+        return Err(request.problem("云端接口响应超时或中断"));
     }
 
     let mut status_code: u32 = 0;
@@ -280,7 +341,7 @@ pub fn winhttp_send(
     }
 
     let mut out_bytes: Vec<u8> = Vec::new();
-    loop {
+    while !request.is_closed() {
         let mut avail: u32 = 0;
         let ok_q = unsafe { WinHttpQueryDataAvailable(h_req_raw, &mut avail) };
         if ok_q == 0 || avail == 0 {
@@ -306,6 +367,10 @@ pub fn winhttp_send(
         }
     }
 
+    // Half an answer is none.
+    if request.is_closed() {
+        return Err(TOO_LATE.to_string());
+    }
     let text = String::from_utf8_lossy(&out_bytes).into_owned();
     Ok((status_code as u16, text))
 }

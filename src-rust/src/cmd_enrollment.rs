@@ -522,7 +522,7 @@ impl CommandEnrollmentProfile {
             "cmd_dtw_eval",
             json!({
                 "state": state_str,
-                "asr": asr_text,
+                "asr_len": asr_text.chars().count(),
                 "best_cmd": best_cmd,
                 "best_dist": best_dist,
                 "second_cmd": second_cmd,

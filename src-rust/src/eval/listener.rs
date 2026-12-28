@@ -116,6 +116,9 @@ impl Listener {
         let mut outcome = Outcome::default();
         for s in self.sentences(samples) {
             let text = self.recognise(&s.pcm)?;
+            if s.after_sound {
+                self.host.after_sound(s.started);
+            }
             outcome.got.extend(self.understand(&text, state, s.started, s.ended));
             outcome.heard.push(text);
         }
@@ -125,6 +128,7 @@ impl Listener {
     /// A clip with a quiet room before and after it, on a card that has just settled.
     pub fn hear_wav(&mut self, wav: &Path, state: VoiceState, seed: u64) -> Result<Outcome, String> {
         self.pipe.reset(true);
+        self.host.new_card();
         let mut samples = room_noise(6400, 0.0002, seed);
         samples.extend(load_wav_16k(&wav.to_string_lossy())?);
         samples.extend(room_noise(16000, 0.00015, seed + 50));

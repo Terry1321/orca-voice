@@ -32,6 +32,7 @@ namespace OrcaVoiceV5 {
             WeChatSelfTest.Case("draft: every doubt before the click is not_sent, every doubt after it unknown", DraftDoubts);
             WeChatSelfTest.Case("pages: new tab, checked address, confirm once, clipboard back", PageFlow);
             WeChatSelfTest.Case("pages: only http and https in one line", WebAddresses);
+            WeChatSelfTest.Case("privacy: without the core nothing is logged but command names, and saving says it failed", NothingLeaks);
             WeChatSelfTest.Case("plan: messages from the core are read completely", PlanIsParsed);
             WeChatSelfTest.Case("audit: the confirm key exists in BrowserNavBridge only", NoConfirmKey);
             return WeChatSelfTest.Finish(reportPath);
@@ -246,9 +247,36 @@ namespace OrcaVoiceV5 {
             return new UiaElementScanner.Item { Name = name, Place = new Rectangle(x, y, w, h), InPage = page };
         }
 
+        private static UiaElementScanner.Item Button(string name) { return new UiaElementScanner.Item { Name = name, IsButton = true }; }
+
         private static void ElementsPicked() {
             foreach (string bad in new[] { "发送", "立即支付", "删除聊天", "提交订单", "Send", "Pay now", "Delete", "关闭", "Minimize" }) Expect(UiaElementScanner.IsDangerous(bad), "allowed " + bad);
-            foreach (string good in new[] { "Display", "Payload docs", "查看详情", "下一页", "", "关闭提示", "Senders" }) Expect(!UiaElementScanner.IsDangerous(good), "refused " + good);
+            foreach (string good in new[] { "Display", "Payload docs", "查看详情", "下一页", "关闭提示", "Senders" }) Expect(!UiaElementScanner.IsDangerous(good) && UiaElementScanner.MayClick(Button(good)), "refused " + good);
+            foreach (string bad in new[] {
+                "发布", "发表", "确定", "确认", "同意", "批准", "通过", "移除", "清除", "退出登录", "解散群聊", "去结算", "转发", "回复", "同意并继续",
+                "Post", "Publish", "OK", "Confirm", "Merge", "Merge pull request", "Deploy", "Approve", "Place order", "Sign out", "Yes", "", "  "
+            }) {
+                Expect(!UiaElementScanner.MayClick(Button(bad)), "allowed the button " + bad);
+                Expect(!UiaElementScanner.MayClick(new UiaElementScanner.Item { Name = bad, IsLink = true }), "allowed the link " + bad);
+            }
+            foreach (string good in new[] { "环保条例草案昨日获得表决通过并公布", "How to write a blog post that people read" }) Expect(UiaElementScanner.MayClick(new UiaElementScanner.Item { Name = good, IsLink = true }), "refused the headline " + good);
+            Expect(UiaElementScanner.MayClick(new UiaElementScanner.Item { IsEdit = true }) && UiaElementScanner.MayClick(new UiaElementScanner.Item()), "unnamed field or row");
+            // The same button under another name, or somewhere else.
+            var mark = new NumberMark { Number = 1, Name = "下一步", Place = new Rectangle(10, 10, 60, 20) };
+            Expect(VisualNumberOverlay.IsSame(mark, mark.Place, "下一步") && !VisualNumberOverlay.IsSame(mark, mark.Place, "发送") && !VisualNumberOverlay.IsSame(mark, mark.Place, null)
+                && !VisualNumberOverlay.IsSame(mark, new Rectangle(10, 20, 60, 20), "下一步") && !VisualNumberOverlay.IsUntouched(mark), "changed button");
+            // Numbers of a scan the user has not seen yet.
+            NumberLayer seen = new NumberLayer(), later = new NumberLayer();
+            var click = new PlanStepDto { Tool = "click_number", Value = "2" };
+            Func<NumberLayer, NumberLayer, string> clicked = (now, shown) => {
+                try {
+                    DesktopPlanRunner.RequireSeen(click, now, shown);
+                    return "";
+                } catch (SwitchStopException stop) {
+                    return stop.Status;
+                }
+            };
+            Expect(clicked(seen, seen) == "" && clicked(later, seen) == "numbers_changed" && clicked(later, null) == "numbers_changed", "unseen numbers");
             var frame = Item("工具栏", 0, 0);
             var picked = UiaElementScanner.Pick(new List<UiaElementScanner.Item> { frame, Item("二", 200, 100, page: true), Item("一", 10, 102, page: true), Item("发送", 10, 200, page: true) }, 1);
             Expect(string.Join(",", picked.Select(p => p.Name)) == "一,二", "page: " + string.Join(",", picked.Select(p => p.Name)));
@@ -350,6 +378,9 @@ namespace OrcaVoiceV5 {
             Expect(WeChatComposeBridge.ProbeCore(probe).Title == "张三" && probe.Log == "", "probe did " + probe.Log);
             var f = new FakeDraft();
             Expect(f.Deliver(false) == "ok:已填入，未发送" && f.Log == "backup,focus,paste,restore" && f.Text == "好的，明天见", "fill " + f.Log);
+            foreach (var wrong in new[] { new FakeDraft { TitleAfterPaste = "李四" }, new FakeDraft { TitleAfterPaste = "" }, new FakeDraft { ButtonMoves = true } }) {
+                Expect(wrong.Deliver(false) == "not_sent" && wrong.Log == "backup,focus,paste,restore", "filled into another chat " + wrong.Log);
+            }
             f = new FakeDraft();
             Expect(f.Deliver(true) == "ok:已发送" && f.Log == "backup,focus,paste,restore,send", "send " + f.Log);
         }
@@ -384,12 +415,15 @@ namespace OrcaVoiceV5 {
         private sealed class FakeBrowser : IBrowserFrame {
             internal string Log = "", Bar = "https://example.com/old", Front = "";
             internal bool TabWorks = true, PasteWorks = true;
-            internal string LeaveAfter = "";
+            /// <summary>The cursor leaves the address bar while the key waits for free hands.</summary>
+            internal string LeaveAfter = "", BarLostBefore = "";
 
             private void Do(string what) {
                 Log += (Log.Length > 0 ? "," : "") + what;
                 if (what == LeaveAfter) Front = "other";
             }
+
+            private void Wait(string what) { if (what == BarLostBefore) Bar = null; }
 
             public void RequireFront() { if (Front != "") throw new SwitchStopException("focus_lost", ""); }
             public void NewTab() {
@@ -400,11 +434,17 @@ namespace OrcaVoiceV5 {
             public string AddressText() { return Bar; }
             public void BackupClipboard() { Do("backup"); }
             public void Paste(string text) {
+                Wait("paste");
+                BrowserNavBridge.RequireBar(this, t => t.Length == 0);
                 Do("paste");
                 if (PasteWorks) Bar = text;
             }
             public void RestoreClipboard() { Do("restore"); }
-            public void Confirm() { Do("confirm"); }
+            public void Confirm(string typed) {
+                Wait("confirm");
+                BrowserNavBridge.RequireBar(this, t => BrowserNavBridge.SameAddress(t, typed));
+                Do("confirm");
+            }
             public void Pause(int ms) { }
 
             internal string Go(string text) {
@@ -426,6 +466,10 @@ namespace OrcaVoiceV5 {
             Expect(f.Go("? 示例") == "address_bar" && f.Log == "tab,backup,paste,restore", "unchecked text: " + f.Log);
             f = new FakeBrowser { LeaveAfter = "paste" };
             Expect(f.Go("? 示例") == "focus_lost" && !f.Log.Contains("confirm") && f.Log.EndsWith("restore", StringComparison.Ordinal), "another window: " + f.Log);
+            f = new FakeBrowser { BarLostBefore = "confirm" };
+            Expect(f.Go("? 示例") == "address_bar" && f.Log == "tab,backup,paste,restore", "cursor in the page: " + f.Log);
+            f = new FakeBrowser { BarLostBefore = "paste" };
+            Expect(f.Go("? 示例") == "address_bar" && f.Log == "tab,backup,restore", "cursor in the page before the paste: " + f.Log);
             f = new FakeBrowser { LeaveAfter = "tab" };
             Expect(f.Go("? 示例") == "focus_lost" && !f.Log.Contains("confirm"), "another window: " + f.Log);
         }
@@ -438,6 +482,67 @@ namespace OrcaVoiceV5 {
             Expect(BrowserNavBridge.OneLine(" a\nb\t") == "a b", "one line");
             Expect(BrowserNavBridge.SameAddress("example.com", "https://example.com/") && !BrowserNavBridge.SameAddress("example.com/x", "https://example.com/")
                 && !BrowserNavBridge.SameAddress("", "https://") && !BrowserNavBridge.SameAddress("? 示例", "? 示例二"), "same address");
+        }
+
+        private const BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Instance;
+
+        private static T Field<T>(object owner, string name) { return (T)owner.GetType().GetField(name, Hidden).GetValue(owner); }
+
+        private static void Call(object owner, string method, params object[] args) { owner.GetType().GetMethod(method, Hidden).Invoke(owner, args); }
+
+        /// <summary>Calls everything that talks to the core while it is away, with made-up keys and messages, and reads the log.</summary>
+        private static void NothingLeaks() {
+            const string secret = "FAKE-SECRET-";
+            string before = Environment.GetEnvironmentVariable("ORCAVOICE_HOME");
+            string home = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "orcavoice-selftest-" + Guid.NewGuid().ToString("N"));
+            try {
+                Environment.SetEnvironmentVariable("ORCAVOICE_HOME", home);
+                var ipc = new CoreIpcClient("");
+                int calls = 0;
+                foreach (var m in typeof(CoreIpcClient).GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly).Where(m => m.Name.StartsWith("Send", StringComparison.Ordinal))) {
+                    // The name of a plain command is what the log is for.
+                    if (m.Name == "SendCommand") continue;
+                    var args = m.GetParameters().Select(p => p.ParameterType == typeof(string) ? secret + p.Name
+                        : p.ParameterType == typeof(AsrSettings) ? new AsrSettings { ApiKey = secret + "asr", BaseUrl = secret + "url", Model = secret + "model" }
+                        : p.ParameterType == typeof(OrcaBridgeResult) ? new OrcaBridgeResult { Detail = secret + "detail" }
+                        : p.ParameterType.IsValueType ? Activator.CreateInstance(p.ParameterType) : null).ToArray();
+                    object sent = m.Invoke(ipc, args);
+                    Expect(!(sent is bool) || !(bool)sent, m.Name + " claims to have sent");
+                    calls++;
+                }
+                Expect(calls > 20, "only " + calls + " messages tried");
+                Call(ipc, "DispatchLine", "{\"event\":\"state\",\"pending_prompt\":" + secret + "}");
+
+                var settings = new SettingsWindow(ipc) { AllowRealClose = true };
+                Call(settings, "SetEngineMode", true);
+                Field<System.Windows.Controls.TextBox>(settings, "_urlBox").Text = "https://example.com/v1";
+                Field<System.Windows.Controls.ComboBox>(settings, "_modelCombo").Text = "example";
+                var key = Field<System.Windows.Controls.PasswordBox>(settings, "_keyBox");
+                var asrKey = Field<System.Windows.Controls.PasswordBox>(settings, "_asrKeyBox");
+                key.Password = secret + "llm";
+                asrKey.Password = secret + "asr";
+                foreach (var save in new[] {
+                    new[] { "SaveCloudSettings", "_cloudStatusBlock" }, new[] { "SaveHotkeySetting", "_hotkeyStatusBlock" }, new[] { "SaveContinuousListenSetting", "_continuousStatusBlock" }
+                }) {
+                    Call(settings, save[0]);
+                    string said = Field<System.Windows.Controls.TextBlock>(settings, save[1]).Text;
+                    Expect(said.StartsWith("保存失败", StringComparison.Ordinal), save[0] + " said " + said);
+                }
+                Expect(key.Password == secret + "llm" && asrKey.Password == secret + "asr", "typed keys were thrown away");
+                settings.Close();
+
+                var bubble = new BubbleWindow(ipc, null);
+                bubble.ApplyState(new StateDto { State = "preview_wechat_draft", Epoch = 1, WechatRecipient = secret + "name", PendingPrompt = secret + "draft" });
+                foreach (string action in new[] { "send", "fill", "redo" }) Call(bubble, "RunDraftAction", action);
+                bubble.Close();
+
+                string log = string.Concat(System.IO.Directory.GetFiles(System.IO.Path.Combine(home, "logs")).Select(f => System.IO.File.ReadAllText(f)));
+                Expect(log.Contains("not sent: update_settings") && log.Contains("not sent: draft_action") && log.Contains("not sent: test_cloud_connection"), "commands are not named");
+                Expect(!log.Contains(secret) && !log.Contains("{"), "content in the log: " + log.Split('\n').FirstOrDefault(l => l.Contains(secret) || l.Contains("{")));
+            } finally {
+                Environment.SetEnvironmentVariable("ORCAVOICE_HOME", before);
+                if (System.IO.Directory.Exists(home)) System.IO.Directory.Delete(home, true);
+            }
         }
 
         private static void PlanIsParsed() {

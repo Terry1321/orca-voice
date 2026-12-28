@@ -621,18 +621,7 @@ fn ce_v62_gate_a_r1_p1_2_confirm_send_blocks_all_negations_and_questions() {
         "发出去",
     ];
 
-    let allowed_phrases = [
-        "确认发送",
-        "确定发送",
-        "确认回复",
-        "确定回复",
-        "确认提交",
-        "好的确认发送",
-        "好确认发送",
-        "请确认发送",
-        "直接确认发送",
-        "确认发送吧",
-    ];
+    let allowed_phrases = ["确认发送", "好的确认发送", "好确认发送", "请确认发送", "直接确认发送"];
 
     for st in &["preview_confirm", "confirming_needs_you_reply"] {
         for bad in &blocked_phrases {

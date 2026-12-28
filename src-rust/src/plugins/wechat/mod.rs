@@ -156,7 +156,7 @@ fn chat_direction(body: &str) -> Option<&'static str> {
 /// The card that shows a message before it goes out. Nothing else is understood there.
 fn on_draft_card(said: &Said) -> Verdict {
     let body = said.body.as_str();
-    if is_clean_affirmative_confirm_send(&said.raw) && said.norm.contains("确认发送") {
+    if is_clean_affirmative_confirm_send(&said.raw) {
         return ToolCall::new("wechat_send_draft").into();
     }
     if FILL.contains(&body) {

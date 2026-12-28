@@ -440,7 +440,9 @@ namespace OrcaVoiceV5 {
             }
             _nyConfSendBtn.IsEnabled = false;
             _nyConfSendAmberBtn.IsEnabled = false;
-            if (_ipc != null) _ipc.SendConfirmNeedsYouReply(body, _current.Epoch);
+            if (_ipc != null && _ipc.SendConfirmNeedsYouReply(body, _current.Epoch)) return;
+            _nyConfSendBtn.IsEnabled = _nyConfSendAmberBtn.IsEnabled = true;
+            BubbleUiHelpers.SetCaptionBarDefault(_nyConfCaptionBar, CoreGone);
         }
 
         private void TriggerConfirmSend() {
@@ -453,7 +455,9 @@ namespace OrcaVoiceV5 {
             }
             _previewSendBtn.IsEnabled = false;
             _previewSendAmberBtn.IsEnabled = false;
-            if (_ipc != null) _ipc.SendConfirmSend(body, _current.Epoch);
+            if (_ipc != null && _ipc.SendConfirmSend(body, _current.Epoch)) return;
+            _previewSendBtn.IsEnabled = _previewSendAmberBtn.IsEnabled = true;
+            BubbleUiHelpers.SetCaptionBarDefault(_previewCaptionBar, CoreGone);
         }
 
         private void OnCloseClicked(string reason) {

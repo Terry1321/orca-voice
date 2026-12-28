@@ -24,7 +24,7 @@ pub struct Question {
 /// Tools a model may propose here. Sending and filling are left out: it can only open their preview.
 pub fn offered<'a>(registry: &'a Registry, state: &str) -> Vec<&'a ToolSpec> {
     let mut specs: Vec<&ToolSpec> = registry.specs().filter(|s| s.states.contains(&state)).collect();
-    specs.retain(|s| s.risk == RiskTier::L0Reversible || s.opens_confirmation());
+    specs.retain(|s| !s.by_user_only && (s.risk == RiskTier::L0Reversible || s.opens_confirmation()));
     specs
 }
 

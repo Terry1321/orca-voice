@@ -8,6 +8,14 @@ use std::time::{Duration, Instant};
 
 /// After a lone 「别」 a sentence that starts within this time does nothing.
 const NEGATION_HOLD: Duration = Duration::from_millis(1500);
+/// Said on a card that can send, these take the message back until the user asks for it twice.
+const TAKE_BACK: &[&str] = &[
+    "不", "别", "没", "甭", "勿", "莫", "免", "停", "等", "慢", "先", "无需", "无须", "拒绝", "禁止", "算了", "撤回", "取消",
+    "稍后", "待会", "晚点", "以后", "明天", "回头", "忘了",
+];
+/// Said on their own before 「确认发送」 they are no reason to doubt it.
+const AGREE: &[&str] = &["好", "好的", "好了", "嗯", "行", "对", "可以"];
+const SAY_AGAIN: &str = "刚才的话不像是要发，没有发送。要发请再说一次「确认发送」";
 const JOINERS: &[&str] = &["然后再", "然后", "接着", "之后", "再"];
 /// Where a second step may begin without a joining word.
 const SECOND_STARTS: &[&str] = &["打开第", "第", "点"];
@@ -30,6 +38,9 @@ pub enum Decision {
 pub struct HostCore {
     pub registry: Registry,
     hold_until: Option<Instant>,
+    /// The user took the message on this card back, or said something nobody understood just before.
+    taken_back: bool,
+    doubt_until: Option<Instant>,
 }
 
 /// Where an allowed plan goes.
@@ -51,7 +62,18 @@ pub fn is_lone_negation(text: &str) -> bool {
 
 impl HostCore {
     pub fn new(registry: Registry) -> Self {
-        Self { registry, hold_until: None }
+        Self { registry, hold_until: None, taken_back: false, doubt_until: None }
+    }
+
+    /// Another message is on the card now; what was said about the last one no longer counts.
+    pub fn new_card(&mut self) {
+        self.taken_back = false;
+        self.doubt_until = None;
+    }
+
+    /// A sound too short to be read came right before the sentence that is decided next.
+    pub fn after_sound(&mut self, started: Instant) {
+        self.doubt_until = Some(started);
     }
 
     /// One complete sentence. `template` names the phrase of the user's own recording that sounds like
@@ -69,6 +91,18 @@ impl HostCore {
             self.hold_until = Some(ended + NEGATION_HOLD);
         }
         let verdict = self.understand(text, ctx);
+        if matches!(&verdict, Verdict::Do(plan) if self.risk(plan) == RiskTier::L2ExternalSend) {
+            let doubted = self.doubt_until.take().is_some_and(|t| started <= t);
+            if std::mem::take(&mut self.taken_back) || doubted || held {
+                return Decision::Hint(SAY_AGAIN.to_string());
+            }
+        } else if self.can_send(ctx.state) {
+            let norm = normalize(text);
+            self.taken_back |= TAKE_BACK.iter().any(|w| norm.contains(w));
+            if matches!(verdict, Verdict::NotMine | Verdict::Unclear) && !AGREE.contains(&norm.as_str()) {
+                self.doubt_until = Some(ended + NEGATION_HOLD);
+            }
+        }
         if held && !matches!(verdict, Verdict::Reply(_)) {
             return Decision::Refused("after_negation".to_string());
         }
@@ -135,6 +169,15 @@ impl HostCore {
             better @ (Verdict::Do(_) | Verdict::Reply(_)) => better,
             _ => verdict,
         }
+    }
+
+    /// True for a decision that sends a message out of this computer.
+    pub fn sends(&self, decision: &Decision) -> bool {
+        matches!(decision, Decision::Run { plan, .. } if self.risk(plan) == RiskTier::L2ExternalSend)
+    }
+
+    fn can_send(&self, state: &str) -> bool {
+        self.registry.specs().any(|t| t.risk == RiskTier::L2ExternalSend && t.states.contains(&state))
     }
 
     fn risk(&self, plan: &ActionPlan) -> RiskTier {

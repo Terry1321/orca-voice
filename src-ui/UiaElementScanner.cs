@@ -9,7 +9,8 @@ using System.Windows.Automation;
 namespace OrcaVoiceV5 {
     /// <summary>
     /// v7.0: numbers up to 30 things that can be clicked in the window in front, read through UI Automation.
-    /// Buttons that send, pay or delete never get a number. Names are looked at but never logged.
+    /// Buttons that send, publish, agree, pay or delete never get a number, nor does a button without a
+    /// name. Names are looked at but never logged.
     /// </summary>
     internal static class UiaElementScanner {
         internal const int MaxMarks = 30;
@@ -19,6 +20,15 @@ namespace OrcaVoiceV5 {
             "发送", "提交", "支付", "付款", "下单", "购买", "删除", "转账", "注销", "清空", "卸载",
             "send", "submit", "pay", "buy", "purchase", "delete", "remove", "checkout", "uninstall"
         };
+        /// <summary>Also ordinary words of a headline, so on links and rows they count in short names only.</summary>
+        private static readonly string[] Committing = {
+            "发布", "发表", "确定", "确认", "同意", "批准", "通过", "移除", "清除", "退出", "解散", "结算", "转发", "回复", "合并", "部署",
+            "授权", "允许", "接受", "充值", "提现", "重置", "拉黑", "是", "好",
+            "post", "publish", "ok", "confirm", "merge", "deploy", "approve", "order", "accept", "agree", "allow", "authorize", "reply",
+            "forward", "share", "clear", "reset", "transfer", "withdraw", "logout", "signout", "yes"
+        };
+        private static readonly string[] CommittingPairs = { "log out", "sign out", "log off", "place order", "check out" };
+        private const int ShortName = 12;
         private static readonly string[] WindowButtons = { "关闭", "最小化", "最大化", "还原", "close", "minimize", "maximize", "restore" };
         private static readonly ControlType[] Clickable = {
             ControlType.TabItem, ControlType.Button, ControlType.Hyperlink, ControlType.ListItem, ControlType.MenuItem, ControlType.Edit
@@ -28,7 +38,7 @@ namespace OrcaVoiceV5 {
         internal sealed class Item {
             internal Rectangle Place;
             internal string Name = "";
-            internal bool InPage, IsEdit;
+            internal bool InPage, IsEdit, IsButton, IsLink;
             internal AutomationElement Element;
         }
 
@@ -47,7 +57,7 @@ namespace OrcaVoiceV5 {
             if (picked.Count == 0) throw new SwitchStopException("no_elements", "这个软件没有提供可编号的按钮");
             return new NumberLayer {
                 Window = window, Rect = rect, Scale = scale,
-                Marks = picked.Select((p, i) => new NumberMark { Number = i + 1, Place = p.Place, Element = p.Element }).ToList()
+                Marks = picked.Select((p, i) => new NumberMark { Number = i + 1, Place = p.Place, Name = p.Name, Element = p.Element }).ToList()
             };
         }
 
@@ -83,7 +93,8 @@ namespace OrcaVoiceV5 {
                 if (!place.IsEmpty && !bounds.IntersectsWith(place)) continue;
                 bool page = inPage || type == ControlType.Document;
                 if (Array.IndexOf(Clickable, type) >= 0 && e.Cached.IsEnabled && !e.Cached.IsOffscreen && Fits(place, bounds, scale)) {
-                    lock (found) found.Add(new Item { Place = place, Name = e.Cached.Name ?? "", InPage = page, IsEdit = type == ControlType.Edit, Element = e });
+                    lock (found) found.Add(new Item { Place = place, Name = e.Cached.Name ?? "", InPage = page, IsEdit = type == ControlType.Edit,
+                        IsButton = type == ControlType.Button || type == ControlType.MenuItem, IsLink = type == ControlType.Hyperlink, Element = e });
                 }
                 Visit(e, page, depth + 1, bounds, scale, found, clock);
             }
@@ -95,17 +106,35 @@ namespace OrcaVoiceV5 {
                 && (double)place.Width * place.Height <= 0.6 * bounds.Width * bounds.Height;
         }
 
+        private static readonly char[] Separators = { ' ', '-', '_', '.', ',', ':', '(', ')', '/', '&', '!', '?', '\u00A0', '\n', '\r', '\t', '…', '+' };
+
         internal static bool IsDangerous(string name) {
             string n = (name ?? "").Trim().ToLowerInvariant();
             if (Array.IndexOf(WindowButtons, n) >= 0) return true;
             // Latin words must stand alone: 「Display」 is not 「pay」.
-            var words = n.Split(new[] { ' ', '-', '_', '.', ',', ':', '(', ')', '/', '&', '!' }, StringSplitOptions.RemoveEmptyEntries);
-            return Dangerous.Any(d => d[0] < 128 ? words.Contains(d) : n.Contains(d));
+            var words = n.Split(Separators, StringSplitOptions.RemoveEmptyEntries);
+            return Names(Dangerous, n, words);
+        }
+
+        private static bool Names(string[] list, string name, string[] words) {
+            return list.Any(d => d[0] < 128 ? words.Contains(d) : d.Length == 1 ? name == d : name.Contains(d));
+        }
+
+        /// <summary>A click on it can be taken back, as far as its name tells.</summary>
+        internal static bool MayClick(Item item) {
+            string n = (item.Name ?? "").Trim().ToLowerInvariant();
+            // Nobody can tell what an unnamed button does.
+            if (n.Length == 0) return !item.IsButton && !item.IsLink;
+            if (IsDangerous(n)) return false;
+            var words = n.Split(Separators, StringSplitOptions.RemoveEmptyEntries);
+            bool isShort = n.Length <= ShortName || n[0] < 128 && words.Length <= 3;
+            if (item.IsEdit || !item.IsButton && !isShort) return true;
+            return !Names(Committing, n, words) && !CommittingPairs.Any((" " + string.Join(" ", words) + " ").Contains);
         }
 
         /// <summary>A web page wins over the frame around it. Of two things at one place the smaller one stays.</summary>
         internal static List<Item> Pick(List<Item> found, double scale) {
-            var usable = found.Where(f => !IsDangerous(f.Name)).ToList();
+            var usable = found.Where(MayClick).ToList();
             if (usable.Any(f => f.InPage)) usable = usable.Where(f => f.InPage).ToList();
             var kept = new List<Item>();
             foreach (var f in usable.OrderBy(f => (double)f.Place.Width * f.Place.Height)) {
@@ -127,10 +156,11 @@ namespace OrcaVoiceV5 {
             var mark = shown.Find(number);
             if (mark == null) throw new SwitchStopException("no_such_number", "没有编号 " + number);
             Action check = () => {
+                // Last of all the window, because asking the element takes a moment.
+                if (!VisualNumberOverlay.IsUntouched(mark)) throw new SwitchStopException("page_changed", "页面变了，请重新说「显示编号」");
                 if (!shown.WindowUnchanged()) throw new SwitchStopException("window_moved", "窗口变了，请重新说「显示编号」");
             };
             check();
-            if (!VisualNumberOverlay.StillThere(mark)) throw new SwitchStopException("page_changed", "页面变了，请重新说「显示编号」");
             NativeInput.ClickAt(shown.Window, mark.Place.X + mark.Place.Width / 2, mark.Place.Y + mark.Place.Height / 2, step, check);
             step.Finish("ok", "已点击 " + number);
         }

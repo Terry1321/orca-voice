@@ -623,7 +623,8 @@ namespace OrcaVoiceV5 {
                     DispatchDesktop(ev, dict);
                 }
             } catch (Exception ex) {
-                UiLogger.Error("IPC", "DispatchLine parse failed", ex);
+                // The message of a JSON error quotes the line itself.
+                UiLogger.Warn("IPC", "DispatchLine failed: " + ex.GetType().Name);
             }
         }
 
@@ -722,11 +723,11 @@ namespace OrcaVoiceV5 {
         }
 
         public void SendHello() {
-            SendRaw(_json.Serialize(new Dictionary<string, object> {
+            SendRaw(new Dictionary<string, object> {
                 { "cmd", "hello" },
                 { "protocol_version", ExpectedProtocolVersion },
                 { "client", "OrcaVoice-UI-7.0.0" }
-            }));
+            });
         }
 
         public void SendGetCmdEnrollStatus() { SendCommand("get_cmd_enroll_status"); }
@@ -735,100 +736,101 @@ namespace OrcaVoiceV5 {
         public void SendCancelCmdEnroll() { SendCommand("cancel_cmd_enroll"); }
 
         public void SendStartCmdEnroll(string slug) {
-            SendRaw(_json.Serialize(new Dictionary<string, object> {
+            SendRaw(new Dictionary<string, object> {
                 { "cmd", "start_cmd_enroll" },
                 { "slug", slug ?? "" }
-            }));
+            });
         }
 
         public void SendClearCmdEnroll(string slug) {
-            SendRaw(_json.Serialize(new Dictionary<string, object> {
+            SendRaw(new Dictionary<string, object> {
                 { "cmd", "clear_cmd_enroll" },
                 { "slug", slug ?? "" }
-            }));
+            });
         }
 
         public void SendCommand(string cmdName) {
-            SendRaw(_json.Serialize(new Dictionary<string, object> { { "cmd", cmdName } }));
+            SendRaw(new Dictionary<string, object> { { "cmd", cmdName } });
         }
 
         public void SendWetypeProbeResult(ulong epoch, string status, string reason) {
-            SendRaw(_json.Serialize(new Dictionary<string, object> {
+            SendRaw(new Dictionary<string, object> {
                 { "cmd", "wetype_probe_result" },
                 { "epoch", epoch },
                 { "status", status ?? "failed" },
                 { "reason", reason ?? "" }
-            }));
+            });
         }
 
         public void SendUpdateDraftText(string text, ulong epoch) {
-            SendRaw(_json.Serialize(new Dictionary<string, object> {
+            SendRaw(new Dictionary<string, object> {
                 { "cmd", "update_draft_text" },
                 { "text", text ?? "" },
                 { "epoch", epoch }
-            }));
+            });
         }
 
         public void SendHotkeyStatus(string mode, bool registered, string error) {
-            SendRaw(_json.Serialize(new Dictionary<string, object> {
+            SendRaw(new Dictionary<string, object> {
                 { "cmd", "hotkey_status" },
                 { "mode", mode ?? "" },
                 { "registered", registered },
                 { "error", error ?? "" }
-            }));
+            });
         }
 
         public void SendWetypePartial(string text, ulong epoch) {
-            SendRaw(_json.Serialize(new Dictionary<string, object> {
+            SendRaw(new Dictionary<string, object> {
                 { "cmd", "wetype_partial" },
                 { "text", text ?? "" },
                 { "epoch", epoch }
-            }));
+            });
         }
 
         public void SendWetypeProgress(int len, ulong epoch) {
-            SendRaw(_json.Serialize(new Dictionary<string, object> {
+            SendRaw(new Dictionary<string, object> {
                 { "cmd", "wetype_progress" },
                 { "len", len },
                 { "epoch", epoch }
-            }));
+            });
         }
 
         public void SendWetypeFinal(string text, ulong epoch) {
-            SendRaw(_json.Serialize(new Dictionary<string, object> {
+            SendRaw(new Dictionary<string, object> {
                 { "cmd", "wetype_final" },
                 { "text", text ?? "" },
                 { "epoch", epoch }
-            }));
+            });
         }
 
         public void SendManualFinishListening(ulong epoch) {
-            SendRaw(_json.Serialize(new Dictionary<string, object> {
+            SendRaw(new Dictionary<string, object> {
                 { "cmd", "manual_finish_listening" },
                 { "epoch", epoch }
-            }));
+            });
         }
 
-        public void SendConfirmSend(string text, ulong epoch) {
-            SendRaw(_json.Serialize(new Dictionary<string, object> {
+        /// <summary>False when the core is not connected and nothing was sent.</summary>
+        public bool SendConfirmSend(string text, ulong epoch) {
+            return SendRaw(new Dictionary<string, object> {
                 { "cmd", "confirm_send" },
                 { "text", text ?? "" },
                 { "epoch", epoch }
-            }));
+            });
         }
 
         public void SendSelectBot(int index) {
-            SendRaw(_json.Serialize(new Dictionary<string, object> {
+            SendRaw(new Dictionary<string, object> {
                 { "cmd", "select_bot" },
                 { "index", index }
-            }));
+            });
         }
 
         public void SendOpenBotWindow(int index) {
-            SendRaw(_json.Serialize(new Dictionary<string, object> {
+            SendRaw(new Dictionary<string, object> {
                 { "cmd", "open_bot_window" },
                 { "index", index }
-            }));
+            });
         }
 
         public void SendOpenActiveBotWindow() {
@@ -836,18 +838,18 @@ namespace OrcaVoiceV5 {
         }
 
         public void SendScrollOrcaPage(string direction) {
-            SendRaw(_json.Serialize(new Dictionary<string, object> {
+            SendRaw(new Dictionary<string, object> {
                 { "cmd", "scroll_orca_page" },
                 { "direction", direction ?? "down" }
-            }));
+            });
         }
 
         public void SendAppBarAction(string action) {
-            SendRaw(_json.Serialize(new Dictionary<string, object> { { "cmd", "app_bar_action" }, { "action", action } }));
+            SendRaw(new Dictionary<string, object> { { "cmd", "app_bar_action" }, { "action", action } });
         }
 
         public void SendOrcaActionResult(ulong epoch, string action, bool ok, string status, string botName, string detail) {
-            SendRaw(_json.Serialize(new Dictionary<string, object> {
+            SendRaw(new Dictionary<string, object> {
                 { "cmd", "orca_action_result" },
                 { "epoch", epoch },
                 { "action", action ?? "" },
@@ -855,32 +857,34 @@ namespace OrcaVoiceV5 {
                 { "status", status ?? "failed" },
                 { "bot_name", botName ?? "" },
                 { "detail", detail ?? "" }
-            }));
+            });
         }
 
         public void SendSelectNeedsYouOption(int index) {
-            SendRaw(_json.Serialize(new Dictionary<string, object> {
+            SendRaw(new Dictionary<string, object> {
                 { "cmd", "select_needs_you_option" },
                 { "index", index }
-            }));
+            });
         }
 
-        public void SendConfirmNeedsYouReply(string text, ulong epoch) {
-            SendRaw(_json.Serialize(new Dictionary<string, object> {
+        /// <summary>False when the core is not connected and nothing was sent.</summary>
+        public bool SendConfirmNeedsYouReply(string text, ulong epoch) {
+            return SendRaw(new Dictionary<string, object> {
                 { "cmd", "confirm_needs_you_reply" },
                 { "text", text ?? "" },
                 { "epoch", epoch }
-            }));
+            });
         }
 
         public void SendSettingsVisibility(bool visible) {
-            SendRaw(_json.Serialize(new Dictionary<string, object> {
+            SendRaw(new Dictionary<string, object> {
                 { "cmd", "settings_visibility" },
                 { "visible", visible }
-            }));
+            });
         }
 
-        public void SendUpdateSettings(
+        /// <summary>False when the core is not connected and nothing was sent.</summary>
+        public bool SendUpdateSettings(
             string routerBackend,
             string wireApi,
             string baseUrl,
@@ -913,10 +917,11 @@ namespace OrcaVoiceV5 {
                 d["asr_cloud_model"] = asr.Model;
                 if (asr.ApiKey != null) d["asr_api_key"] = asr.ApiKey;
             }
-            SendRaw(_json.Serialize(d));
+            return SendRaw(d);
         }
 
-        public void SendFetchCloudModels(string baseUrl, string apiKeyOrNull) {
+        /// <summary>False when the core is not connected and nothing was sent.</summary>
+        public bool SendFetchCloudModels(string baseUrl, string apiKeyOrNull) {
             var d = new Dictionary<string, object> {
                 { "cmd", "fetch_cloud_models" },
                 { "base_url", baseUrl ?? "" }
@@ -924,10 +929,11 @@ namespace OrcaVoiceV5 {
             if (!string.IsNullOrWhiteSpace(apiKeyOrNull)) {
                 d["api_key"] = apiKeyOrNull;
             }
-            SendRaw(_json.Serialize(d));
+            return SendRaw(d);
         }
 
-        public void SendTestCloudConnection(
+        /// <summary>False when the core is not connected and nothing was sent.</summary>
+        public bool SendTestCloudConnection(
             string baseUrl,
             string wireApi,
             string model,
@@ -943,21 +949,27 @@ namespace OrcaVoiceV5 {
             if (!string.IsNullOrWhiteSpace(apiKeyOrNull)) {
                 d["api_key"] = apiKeyOrNull;
             }
-            SendRaw(_json.Serialize(d));
+            return SendRaw(d);
         }
 
-        private void SendRaw(string jsonLine) {
+        /// <summary>
+        /// The only way out. Messages hold API keys and the text of private messages, so a log line may name
+        /// the command and nothing else.
+        /// </summary>
+        private bool SendRaw(Dictionary<string, object> message) {
+            string cmd = Convert.ToString(message["cmd"]), problem = "not connected";
             lock (_writeLock) {
                 try {
                     if (_writer != null) {
-                        _writer.WriteLine(jsonLine);
-                    } else {
-                        UiLogger.Warn("IPC", "SendRaw skipped (not connected): " + jsonLine);
+                        _writer.WriteLine(_json.Serialize(message));
+                        return true;
                     }
                 } catch (Exception ex) {
-                    UiLogger.Warn("IPC", "SendRaw failed: " + ex.Message);
+                    problem = ex.GetType().Name;
                 }
             }
+            UiLogger.Warn("IPC", "not sent: " + cmd + " (" + problem + ")");
+            return false;
         }
 
         public void Dispose() {

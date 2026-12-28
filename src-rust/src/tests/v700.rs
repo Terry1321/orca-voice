@@ -1,6 +1,7 @@
 //! Acceptance tests of docs/V70_RUST_ARCHITECTURE_BLUEPRINT.md §十 (A1..A7).
 use super::support::Desk;
-use crate::asr::{cloud, cloud_or, AsrMode, AsrOutput, CLOUD_DEADLINE};
+use crate::asr::{cloud, cloud_or, AsrMode, AsrOutput, CLOUD_DEADLINE, MAX_CLOUD_REQUESTS};
+use crate::cloud_api::{winhttp_send, HttpBody};
 use crate::config::AppConfig;
 use crate::daemon::voice::{hotwords, is_superseded};
 use crate::eval::default_eval_bots;
@@ -108,13 +109,17 @@ fn a2_the_confirm_key_is_for_the_address_bar_only() {
     // Every key press goes through the check that a browser is in front, made right before the input.
     let browser = file("BrowserNavBridge.cs");
     assert_eq!(browser.matches("NativeInput.Chord(").count(), 1);
-    assert!(browser.contains("NativeInput.Chord(keys, RequireFront);"));
+    assert!(browser.contains("NativeInput.Chord(keys, mayPress);"));
+    assert!(browser.contains("Press(() => RequireBar(this, t => SameAddress(t, typed)), Enter);"));
+    assert!(browser.contains("Press(() => RequireBar(this, t => t.Length == 0), NativeInput.Ctrl, 'V');"));
+    let guard = &browser[browser.find("static void RequireBar(").expect("guard")..];
+    assert!(guard.find("f.AddressText()") < guard.find("f.RequireFront();"));
     assert!(browser.contains("Browsers = { \"chrome\", \"msedge\" }"));
     assert!(browser.contains("Array.IndexOf(Browsers, AppWindowBridge.ProcessOf(AppWindowBridge.Foreground())) < 0"));
-    assert_eq!(browser.matches("Press(Enter)").count(), 1);
-    assert_eq!(browser.matches("f.Confirm();").count(), 1);
+    assert_eq!(browser.matches(", Enter)").count(), 1);
+    assert_eq!(browser.matches("f.Confirm(typed);").count(), 1);
     let at = |code: &str, what: &str| code.find(what).unwrap_or_else(|| panic!("{what}"));
-    assert!(at(browser, "SameAddress(t, typed)") < at(browser, "f.Confirm();"));
+    assert!(at(browser, "SameAddress(t, typed)") < at(browser, "f.Confirm(typed);"));
 
     // One place sends in WeChat, after the title and the button were checked again on the last picture.
     for name in ["WeChatComposeBridge.cs", "WeChatListScanner.cs"] {
@@ -125,8 +130,193 @@ fn a2_the_confirm_key_is_for_the_address_bar_only() {
     let shipped = ui.iter().filter(|(name, _)| !name.ends_with("SelfTest.cs"));
     assert_eq!(shipped.map(|(_, code)| code.matches(".ClickSend(").count()).sum::<usize>(), 1);
     let compose = file("WeChatComposeBridge.cs");
-    let order = ["if (!send) return", "var last = RequireSameChat(", "if (!chat.HasText(last))", "chat.ClickSend(last);"];
+    let order = ["chat.PasteDraft(text);", "var last = RequireSameChat(", "if (!send) return", "if (!chat.HasText(last))", "chat.ClickSend(last);"];
     assert!(order.windows(2).all(|w| at(compose, w[0]) < at(compose, w[1])));
+}
+
+/// Gate A R1 P1-1: whatever stands before 「确认发送」 and is not on the short list of openers.
+#[test]
+fn only_a_plain_confirmation_sends() {
+    let desk = desk();
+    let send_cards = [DRAFT, "preview_confirm", "confirming_needs_you_reply"];
+    let refused = [
+        "无需", "无须", "免", "甭", "勿", "莫", "拒绝", "停止", "禁止", "谁", "何时", "怎样", "为何", "谁来", "稍后", "等下",
+        "待会", "晚点", "明天", "以后", "撤回", "停", "忘了", "哪能", "难道", "核实", "个人", "不", "先别", "行不行", "好吗", "他说", "哪", "再",
+    ];
+    for state in send_cards {
+        for before in refused {
+            for text in [format!("{before}确认发送"), format!("{before}，确认发送。"), format!("好的{before}确认发送")] {
+                assert_eq!(desk.command_or(&text, Some("确认发送"), state), None, "{text} @ {state}");
+            }
+        }
+        for after in ["吗", "么", "嘛", "吧", "呢", "了", "前", "？", "?", "之前改一下", "但是等一下", "还是算了", "给谁", "失败"] {
+            let text = format!("确认发送{after}");
+            // 「…还是算了」 may close the card.
+            let got = desk.command_or(&text, Some("确认发送"), state);
+            assert!(got.as_deref().is_none_or(|c| c == "关闭"), "{text} @ {state}: {got:?}");
+        }
+        for text in ["确定发送", "确认回复", "确认提交", "发送", "确认", "确认确认发送", "确认发送确认发送"] {
+            assert_eq!(desk.command_or(text, Some("确认发送"), state), None, "{text} @ {state}");
+        }
+        for before in ["", "好", "好的", "嗯", "行", "请", "那", "直接"] {
+            for text in [format!("{before}确认发送"), format!("{before}，确认发送。")] {
+                assert_eq!(desk.command(&text, state).as_deref(), Some("确认发送"), "{text} @ {state}");
+            }
+        }
+    }
+}
+
+/// Gate A R1 P2-1: a message that was taken back needs a second, separate confirmation.
+#[test]
+fn a_message_taken_back_is_not_sent_by_the_next_word() {
+    let desk = desk();
+    let start = Instant::now();
+    let at = |secs: f32| start + Duration::from_secs_f32(secs);
+    for state in [DRAFT, "preview_confirm", "confirming_needs_you_reply"] {
+        let ctx = desk.ctx(state);
+        let mut host = HostCore::new(registry());
+        let mut say = |host: &mut HostCore, text: &str, from: f32| {
+            let decision = host.decide(text, at(from), at(from + 0.8), &ctx, || None);
+            host.sends(&decision)
+        };
+        assert!(say(&mut host, "确认发送", 0.0), "{state}");
+        for word in ["不要发送", "先别发送", "等一下", "停", "别", "算了", "等等", "稍后再说", "无需"] {
+            for pause in [1.0, 2.0, 30.0] {
+                host.new_card();
+                assert!(!say(&mut host, word, 0.0));
+                assert!(!say(&mut host, "确认发送", 0.8 + pause), "{word}, {pause} s later, {state}");
+                assert!(say(&mut host, "确认发送", 3.0 + pause), "asked for twice after {word}, {state}");
+            }
+        }
+        for yes in ["好的", "嗯", "行。"] {
+            host.new_card();
+            assert!(!say(&mut host, yes, 0.0) && say(&mut host, "确认发送", 1.0), "{yes}, {state}");
+        }
+        // Anything that was not understood counts for a moment only.
+        host.new_card();
+        assert!(!say(&mut host, "今天天气真好", 0.0) && !say(&mut host, "确认发送", 1.0), "{state}");
+        host.new_card();
+        assert!(!say(&mut host, "今天天气真好", 0.0) && say(&mut host, "确认发送", 4.0), "{state}");
+        // The next message starts afresh.
+        assert!(!say(&mut host, "等一下", 5.0));
+        host.new_card();
+        assert!(say(&mut host, "确认发送", 9.0), "{state}");
+    }
+}
+
+/// Gate A R1 P2-3: a number is clicked only after the user has seen and said it.
+#[test]
+fn numbers_are_for_the_user_alone() {
+    let (registry, desk) = (registry(), desk());
+    let click = || ToolCall::new("click_number").with("number", 2);
+    let scroll = || ToolCall::new("scroll_region").with("pane", "main").with("direction", "down");
+    for state in [BROWSER, SCREEN] {
+        assert!(matches!(PolicyGate::check(&registry, click().into(), Source::Rules, state), Gate::Run(_)));
+        for source in [Source::Cloud, Source::Template] {
+            assert!(matches!(PolicyGate::check(&registry, click().into(), source, state), Gate::Refuse(_)));
+        }
+        assert!(offered(&registry, state).iter().all(|t| t.name != "click_number"));
+        for first in [scroll(), ToolCall::new("focus_app").with("app", "browser")] {
+            let both = plan(&[first, click()]);
+            assert!(matches!(PolicyGate::check(&registry, both, Source::Rules, state), Gate::Refuse(_)));
+        }
+        for text in ["往下滚然后点二", "往下滚，点二。", "显示编号然后点二"] {
+            assert!(!desk.command(text, state).is_some_and(|c| c.contains("click_number")), "{text} @ {state}");
+        }
+    }
+}
+
+/// Gate A R1 P2-6 and P1-2: no log line may hold what was said, typed or sent.
+#[test]
+fn logs_hold_no_words_of_the_user() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut lines = 0;
+    for (path, text) in sources(&src, &["rs"]) {
+        if path.components().any(|c| ["tests", "eval"].iter().any(|d| c.as_os_str() == *d)) {
+            continue;
+        }
+        let code = code_of(&text);
+        for call in code.split("log_event(").skip(1) {
+            let call = call.split(");").next().unwrap_or("");
+            lines += 1;
+            for field in ["\"text\"", "\"input\"", "\"asr\"", "\"raw_output\"", "\"body\"", "\"prompt\"", "\"sentence\"", "\"query\"", "\"title\"", "clean_message", "\"decision\": trace"] {
+                assert!(!call.contains(field), "{field} in a log line of {path:?}: {call}");
+            }
+        }
+    }
+    assert!(lines > 60, "only {lines} log lines found");
+    for (path, text) in sources(&repo().join("src-ui"), &["cs"]) {
+        for call in code_of(&text).split("UiLogger.").skip(1) {
+            let call = call.split(");").next().unwrap_or("");
+            for word in ["jsonLine", "Serialize(", ".Password", "draft_action"] {
+                assert!(!call.contains(word), "{word} in a log line of {path:?}: {call}");
+            }
+        }
+    }
+    let ipc = std::fs::read_to_string(repo().join("src-ui/IpcClient.cs")).expect("IpcClient.cs");
+    assert_eq!(ipc.matches("_json.Serialize(").count(), 1, "messages leave through one place");
+}
+
+/// Accepts connections one after the other and hands each to `answer`.
+fn server(answer: impl Fn(std::net::TcpStream) + Send + 'static) -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("port");
+    let port = listener.local_addr().expect("address").port();
+    std::thread::spawn(move || listener.incoming().flatten().for_each(&answer));
+    port
+}
+
+/// Gate A R1 P2-5: WinHTTP limits each wait, not the whole request; a server that sends one byte at a time
+/// used to keep it alive for as long as it liked.
+#[test]
+fn a_slow_server_cannot_hold_a_request() {
+    use std::io::{Read, Write};
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 4000\r\n\r\n";
+    let drip = |skip: usize| {
+        move |mut s: std::net::TcpStream| {
+            let _ = s.read(&mut [0; 4096]);
+            let _ = s.write_all(&head.as_bytes()[..skip]);
+            for b in head.as_bytes()[skip..].iter().chain(std::iter::repeat_n(&b' ', 400)) {
+                if s.write_all(&[*b]).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    };
+    let silent = |s: std::net::TcpStream| {
+        std::thread::sleep(Duration::from_secs(8));
+        drop(s);
+    };
+    for (what, port) in [("body", server(drip(head.len()))), ("headers", server(drip(9))), ("nothing", server(silent))] {
+        let started = Instant::now();
+        let big = vec![0u8; 300_000];
+        let body = HttpBody { content_type: "audio/wav", bytes: &big };
+        let got = winhttp_send("POST", &format!("http://127.0.0.1:{port}/v1/x"), Some("k"), Some(body), 700);
+        assert!(got.is_err(), "{what}: {got:?}");
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(1500), "{what}: {took:?}");
+    }
+}
+
+/// A redirect would carry the key to another host.
+#[test]
+fn the_key_does_not_follow_a_redirect() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let visits = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&visits);
+    let other = server(move |_| {
+        seen.fetch_add(1, Ordering::SeqCst);
+    });
+    let first = server(move |mut s| {
+        let _ = s.read(&mut [0; 4096]);
+        let _ = s.write_all(
+            format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: http://localhost:{other}/\r\nContent-Length: 0\r\n\r\n").as_bytes(),
+        );
+    });
+    let got = winhttp_send("GET", &format!("http://127.0.0.1:{first}/v1/models"), Some("k"), None, 3000);
+    assert_eq!(got.expect("answer").0, 307);
+    assert_eq!(visits.load(Ordering::SeqCst), 0);
 }
 
 #[test]
@@ -343,6 +533,23 @@ fn cloud_recognition_falls_back_to_the_local_text() {
     assert_eq!(cloud_or(late, local).expect("text").text, "本机");
     assert!(started.elapsed() < CLOUD_DEADLINE + Duration::from_millis(400));
 
+    // The late request above still runs; one more fits beside it, a third is not even started.
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let second = std::thread::spawn(move || {
+        cloud_or(
+            move || {
+                let _ = wait.recv();
+                out("云端", "cloud")
+            },
+            local,
+        )
+    });
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(MAX_CLOUD_REQUESTS, 2);
+    assert_eq!(cloud_or(|| panic!("a third request"), local).expect("text").text, "本机");
+    release.send(()).expect("waiting");
+    assert_eq!(second.join().expect("thread").expect("text").text, "云端");
+
     assert!(cloud::CloudAsr::new("", "m", Some("k".to_string())).is_none());
     assert!(cloud::transcription_url("https://api.example.com/v1/").ends_with("/v1/audio/transcriptions"));
     assert_eq!(cloud::parse_answer(200, r#"{"text":"你好"}"#).as_deref(), Ok("你好"));
@@ -430,9 +637,14 @@ fn a6_negations_questions_and_remarks_do_nothing() {
 
 #[test]
 fn a6_an_old_sentence_loses_to_a_new_one() {
-    assert!(!is_superseded(Duration::from_millis(300), true));
-    assert!(!is_superseded(Duration::from_secs(5), false));
-    assert!(is_superseded(Duration::from_secs(2), true));
+    assert!(!is_superseded(Duration::from_millis(300), true, false));
+    assert!(!is_superseded(Duration::from_secs(5), false, false));
+    assert!(is_superseded(Duration::from_secs(2), true, false));
+    // A message never goes out once the user has spoken again, however short ago it was.
+    for ms in [0, 80, 300, 800, 1100, 1199, 5000] {
+        assert!(is_superseded(Duration::from_millis(ms), true, true), "{ms}");
+        assert!(!is_superseded(Duration::from_millis(ms), false, true), "{ms}");
+    }
 }
 
 #[test]
@@ -644,4 +856,37 @@ fn sentences_are_cut_with_their_beginning() {
     let frames = sentences[0].pcm.len() / 512;
     assert_eq!(frames, PREROLL_FRAMES + 20 + END_SILENCE_FRAMES as usize);
     assert!(sentences[0].pcm[..512 * PREROLL_FRAMES].iter().all(|s| *s < 0.001), "preroll comes first");
+}
+
+/// A quick 「停」 the voice detector does not notice still raises a doubt about what follows.
+#[test]
+fn a_sound_too_short_to_read_is_remembered() {
+    let now = Instant::now();
+    // Loud frames, noticed by the detector or not, then quiet ones, then a real sentence.
+    let after = |loud: usize, noticed: bool, quiet: usize| {
+        let mut cut = Segmenter::default();
+        let mut out = Vec::new();
+        for (n, level, voice) in [(20, 0.0001, false), (loud, 0.05, noticed), (quiet, 0.0001, false), (3, 0.05, false), (20, 0.05, true), (30, 0.0001, false)] {
+            for _ in 0..n {
+                cut.follow_room(voice, level);
+                out.extend(cut.push(&[level; 512], voice, level, now));
+            }
+        }
+        assert_eq!(out.len(), 1);
+        out[0].after_sound
+    };
+    assert!(after(8, false, 6) && after(8, false, 15) && after(4, false, 30) && after(1, true, 20));
+    assert!(!after(0, false, 20) && !after(2, false, 20) && !after(8, false, 60));
+
+    let desk = desk();
+    let ctx = desk.ctx(DRAFT);
+    let mut host = HostCore::new(registry());
+    let mut confirm = |sound: bool| {
+        if sound {
+            host.after_sound(now);
+        }
+        let decision = host.decide("确认发送", now, now, &ctx, || None);
+        host.sends(&decision)
+    };
+    assert!(!confirm(true) && confirm(false));
 }

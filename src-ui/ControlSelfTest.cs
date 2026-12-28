@@ -83,6 +83,17 @@ namespace OrcaVoiceV5 {
             }
             Expect(accepted > 1000, "only " + accepted + " layouts accepted");
             Expect(WeChatChatLayout.From(new Rectangle(420, 1022, 102, 27), null, 430, 1099, 1.5) == null, "narrow chat accepted");
+            // Gate A R1 P2-2: a list pulled wide with its border at 511 and little room for the chat.
+            for (int chat = 200; chat <= 700; chat += 10) {
+                var send = new Rectangle(511 + chat - 150, 1022, 102, 27);
+                foreach (int border in new[] { 511, 480 }) {
+                    var c = WeChatChatLayout.From(send, border, 511 + chat, 1099, 1.5);
+                    if (chat >= 400) Expect(c != null, "refused a chat of " + chat);
+                    if (chat <= 230) Expect(c == null, "accepted a chat of " + chat);
+                    Expect(c == null || c.ChatLeft == border && c.Focus.X >= border + 48 && c.Scroll.X > border, "click left of the border, chat=" + chat);
+                }
+            }
+            Expect(WeChatChatLayout.From(new Rectangle(801, 1022, 102, 27), 100, 1626, 1099, 1.5) == null, "impossible border replaced by a guess");
             Expect(WeChatChatLayout.From(new Rectangle(801, 250, 102, 27), null, 1626, 330, 1.5) == null, "flat chat accepted");
         }
 

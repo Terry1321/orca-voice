@@ -565,7 +565,7 @@ namespace OrcaVoiceV5 {
             _btnFetchModels.Click += (s, e) => {
                 _cloudStatusBlock.Foreground = GlassTheme.TextSecondary;
                 _cloudStatusBlock.Text = "正在拉取模型列表...";
-                if (_ipc != null) _ipc.SendFetchCloudModels(_urlBox.Text ?? "", _keyBox.Password);
+                if (_ipc == null || !_ipc.SendFetchCloudModels(_urlBox.Text ?? "", _keyBox.Password)) ShowNotSent(_cloudStatusBlock, "没有拉取");
             };
             Grid.SetColumn(_btnFetchModels, 1);
             modelRow.Children.Add(_btnFetchModels);
@@ -607,14 +607,12 @@ namespace OrcaVoiceV5 {
             _btnTestConn.Click += (s, e) => {
                 _cloudStatusBlock.Foreground = GlassTheme.TextSecondary;
                 _cloudStatusBlock.Text = "正在测试连接...";
-                if (_ipc != null) {
-                    _ipc.SendTestCloudConnection(
+                if (_ipc == null || !_ipc.SendTestCloudConnection(
                         _urlBox.Text ?? "",
                         SelectedComboVal(_wireCombo, "responses"),
                         (_modelCombo.Text ?? "").Trim(),
                         SelectedComboVal(_effortCombo, "none"),
-                        _keyBox.Password);
-                }
+                        _keyBox.Password)) ShowNotSent(_cloudStatusBlock, "没有测试");
             };
             _btnSave = GlassTheme.CreatePrimaryPill("保存并生效", 30, 12.5, 92);
             _btnSave.Margin = new Thickness(8, 0, 0, 0);
@@ -935,6 +933,12 @@ namespace OrcaVoiceV5 {
             return m.Success ? m.Groups[1].Value.Trim() : "";
         }
 
+        private static void ShowNotSent(TextBlock status, string what) {
+            if (status == null) return;
+            status.Foreground = GlassTheme.AccentRed;
+            status.Text = what + "：小冰后台没有连上，请过几秒再试";
+        }
+
         private void SaveCloudSettings() {
             string backend = _isCloudMode ? "cloud_api" : "local_qwen3_0.6b";
             string wire = SelectedComboVal(_wireCombo, "responses");
@@ -969,10 +973,12 @@ namespace OrcaVoiceV5 {
             }
 
             string hotkey = SelectedComboVal(_hotkeyCombo, _currentWakeHotkey);
-            _currentWakeHotkey = hotkey;
-            if (_ipc != null) {
-                _ipc.SendUpdateSettings(backend, wire, url, model, effort, string.IsNullOrWhiteSpace(key) ? null : key, hotkey, _currentContinuousListenSec, CurrentAsr());
+            if (_ipc == null || !_ipc.SendUpdateSettings(backend, wire, url, model, effort, string.IsNullOrWhiteSpace(key) ? null : key, hotkey, _currentContinuousListenSec, CurrentAsr())) {
+                // What was typed stays in the boxes for the next try.
+                ShowNotSent(_cloudStatusBlock, "保存失败");
+                return;
             }
+            _currentWakeHotkey = hotkey;
             UpdateHotkeySubtitle(hotkey);
             ApplyHotkeyAndShowResult(hotkey);
             _keyBox.Clear();
@@ -1014,18 +1020,21 @@ namespace OrcaVoiceV5 {
             }
         }
 
+        /// <summary>Everything but the keys, which stay as they were saved. False when it did not reach the core.</summary>
+        private bool SendCurrentSettings(string hotkey, int continuousSec) {
+            return _ipc != null && _ipc.SendUpdateSettings(
+                _isCloudMode ? "cloud_api" : "local_qwen3_0.6b", SelectedComboVal(_wireCombo, "responses"), (_urlBox.Text ?? "").Trim(),
+                (_modelCombo.Text ?? "").Trim(), SelectedComboVal(_effortCombo, "none"), null, hotkey, continuousSec);
+        }
+
         private void SaveHotkeySetting() {
             string hotkey = SelectedComboVal(_hotkeyCombo, "ctrl_alt_space");
+            if (!SendCurrentSettings(hotkey, _currentContinuousListenSec)) {
+                ShowNotSent(_hotkeyStatusBlock, "保存失败");
+                return;
+            }
             _currentWakeHotkey = hotkey;
             UpdateHotkeySubtitle(hotkey);
-            if (_ipc != null) {
-                string backend = _isCloudMode ? "cloud_api" : "local_qwen3_0.6b";
-                string wire = SelectedComboVal(_wireCombo, "responses");
-                string url = (_urlBox.Text ?? "").Trim();
-                string model = (_modelCombo.Text ?? "").Trim();
-                string effort = SelectedComboVal(_effortCombo, "none");
-                _ipc.SendUpdateSettings(backend, wire, url, model, effort, null, hotkey, _currentContinuousListenSec);
-            }
             ApplyHotkeyAndShowResult(hotkey);
             UiLogger.Info("Settings", "Applied wake_hotkey=" + hotkey);
         }

@@ -81,17 +81,18 @@ namespace OrcaVoiceV5 {
         }
 
         /// <summary>`send`, `fill` or `redo`, with the text as it stands on the card.</summary>
-        public void SendDraftAction(string action, string text, ulong epoch) {
-            SendRaw(_json.Serialize(new Dictionary<string, object> {
+        /// <summary>False when the core is not connected and nothing was sent.</summary>
+        public bool SendDraftAction(string action, string text, ulong epoch) {
+            return SendRaw(new Dictionary<string, object> {
                 { "cmd", "draft_action" }, { "action", action }, { "text", text ?? "" }, { "epoch", epoch }
-            }));
+            });
         }
 
         public void SendDesktopResult(ulong epoch, string action, OrcaBridgeResult r, string title, string app) {
-            SendRaw(_json.Serialize(new Dictionary<string, object> {
+            SendRaw(new Dictionary<string, object> {
                 { "cmd", "orca_action_result" }, { "epoch", epoch }, { "action", action }, { "ok", r.Ok },
                 { "status", r.Status ?? "failed" }, { "bot_name", title ?? "" }, { "detail", r.Detail ?? "" }, { "app", app ?? "" }
-            }));
+            });
         }
     }
 }

@@ -277,6 +277,7 @@ impl Daemon {
     /// After every change of card: forget old sound and stay deaf for a moment.
     fn settle(&mut self) {
         self.pipeline.clear_dictation();
+        self.host.new_card();
         if self.sm.state == VoiceState::Standby {
             self.pending_listen = None;
             self.pipeline.reset(true);
@@ -490,6 +491,7 @@ impl Daemon {
             utterance: self.utterance,
             started: now,
             ended: now,
+            after_sound: false,
             peak_rms: 0.0,
             pcm: Arc::clone(&pcm),
             dictation: true,

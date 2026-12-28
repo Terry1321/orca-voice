@@ -49,6 +49,7 @@ namespace OrcaVoiceV5 {
             outcome.Result = AppWindowBridge.RunSerialized("run_plan", HardTimeoutMs, cancelled, step => {
                 foreach (var s in plan.Steps) {
                     step.Check();
+                    RequireSeen(s, outcome.Numbers, shown);
                     outcome.Numbers = RunStep(plan, s, outcome.Numbers, step);
                 }
                 outcome.App = FrontApp();
@@ -56,6 +57,11 @@ namespace OrcaVoiceV5 {
             // A failed step may have moved things; old numbers must not survive it.
             if (!outcome.Result.Ok) outcome.Numbers = null;
             return outcome;
+        }
+
+        /// <summary>Numbers made by an earlier step of the same request were never on the screen when the user spoke.</summary>
+        internal static void RequireSeen(PlanStepDto s, NumberLayer now, NumberLayer shown) {
+            if (s.Tool == "click_number" && !ReferenceEquals(now, shown)) throw new SwitchStopException("numbers_changed", "编号变了，请看一眼再说「点 N」");
         }
 
         private static NumberLayer RunStep(PlanDto plan, PlanStepDto s, NumberLayer shown, SwitchStep step) {
@@ -159,8 +165,7 @@ namespace OrcaVoiceV5 {
             string receipt = WeChatChatActions.ScrollReceipt(direction, moved, "，或这里不能滚动");
             step.Finish(moved ? "ok" : "at_boundary", receipt);
             if (!numbered) return null;
-            var again = UiaElementScanner.Scan(front, step);
-            return again;
+            return UiaElementScanner.Scan(front, step);
         }
 
         internal static string FrontApp() {

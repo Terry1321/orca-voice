@@ -16,6 +16,8 @@ namespace OrcaVoiceV5 {
     internal sealed class NumberMark {
         internal int Number;
         internal Rectangle Place;
+        /// <summary>As it was when the number was given. Never logged.</summary>
+        internal string Name = "";
         internal AutomationElement Element;
     }
 
@@ -125,6 +127,26 @@ namespace OrcaVoiceV5 {
                 }
             }, 400);
             return verdict != "moved";
+        }
+
+        /// <summary>
+        /// Right before a click: the same place and the same name, and an answer in time. A page can turn the
+        /// very same button into 「发送」.
+        /// </summary>
+        internal static bool IsUntouched(NumberMark mark) {
+            if (mark.Element == null) return false;
+            return WeChatLiveSurface.RunLimited(() => {
+                try {
+                    var now = mark.Element.Current;
+                    return now.IsEnabled && !now.IsOffscreen && IsSame(mark, ToPixels(now.BoundingRectangle), now.Name) ? "same" : "changed";
+                } catch (ElementNotAvailableException) {
+                    return "changed";
+                }
+            }, 400) == "same";
+        }
+
+        internal static bool IsSame(NumberMark mark, Rectangle place, string name) {
+            return SamePlace(mark.Place, place) && string.Equals(mark.Name, name ?? "", StringComparison.Ordinal);
         }
 
         internal static Rectangle ToPixels(System.Windows.Rect r) {

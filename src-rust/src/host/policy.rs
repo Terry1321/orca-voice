@@ -51,6 +51,9 @@ impl PolicyGate {
             let Some(mut spec) = registry.spec(&step.tool) else {
                 return Gate::Refuse(format!("unknown_tool:{}", step.tool));
             };
+            if spec.by_user_only && !source.is_the_user() {
+                return Gate::Refuse(format!("user_only:{}", spec.name));
+            }
             if several && spec.risk != RiskTier::L0Reversible {
                 return Gate::Refuse(format!("must_stand_alone:{}", spec.name));
             }

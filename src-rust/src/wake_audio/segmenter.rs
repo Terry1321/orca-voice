@@ -11,6 +11,11 @@ pub const END_SILENCE_FRAMES: u32 = 10;
 pub const MAX_SENTENCE_SAMPLES: usize = 16000 * 20;
 /// Eight frames of preroll are always there, so anything shorter holds almost no voice.
 const MIN_VOICED_FRAMES: u32 = 2;
+/// A quick 「停」 can be too short for the voice detector. This many loud frames, then this many quiet ones,
+/// are a sound of their own, and it counts for a sentence that starts within `RECENT_FRAMES`.
+const SOUND_FRAMES: u32 = 4;
+const GAP_FRAMES: u32 = 3;
+const RECENT_FRAMES: u32 = 47;
 
 /// One complete sentence of raw 16 kHz mono sound.
 #[derive(Debug, Clone, PartialEq)]
@@ -19,6 +24,8 @@ pub struct Sentence {
     pub peak_rms: f32,
     pub started: Instant,
     pub ended: Instant,
+    /// Right before it came a sound too short to be read. It may have been a 「停」 or a 「别」.
+    pub after_sound: bool,
 }
 
 impl Sentence {
@@ -33,6 +40,34 @@ struct Open {
     started: Instant,
     voiced: u32,
     silent: u32,
+    after_sound: bool,
+}
+
+/// Loud frames outside of any sentence.
+#[derive(Default)]
+struct Sounds {
+    loud: u32,
+    quiet: u32,
+    /// Frames since the last complete sound.
+    since: Option<u32>,
+}
+
+impl Sounds {
+    fn follow(&mut self, loud: bool) {
+        self.since = self.since.map(|n| n + 1).filter(|n| *n <= RECENT_FRAMES);
+        if loud {
+            self.loud += 1;
+            self.quiet = 0;
+            return;
+        }
+        self.quiet += 1;
+        if self.quiet >= GAP_FRAMES {
+            if self.loud >= SOUND_FRAMES {
+                self.since = Some(0);
+            }
+            self.loud = 0;
+        }
+    }
 }
 
 /// Preroll, voice, trailing silence.
@@ -40,11 +75,12 @@ pub struct Segmenter {
     preroll: VecDeque<Vec<f32>>,
     open: Option<Open>,
     room_rms: f32,
+    sounds: Sounds,
 }
 
 impl Default for Segmenter {
     fn default() -> Self {
-        Self { preroll: VecDeque::with_capacity(PREROLL_FRAMES + 1), open: None, room_rms: 0.00012 }
+        Self { preroll: VecDeque::with_capacity(PREROLL_FRAMES + 1), open: None, room_rms: 0.00012, sounds: Sounds::default() }
     }
 }
 
@@ -60,6 +96,7 @@ impl Segmenter {
     pub fn reset(&mut self) {
         self.preroll.clear();
         self.open = None;
+        self.sounds = Sounds::default();
     }
 
     pub fn is_open(&self) -> bool {
@@ -81,11 +118,13 @@ impl Segmenter {
     pub fn push(&mut self, frame: &[f32], vad_speech: bool, rms: f32, now: Instant) -> Option<Sentence> {
         let voice = self.is_voice(vad_speech, rms);
         let Some(open) = &mut self.open else {
+            self.sounds.follow(rms >= (self.room_rms * 6.0).max(0.0015));
             if voice {
+                let after_sound = std::mem::take(&mut self.sounds).since.is_some();
                 let mut pcm: Vec<f32> = Vec::with_capacity(16000 * 3);
                 self.preroll.drain(..).for_each(|f| pcm.extend(f));
                 pcm.extend_from_slice(frame);
-                self.open = Some(Open { pcm, peak_rms: rms, started: now, voiced: 1, silent: 0 });
+                self.open = Some(Open { pcm, peak_rms: rms, started: now, voiced: 1, silent: 0, after_sound });
             } else {
                 push_ring(&mut self.preroll, frame);
             }
@@ -105,11 +144,16 @@ impl Segmenter {
             return None;
         }
         let done = self.open.take()?;
-        (done.voiced >= MIN_VOICED_FRAMES).then_some(Sentence {
+        if done.voiced < MIN_VOICED_FRAMES {
+            self.sounds.since = Some(END_SILENCE_FRAMES);
+            return None;
+        }
+        Some(Sentence {
             pcm: done.pcm,
             peak_rms: done.peak_rms,
             started: done.started,
             ended: now,
+            after_sound: done.after_sound,
         })
     }
 }

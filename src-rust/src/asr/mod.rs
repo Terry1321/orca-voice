@@ -12,6 +12,7 @@ use crate::sherpa_ffi::SherpaLib;
 use cloud::CloudAsr;
 use local::LocalAsr;
 use serde_json::json;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -110,15 +111,40 @@ impl AsrProvider for AsrRouter {
     }
 }
 
+/// Requests that may be under way at once; the next sentence is then read on this computer only.
+pub const MAX_CLOUD_REQUESTS: usize = 2;
+static CLOUD_REQUESTS: AtomicUsize = AtomicUsize::new(0);
+
+struct CloudSlot;
+
+impl CloudSlot {
+    fn take() -> Option<Self> {
+        let more = |n| (n < MAX_CLOUD_REQUESTS).then_some(n + 1);
+        CLOUD_REQUESTS.fetch_update(Ordering::SeqCst, Ordering::SeqCst, more).ok().map(|_| Self)
+    }
+}
+
+impl Drop for CloudSlot {
+    fn drop(&mut self) {
+        CLOUD_REQUESTS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// The cloud text if it arrives in time and is not empty, else the local one.
 pub fn cloud_or(
     cloud: impl FnOnce() -> Result<AsrOutput, String> + Send + 'static,
     local: impl FnOnce() -> Result<AsrOutput, String>,
 ) -> Result<AsrOutput, String> {
     let started = Instant::now();
+    let Some(slot) = CloudSlot::take() else {
+        logger::log_event("cloud_asr_fallback", json!({ "reason": "busy" }));
+        return local();
+    };
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(cloud());
+        let answer = cloud();
+        drop(slot);
+        let _ = tx.send(answer);
     });
     let local = local();
     let left = CLOUD_DEADLINE.saturating_sub(started.elapsed());
