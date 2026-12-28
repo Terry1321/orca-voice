@@ -23,6 +23,8 @@ const TAIL_FRAMES: u32 = 4;
 const TAIL_SHARE: f32 = 0.1;
 /// Quiet frames inside a word (the closure of a 「第」 or 「确」) do not end it.
 const ONSET_GAP_FRAMES: usize = 2;
+/// 256ms in front of a sentence, more only if speech began earlier: added silence makes the recogniser worse.
+pub const LEAD_FRAMES: usize = 8;
 
 /// One complete sentence of raw 16 kHz mono sound.
 #[derive(Debug, Clone, PartialEq)]
@@ -154,11 +156,11 @@ impl Segmenter {
     }
 
     /// How many frames the voice noticed now was already there, and whether the card was deaf for one of them.
-    fn onset(&self) -> (u32, bool) {
-        let (mut frames, mut gap, mut in_guard) = (0, 0, self.guard);
-        for kept in self.preroll.iter().rev() {
+    fn onset(&self) -> (u32, usize, bool) {
+        let (mut frames, mut start, mut gap, mut in_guard) = (0, 0, 0, self.guard);
+        for (n, kept) in self.preroll.iter().rev().enumerate() {
             if kept.loud {
-                (frames, gap) = (frames + 1, 0);
+                (frames, start, gap) = (frames + 1, n + 1, 0);
             } else {
                 gap += 1;
                 if gap > ONSET_GAP_FRAMES {
@@ -168,7 +170,7 @@ impl Segmenter {
             // A quiet frame right before a loud one may be the breath of a 「确」.
             in_guard |= kept.in_guard;
         }
-        (frames, in_guard)
+        (frames, start, in_guard)
     }
 
     pub fn is_open(&self) -> bool {
@@ -193,7 +195,9 @@ impl Segmenter {
             self.sounds.follow(self.is_loud(rms));
             if voice {
                 let after_sound = std::mem::take(&mut self.sounds).since.is_some();
-                let (onset, in_guard) = self.onset();
+                let (onset, start, in_guard) = self.onset();
+                let lead = if start > LEAD_FRAMES { start + ONSET_GAP_FRAMES } else { LEAD_FRAMES };
+                self.preroll.drain(..self.preroll.len().saturating_sub(lead));
                 let mut pcm: Vec<f32> = Vec::with_capacity(16000 * 3);
                 self.preroll.drain(..).for_each(|kept| pcm.extend(kept.pcm));
                 pcm.extend_from_slice(frame);

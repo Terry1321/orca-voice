@@ -17,7 +17,7 @@ use crate::plugins::windows_desktop::apps::SwitchCatalog;
 use crate::plugins::{registry, Choice, DESK};
 use crate::session::control::AppReadingMode;
 use crate::session::{SessionEffect, VoiceState, VoiceStateMachine, WetypeFinalOutcome};
-use crate::wake_audio::segmenter::{Segmenter, END_SILENCE_FRAMES, PREROLL_FRAMES};
+use crate::wake_audio::segmenter::{Segmenter, END_SILENCE_FRAMES, LEAD_FRAMES};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -891,8 +891,8 @@ fn sentences_are_cut_with_their_beginning() {
     let sentences = feed(&mut cut, 30, false);
     assert_eq!(sentences.len(), 1);
     let frames = sentences[0].pcm.len() / 512;
-    assert_eq!(frames, PREROLL_FRAMES + 20 + END_SILENCE_FRAMES as usize);
-    assert!(sentences[0].pcm[..512 * PREROLL_FRAMES].iter().all(|s| *s < 0.001), "preroll comes first");
+    assert_eq!(frames, LEAD_FRAMES + 20 + END_SILENCE_FRAMES as usize);
+    assert!(sentences[0].pcm[..512 * LEAD_FRAMES].iter().all(|s| *s < 0.001), "preroll comes first");
 }
 
 /// A quick 「停」 the voice detector does not notice still raises a doubt about what follows.
