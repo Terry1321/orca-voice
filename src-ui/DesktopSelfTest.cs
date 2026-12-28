@@ -1,0 +1,491 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Web.Script.Serialization;
+
+namespace OrcaVoiceV5 {
+    /// <summary>
+    /// `OrcaVoice.exe --selftest-v70 [report.txt]`: chat list geometry, screen numbers, the message card and
+    /// opening pages, on drawn pictures and fakes. Shows no window, presses no key, moves no mouse and does
+    /// not touch the clipboard. It also searches this very program for the confirm key.
+    /// </summary>
+    internal static class DesktopSelfTest {
+        [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hWnd, int index);
+
+        internal static int Run(string reportPath) {
+            WeChatSelfTest.Case("list: rows start at 80 DIP and are 65 DIP high at every scaling", RowsAtRest);
+            WeChatSelfTest.Case("list: a maximised window's invisible border is taken out", MaximisedBorder);
+            WeChatSelfTest.Case("list: rows follow the avatars after any scroll distance", PhaseFollowsAvatars);
+            WeChatSelfTest.Case("list: after three rows the former fourth chat is number 1", FormerFourthIsFirst);
+            WeChatSelfTest.Case("list: another width, few chats, dark colours, badges and a selected row", UnusualLists);
+            WeChatSelfTest.Case("list: contact pages and empty windows get no numbers", NoList);
+            WeChatSelfTest.Case("numbers: the layer takes no focus and no click", LayerStyles);
+            WeChatSelfTest.Case("numbers: badges lie on their rows and nowhere else", BadgesOnRows);
+            WeChatSelfTest.Case("elements: dangerous buttons, duplicates, page before frame, 30 at most", ElementsPicked);
+            WeChatSelfTest.Case("draft: bright green #07C160 counts, the pale button does not", BrightButton);
+            WeChatSelfTest.Case("draft: a similar or changed title is another chat", TitlesDiffer);
+            WeChatSelfTest.Case("draft: title and button read from a drawn chat", ReadsDrawnChat);
+            WeChatSelfTest.Case("draft: fill never clicks send; send clicks once, after everything matched", DraftFlow);
+            WeChatSelfTest.Case("draft: every doubt before the click is not_sent, every doubt after it unknown", DraftDoubts);
+            WeChatSelfTest.Case("pages: new tab, checked address, confirm once, clipboard back", PageFlow);
+            WeChatSelfTest.Case("pages: only http and https in one line", WebAddresses);
+            WeChatSelfTest.Case("plan: messages from the core are read completely", PlanIsParsed);
+            WeChatSelfTest.Case("audit: the confirm key exists in BrowserNavBridge only", NoConfirmKey);
+            return WeChatSelfTest.Finish(reportPath);
+        }
+
+        /// <summary>`--capture-v70-shots dir`: the new cards with made-up content, one picture each.</summary>
+        internal static int CaptureCards(string dir) {
+            System.IO.Directory.CreateDirectory(dir);
+            var bubble = new BubbleWindow(null, null);
+            Action<string, StateDto> shoot = (name, st) => {
+                bubble.ApplyState(st);
+                SavePicture(bubble, System.IO.Path.Combine(dir, name + ".png"));
+            };
+            shoot("1_wechat_draft", new StateDto { State = "preview_wechat_draft", Epoch = 1, WechatRecipient = "示例研发群(12)", PendingPrompt = "收到，我下午三点前把文档发出来。" });
+            shoot("2_wechat_bar", new StateDto { State = "reading_wechat", Epoch = 2 });
+            shoot("3_browser_choices", new StateDto { State = "reading_browser", Epoch = 3, Choices = { "示例周报", "示例周报模板", "周报归档" }, StatusHint = "收藏夹里有 3 条「周报」· 说「第一个 / 第二个…」" });
+            shoot("4_screen_bar", new StateDto { State = "reading_screen", Epoch = 4 });
+            bubble.Close();
+            foreach (bool cloud in new[] { false, true }) {
+                var settings = new SettingsWindow(null) { AllowRealClose = true };
+                settings.ApplySettingsSnapshot(new SettingsSnapshotDto { AsrMode = cloud ? "cloud_first" : "auto", AsrCloudBaseUrl = "https://example.com/v1", AsrCloudModel = "example-asr" });
+                settings.SelectTab("cloud");
+                SavePicture(settings, System.IO.Path.Combine(dir, cloud ? "6_asr_cloud.png" : "5_asr_local.png"));
+            }
+            return 0;
+        }
+
+        /// <summary>Lays the content out on its own, so it does not matter whether the window is on the screen.</summary>
+        private static void SavePicture(System.Windows.Window window, string path) {
+            var card = (System.Windows.FrameworkElement)window.Content;
+            window.Content = null;
+            card.Measure(new System.Windows.Size(window.Width, 1600));
+            card.Arrange(new System.Windows.Rect(0, 0, window.Width, card.DesiredSize.Height));
+            card.UpdateLayout();
+            int w = (int)Math.Ceiling(card.ActualWidth), h = (int)Math.Ceiling(card.ActualHeight);
+            var visual = new System.Windows.Media.DrawingVisual();
+            using (var dc = visual.RenderOpen()) {
+                dc.DrawRectangle(System.Windows.Media.Brushes.Gainsboro, null, new System.Windows.Rect(0, 0, w, h));
+                var whole = new System.Windows.Media.VisualBrush(card) {
+                    ViewboxUnits = System.Windows.Media.BrushMappingMode.Absolute, Viewbox = new System.Windows.Rect(0, 0, w, h)
+                };
+                dc.DrawRectangle(whole, null, new System.Windows.Rect(0, 0, w, h));
+            }
+            var target = new System.Windows.Media.Imaging.RenderTargetBitmap(w * 3 / 2, h * 3 / 2, 144, 144, System.Windows.Media.PixelFormats.Pbgra32);
+            target.Render(visual);
+            var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(target));
+            using (var file = System.IO.File.Create(path)) png.Save(file);
+            window.Content = card;
+        }
+
+        private static void Expect(bool ok, string detail) { WeChatSelfTest.Expect(ok, detail); }
+
+        private sealed class ListPicture {
+            internal double Scale = 1.5, ScrolledDip, RightDip = 272.7, RowDip = 65;
+            internal int Border, HeightDip = 733, Chats = 40, Selected = -1;
+            internal bool Dark, Badges;
+
+            internal Rectangle Client { get { return new Rectangle(Border, Border, (int)(948 * Scale), (int)(HeightDip * Scale)); } }
+
+            /// <summary>Colour of the avatar tells which chat it is.</summary>
+            internal static Color AvatarOf(int chat) { return Color.FromArgb(40 + chat * 5, 90 + chat % 3 * 40, 200 - chat * 4); }
+
+            internal Bitmap Draw() {
+                var c = Client;
+                var image = new Bitmap(c.Width + 2 * Border, c.Height + 2 * Border);
+                Color rail = Dark ? Color.FromArgb(46, 46, 46) : Color.FromArgb(230, 230, 230), side = Dark ? Color.FromArgb(32, 32, 32) : Color.FromArgb(247, 247, 247);
+                Color pane = Dark ? Color.FromArgb(22, 22, 22) : Color.FromArgb(237, 237, 237), chosen = Dark ? Color.FromArgb(60, 60, 60) : Color.FromArgb(222, 222, 222);
+                Func<double, float> px = v => (float)(v * Scale + Border);
+                using (var g = Graphics.FromImage(image))
+                using (var ink = new SolidBrush(Dark ? Color.FromArgb(215, 215, 215) : Color.FromArgb(25, 25, 25)))
+                using (var font = new Font("Microsoft YaHei UI", (float)(14 * Scale), GraphicsUnit.Pixel)) {
+                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                    g.Clear(Color.Black);
+                    Fill(g, rail, px(0), px(0), 66 * Scale, HeightDip * Scale);
+                    Fill(g, side, px(66), px(0), (RightDip - 66) * Scale, HeightDip * Scale);
+                    Fill(g, pane, px(RightDip), px(0), (948 - RightDip) * Scale, HeightDip * Scale);
+                    g.SetClip(new RectangleF(px(66), px(80), (float)((RightDip - 66) * Scale), (float)((HeightDip - 80) * Scale)));
+                    for (int i = 0; i < Chats; i++) {
+                        double y = 80 + i * RowDip - ScrolledDip;
+                        if (y > HeightDip || y + RowDip < 80) continue;
+                        if (i == Selected) Fill(g, chosen, px(66), px(y), (RightDip - 66) * Scale, RowDip * Scale);
+                        Fill(g, AvatarOf(i), px(78), px(y + (RowDip - 40) / 2), 40 * Scale, 40 * Scale);
+                        if (Badges && i % 2 == 0) Fill(g, Color.FromArgb(250, 81, 81), px(110), px(y + (RowDip - 40) / 2 - 5), 16 * Scale, 14 * Scale);
+                        g.DrawString("示例联系人" + i, font, ink, px(128), px(y + 11));
+                        g.DrawString("示例消息", font, Brushes.Gray, px(128), px(y + 33));
+                    }
+                }
+                return image;
+            }
+
+            private static void Fill(Graphics g, Color color, float x, float y, double w, double h) {
+                using (var b = new SolidBrush(color)) g.FillRectangle(b, x, y, (float)w, (float)h);
+            }
+
+            internal WeChatListLayout Read() { using (var image = Draw()) return WeChatListLayout.Find(image, Scale, Client); }
+
+            /// <summary>Empty when every row is the right chat at the right place, otherwise what is wrong.</summary>
+            internal string Check(string tag) {
+                using (var image = Draw()) {
+                    var list = WeChatListLayout.Find(image, Scale, Client);
+                    if (list == null) return "no list" + tag;
+                    // The first chat whose upper edge is not cut by more than two pixels.
+                    int first = (int)Math.Ceiling((ScrolledDip * Scale - 2.01) / (RowDip * Scale));
+                    int complete = Math.Min(Math.Min(WeChatListLayout.MaxRows, Chats - first), (int)Math.Floor(((HeightDip - 80 + ScrolledDip - first * RowDip) * Scale + 2) / (RowDip * Scale)));
+                    if (Math.Abs(list.Rows.Count - complete) > (complete == WeChatListLayout.MaxRows ? 0 : 1)) return "rows " + list.Rows.Count + " instead of " + complete + tag;
+                    for (int i = 0; i < list.Rows.Count; i++) {
+                        double top = (80 + (first + i) * RowDip - ScrolledDip) * Scale + Border;
+                        var r = list.Rows[i];
+                        if (Math.Abs(r.Y - top) > 3 && !(i == 0 && top < r.Y && r.Y - top < 4)) return "row " + (i + 1) + " at " + r.Y + " instead of " + top + tag;
+                        var seen = image.GetPixel((int)(90 * Scale) + Border, r.Y + r.Height / 2);
+                        if (seen.ToArgb() != AvatarOf(first + i).ToArgb()) return "row " + (i + 1) + " is another chat" + tag;
+                    }
+                    if (Math.Abs(list.Left - (66 * Scale + Border)) > 3 || Math.Abs(list.Right - (RightDip * Scale + Border)) > 3) return "borders " + list.Left + ".." + list.Right + tag;
+                    return "";
+                }
+            }
+        }
+
+        private static readonly double[] Scales = { 1.0, 1.25, 1.5, 1.75, 2.0 };
+
+        private static void Check(ListPicture p, string tag) {
+            string problem = p.Check(tag);
+            Expect(problem.Length == 0, problem);
+        }
+
+        private static void RowsAtRest() {
+            foreach (double k in Scales) Check(new ListPicture { Scale = k }, " scale=" + k);
+            var list = new ListPicture().Read();
+            Expect(list != null && list.Rows[0].Y == 120 && list.Rows[1].Y == 218 && list.Left == 99 && Math.Abs(list.Right - 409) <= 1, "150%: " + (list == null ? "none" : list.Left + ".." + list.Right + " " + list.Rows[0]));
+        }
+
+        private static void MaximisedBorder() {
+            foreach (int border in new[] { 8, 11, 12 }) Check(new ListPicture { Border = border, HeightDip = 900 }, " border=" + border);
+        }
+
+        private static void PhaseFollowsAvatars() {
+            foreach (double k in Scales) {
+                for (double dip = 3; dip < 200; dip += 6.5) {
+                    // A row cut by 2 to 4 pixels may count either way: the avatars are read to a pixel.
+                    double cut = dip % 65 * k;
+                    if (cut <= 2 || cut > 4) Check(new ListPicture { Scale = k, ScrolledDip = dip }, " scale=" + k + " scrolled=" + dip);
+                }
+            }
+        }
+
+        private static void FormerFourthIsFirst() {
+            foreach (double dip in new[] { 195.0, 194.0, 195.0 - 32.5 }) {
+                var p = new ListPicture { ScrolledDip = dip };
+                using (var image = p.Draw()) {
+                    var list = WeChatListLayout.Find(image, p.Scale, p.Client);
+                    var first = list == null ? Rectangle.Empty : list.Rows[0];
+                    Expect(list != null && image.GetPixel(135, first.Y + first.Height / 2).ToArgb() == ListPicture.AvatarOf(3).ToArgb(), "scrolled " + dip);
+                }
+            }
+        }
+
+        private static void UnusualLists() {
+            Check(new ListPicture { RightDip = 340 }, " wide");
+            Check(new ListPicture { Chats = 3 }, " three chats");
+            foreach (bool dark in new[] { false, true }) {
+                Check(new ListPicture { Dark = dark, Badges = true, Selected = 2, ScrolledDip = 20 }, " dark=" + dark);
+                Check(new ListPicture { Dark = dark, Badges = true, Selected = 0 }, " first selected, dark=" + dark);
+            }
+        }
+
+        private static void NoList() {
+            Expect(new ListPicture { Chats = 0 }.Read() == null, "empty window");
+            foreach (double row in new[] { 42.0, 52.0, 90.0 }) Expect(new ListPicture { RowDip = row, Chats = 30 }.Read() == null, "rows of " + row);
+        }
+
+        private static NumberLayer LayerOf(ListPicture p, Point at) {
+            var list = p.Read();
+            var c = p.Client;
+            return new NumberLayer {
+                Scale = p.Scale, IsWeChatList = true, Rect = new AppWindowBridge.RECT { Left = at.X, Top = at.Y, Right = at.X + c.Right + p.Border, Bottom = at.Y + c.Bottom + p.Border },
+                Marks = list.Rows.Select((r, i) => new NumberMark { Number = i + 1, Place = new Rectangle(at.X + r.X, at.Y + r.Y, r.Width, r.Height) }).ToList()
+            };
+        }
+
+        private static void LayerStyles() {
+            var make = typeof(VisualNumberOverlay).GetConstructor(BindingFlags.NonPublic | BindingFlags.Instance, null, Type.EmptyTypes, null);
+            using (var form = (VisualNumberOverlay)make.Invoke(null)) {
+                // Creates the window without showing it.
+                int style = GetWindowLong(form.Handle, -20);
+                int wanted = VisualNumberOverlay.WS_EX_NOACTIVATE | VisualNumberOverlay.WS_EX_TRANSPARENT | VisualNumberOverlay.WS_EX_TOOLWINDOW | VisualNumberOverlay.WS_EX_LAYERED | VisualNumberOverlay.WS_EX_TOPMOST;
+                Expect((style & wanted) == wanted, "style " + style.ToString("X"));
+                Expect(!form.Visible, "shown");
+            }
+            foreach (string s in new[] { "reading_wechat", "reading_browser", "reading_screen", "switching_app" }) Expect(BubbleWindow.KeepsNumbers(s), "numbers lost in " + s);
+            foreach (string s in new[] { "standby", "command_palette", "toast", "preview_wechat_draft", "listening", "reading_orca_chat" }) Expect(!BubbleWindow.KeepsNumbers(s), "numbers left in " + s);
+        }
+
+        private static void BadgesOnRows() {
+            // Left of the primary screen, so negative places are covered.
+            var layer = LayerOf(new ListPicture { ScrolledDip = 30 }, new Point(-2000, 40));
+            Expect(layer.Marks.Count >= 8, "rows " + layer.Marks.Count);
+            using (var picture = VisualNumberOverlay.Draw(layer)) {
+                foreach (var m in layer.Marks) {
+                    var b = VisualNumberOverlay.BadgeOf(m, layer);
+                    var row = new RectangleF(m.Place.X + 2000, m.Place.Y - 40, m.Place.Width, m.Place.Height);
+                    Expect(row.Contains(b), "badge " + m.Number + " outside its row");
+                    Expect(picture.GetPixel((int)b.X + 3, (int)(b.Y + b.Height / 2)).A > 200, "badge " + m.Number + " not drawn");
+                }
+                Expect(picture.GetPixel(picture.Width - 5, 5).A == 0 && picture.GetPixel(700, 500).A == 0, "layer is not clear elsewhere");
+            }
+            Expect(layer.Find(1).Number == 1 && layer.Find(layer.Marks.Count + 1) == null, "find");
+            Expect(!VisualNumberOverlay.SamePlace(new Rectangle(0, 0, 9, 9), new Rectangle(0, 4, 9, 9)) && VisualNumberOverlay.SamePlace(new Rectangle(0, 0, 9, 9), new Rectangle(1, 2, 9, 9)), "same place");
+        }
+
+        private static UiaElementScanner.Item Item(string name, int x, int y, int w = 60, int h = 20, bool page = false) {
+            return new UiaElementScanner.Item { Name = name, Place = new Rectangle(x, y, w, h), InPage = page };
+        }
+
+        private static void ElementsPicked() {
+            foreach (string bad in new[] { "发送", "立即支付", "删除聊天", "提交订单", "Send", "Pay now", "Delete", "关闭", "Minimize" }) Expect(UiaElementScanner.IsDangerous(bad), "allowed " + bad);
+            foreach (string good in new[] { "Display", "Payload docs", "查看详情", "下一页", "", "关闭提示", "Senders" }) Expect(!UiaElementScanner.IsDangerous(good), "refused " + good);
+            var frame = Item("工具栏", 0, 0);
+            var picked = UiaElementScanner.Pick(new List<UiaElementScanner.Item> { frame, Item("二", 200, 100, page: true), Item("一", 10, 102, page: true), Item("发送", 10, 200, page: true) }, 1);
+            Expect(string.Join(",", picked.Select(p => p.Name)) == "一,二", "page: " + string.Join(",", picked.Select(p => p.Name)));
+            // A list row around its only link, and the same button twice.
+            picked = UiaElementScanner.Pick(new List<UiaElementScanner.Item> { Item("行", 0, 0, 100, 30), Item("链接", 5, 5, 80, 20), Item("按钮", 300, 0), Item("按钮", 301, 1) }, 1);
+            Expect(picked.Count == 2 && picked[0].Name == "链接", "duplicates: " + picked.Count);
+            Expect(UiaElementScanner.Pick(Enumerable.Range(0, 80).Select(i => Item("按钮" + i, i % 8 * 100, i / 8 * 40)).ToList(), 1).Count == UiaElementScanner.MaxMarks, "limit");
+            var window = new Rectangle(0, 0, 1000, 800);
+            Expect(UiaElementScanner.Fits(new Rectangle(10, 10, 50, 20), window, 1) && !UiaElementScanner.Fits(new Rectangle(0, 0, 1000, 700), window, 1)
+                && !UiaElementScanner.Fits(new Rectangle(990, 10, 80, 20), window, 1) && !UiaElementScanner.Fits(new Rectangle(10, 10, 4, 4), window, 1), "fits");
+        }
+
+        private static Bitmap Chat(bool active, string title) {
+            return ControlSelfTest.DrawChat(ControlSelfTest.Normal, ControlSelfTest.NormalSend, active, true, active ? "好的" : "", 0, false, title);
+        }
+
+        private static void BrightButton() {
+            using (var idle = Chat(false, "张三"))
+            using (var active = Chat(true, "张三")) {
+                Expect(WeChatComposeBridge.IsBrightGreen(active, ControlSelfTest.NormalSend), "bright button missed");
+                Expect(!WeChatComposeBridge.IsBrightGreen(idle, ControlSelfTest.NormalSend), "pale button accepted");
+                Expect(!WeChatComposeBridge.IsBrightGreen(active, new Rectangle(700, 730, 102, 27)), "message bubble accepted");
+            }
+        }
+
+        private static void TitlesDiffer() {
+            using (var seen = Chat(false, "张三")) {
+                var view = WeChatComposeBridge.ViewOf(seen, 1.5, null);
+                Expect(view.Stamp != null, "no title");
+                if (view.Stamp == null) return;
+                using (var same = Chat(true, "张三")) Expect(view.Stamp.Matches(same, 412), "same title refused");
+                foreach (string other in new[] { "张三丰", "张二", "李四", "张三(3)", "", "对方正在输入..." }) {
+                    using (var image = Chat(true, other)) Expect(!view.Stamp.Matches(image, 412), "accepted " + other);
+                }
+            }
+        }
+
+        private static void ReadsDrawnChat() {
+            foreach (string title in new[] { "张三", "示例研发群(12)", "文件传输助手" }) {
+                foreach (bool active in new[] { false, true }) {
+                    using (var image = Chat(active, title)) {
+                        var clock = System.Diagnostics.Stopwatch.StartNew();
+                        var view = WeChatComposeBridge.ViewOf(image, 1.5, null);
+                        WeChatSelfTest.Note("look " + title + (active ? " active" : " idle") + ": " + clock.ElapsedMilliseconds + "ms");
+                        Expect(view.Layout != null && WeChatComposeBridge.SameButton(ControlSelfTest.NormalSend, view.Layout.Send), "button " + title);
+                        Expect(view.Readings.Contains(WeChatSearchLogic.Normalize(title)), title + " read as " + string.Join("|", view.Readings));
+                    }
+                }
+            }
+        }
+
+        private sealed class FakeDraft : IWeChatDraft {
+            internal string Title = "张三", TitleAfterPaste, Log = "", Text = "";
+            internal bool PasteWorks = true, SendWorks = true, SameLook = true, ButtonMoves;
+            internal string StopAt = "", StopStatus = "focus_lost";
+            private bool _pasted;
+
+            private void Do(string what) {
+                if (what == StopAt) throw new SwitchStopException(StopStatus, "停止");
+                Log += (Log.Length > 0 ? "," : "") + what;
+            }
+
+            public ChatView Look(TitleStamp expected) {
+                string title = _pasted && TitleAfterPaste != null ? TitleAfterPaste : Title;
+                var send = ControlSelfTest.NormalSend;
+                if (ButtonMoves && _pasted) send.Offset(0, -60);
+                return new ChatView {
+                    Title = title, Readings = { title }, Stamp = new TitleStamp(), LooksTheSame = SameLook,
+                    Layout = title.Length == 0 ? null : WeChatChatLayout.From(send, 412, 1626, 1099, 1.5)
+                };
+            }
+
+            public bool HasText(WeChatChatLayout layout) { return Text.Length > 0; }
+            public void FocusInput(WeChatChatLayout layout) { Do("focus"); }
+            public void BackupClipboard() { Do("backup"); }
+            public void PasteDraft(string text) {
+                Do("paste");
+                _pasted = true;
+                if (PasteWorks) Text = text;
+            }
+            public void RestoreClipboard() { Do("restore"); }
+            public void ClickSend(WeChatChatLayout layout) {
+                Do("send");
+                if (SendWorks) Text = "";
+            }
+            public void Pause(int ms) { }
+
+            internal string Deliver(bool send, string recipient = "张三") {
+                try {
+                    return "ok:" + WeChatComposeBridge.DeliverCore(this, new FakeDraft().Look(null), recipient, "好的，明天见", send);
+                } catch (SwitchStopException stop) {
+                    return stop.Status;
+                }
+            }
+        }
+
+        private static void DraftFlow() {
+            var probe = new FakeDraft();
+            Expect(WeChatComposeBridge.ProbeCore(probe).Title == "张三" && probe.Log == "", "probe did " + probe.Log);
+            var f = new FakeDraft();
+            Expect(f.Deliver(false) == "ok:已填入，未发送" && f.Log == "backup,focus,paste,restore" && f.Text == "好的，明天见", "fill " + f.Log);
+            f = new FakeDraft();
+            Expect(f.Deliver(true) == "ok:已发送" && f.Log == "backup,focus,paste,restore,send", "send " + f.Log);
+        }
+
+        private static void DraftDoubts() {
+            Action<string, FakeDraft, string, string> check = (what, f, wanted, log) => {
+                string got = f.Deliver(true);
+                Expect(got == wanted && f.Log == log, what + ": " + got + " " + f.Log);
+            };
+            const string untouched = "", pasted = "backup,focus,paste,restore";
+            check("other chat", new FakeDraft { Title = "李四" }, "not_sent", untouched);
+            check("similar picture", new FakeDraft { SameLook = false }, "not_sent", untouched);
+            check("no chat", new FakeDraft { Title = "" }, "not_sent", untouched);
+            check("input box in use", new FakeDraft { Text = "别的内容" }, "not_sent", untouched);
+            check("paste lost", new FakeDraft { PasteWorks = false }, "not_sent", pasted);
+            check("chat changed after the paste", new FakeDraft { TitleAfterPaste = "李四" }, "not_sent", pasted);
+            check("button moved", new FakeDraft { ButtonMoves = true }, "not_sent", pasted);
+            check("focus lost before the paste", new FakeDraft { StopAt = "paste" }, "not_sent", "backup,focus,restore");
+            check("covered button", new FakeDraft { StopAt = "send", StopStatus = "covered" }, "not_sent", pasted);
+            check("half a click", new FakeDraft { StopAt = "send", StopStatus = "input_blocked" }, "unknown", pasted);
+            check("nothing seen after the click", new FakeDraft { SendWorks = false }, "unknown", pasted + ",send");
+            Expect(new FakeDraft().Deliver(true, "李四") == "not_sent", "recipient that was never shown");
+            string stopped = "";
+            try {
+                WeChatComposeBridge.DeliverCore(new FakeDraft(), null, "张三", "好的", true);
+            } catch (SwitchStopException stop) {
+                stopped = stop.Status;
+            }
+            Expect(stopped == "not_sent", "send without a look");
+        }
+
+        private sealed class FakeBrowser : IBrowserFrame {
+            internal string Log = "", Bar = "https://example.com/old", Front = "";
+            internal bool TabWorks = true, PasteWorks = true;
+            internal string LeaveAfter = "";
+
+            private void Do(string what) {
+                Log += (Log.Length > 0 ? "," : "") + what;
+                if (what == LeaveAfter) Front = "other";
+            }
+
+            public void RequireFront() { if (Front != "") throw new SwitchStopException("focus_lost", ""); }
+            public void NewTab() {
+                Do("tab");
+                if (TabWorks) Bar = "";
+            }
+            public void GoToAddressBar() { Do("bar"); }
+            public string AddressText() { return Bar; }
+            public void BackupClipboard() { Do("backup"); }
+            public void Paste(string text) {
+                Do("paste");
+                if (PasteWorks) Bar = text;
+            }
+            public void RestoreClipboard() { Do("restore"); }
+            public void Confirm() { Do("confirm"); }
+            public void Pause(int ms) { }
+
+            internal string Go(string text) {
+                try {
+                    BrowserNavBridge.NavigateCore(this, text);
+                    return "ok";
+                } catch (SwitchStopException stop) {
+                    return stop.Status;
+                }
+            }
+        }
+
+        private static void PageFlow() {
+            var f = new FakeBrowser();
+            Expect(f.Go("https://example.com/") == "ok" && f.Log == "tab,backup,paste,confirm,restore", f.Log);
+            f = new FakeBrowser { TabWorks = false };
+            Expect(f.Go("https://example.com/") == "address_bar" && f.Log == "tab,bar", "the old page would be replaced: " + f.Log);
+            f = new FakeBrowser { PasteWorks = false };
+            Expect(f.Go("? 示例") == "address_bar" && f.Log == "tab,backup,paste,restore", "unchecked text: " + f.Log);
+            f = new FakeBrowser { LeaveAfter = "paste" };
+            Expect(f.Go("? 示例") == "focus_lost" && !f.Log.Contains("confirm") && f.Log.EndsWith("restore", StringComparison.Ordinal), "another window: " + f.Log);
+            f = new FakeBrowser { LeaveAfter = "tab" };
+            Expect(f.Go("? 示例") == "focus_lost" && !f.Log.Contains("confirm"), "another window: " + f.Log);
+        }
+
+        private static void WebAddresses() {
+            foreach (string good in new[] { "https://example.com", "http://example.com/a?b=c#d", "https://例子.中国/" }) Expect(BrowserNavBridge.IsWebAddress(good), "refused " + good);
+            foreach (string bad in new[] { "", null, "example.com", "file:///x", "javascript:alert(1)", "chrome://settings", "https://", "https://example.com/\nx", "ms-settings:privacy" }) {
+                Expect(!BrowserNavBridge.IsWebAddress(bad), "accepted " + bad);
+            }
+            Expect(BrowserNavBridge.OneLine(" a\nb\t") == "a b", "one line");
+            Expect(BrowserNavBridge.SameAddress("example.com", "https://example.com/") && !BrowserNavBridge.SameAddress("example.com/x", "https://example.com/")
+                && !BrowserNavBridge.SameAddress("", "https://") && !BrowserNavBridge.SameAddress("? 示例", "? 示例二"), "same address");
+        }
+
+        private static void PlanIsParsed() {
+            var dict = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(
+                "{\"event\":\"run_plan\",\"epoch\":7,\"app\":\"wechat\",\"steps\":[{\"tool\":\"focus_app\",\"value\":\"notes\",\"pane\":\"\",\"target\":"
+                + "{\"id\":\"notes\",\"label\":\"记事本\",\"aliases\":[],\"processes\":[\"notepad\"],\"window_classes\":[],\"window_titles\":[\"* - x\"]}},"
+                + "{\"tool\":\"scroll_region\",\"value\":\"down\",\"pane\":\"left\",\"target\":null}]}");
+            var plan = CoreIpcClient.ParsePlan(dict);
+            Expect(plan.Epoch == 7 && plan.App == "wechat" && plan.Steps.Count == 2, "head");
+            Expect(plan.Steps[0].Target.TargetId == "notes" && plan.Steps[0].Target.Processes[0] == "notepad" && plan.Steps[0].Target.WindowTitles.Length == 1, "target");
+            Expect(plan.Steps[1].Pane == "left" && plan.Steps[1].Value == "down" && plan.Steps[1].Target == null, "step");
+            Expect(DesktopPlanRunner.AppOf("weixin") == "wechat" && DesktopPlanRunner.AppOf("msedge") == "browser" && DesktopPlanRunner.AppOf("notepad") == "screen" && DesktopPlanRunner.AppOf("") == "", "front program");
+        }
+
+        /// <summary>
+        /// Looks through the compiled code of everything that can press a key for the number 13, as a named
+        /// constant and as `ldc.i4.s 13` or `ldc.i4 13`.
+        /// </summary>
+        private static void NoConfirmKey() {
+            var guarded = new[] { "WeChat", "NativeInput", "WheelScroll", "AppWindowBridge", "BrowserTabBridge", "Desktop", "Uia", "Clipboard", "TitleStamp", "ChatView", "VisualNumber" };
+            int methods = 0;
+            foreach (var type in typeof(DesktopSelfTest).Assembly.GetTypes()) {
+                var outer = type;
+                while (outer.DeclaringType != null) outer = outer.DeclaringType;
+                if (outer.Name.EndsWith("SelfTest", StringComparison.Ordinal) || !guarded.Any(g => outer.Name.StartsWith(g, StringComparison.Ordinal))) continue;
+                Expect(!HasThirteen(type, ref methods), "13 in " + type.Name);
+            }
+            Expect(methods > 150, "only " + methods + " methods searched");
+            WeChatSelfTest.Note("searched methods: " + methods);
+            Expect(typeof(BrowserNavBridge).GetNestedTypes(BindingFlags.NonPublic).Concat(new[] { typeof(BrowserNavBridge) }).Any(t => HasThirteen(t, ref methods)), "the search finds nothing at all");
+        }
+
+        private static bool HasThirteen(Type type, ref int methods) {
+            const BindingFlags all = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+            bool found = type.GetFields(all).Any(f => f.IsLiteral && f.FieldType != typeof(string) && !f.FieldType.IsEnum && Convert.ToDouble(f.GetRawConstantValue()) == 13);
+            foreach (var m in type.GetMethods(all).Cast<MethodBase>().Concat(type.GetConstructors(all))) {
+                var body = m.GetMethodBody();
+                if (body == null) continue;
+                methods++;
+                byte[] il = body.GetILAsByteArray();
+                for (int i = 0; i + 1 < il.Length; i++) {
+                    // Next to a loaded string (0x72) it is the position in a list of words.
+                    bool position = i + 2 < il.Length && il[i + 2] == 0x72 || i >= 5 && il[i - 5] == 0x72;
+                    if (il[i] == 0x1F && il[i + 1] == 13 && !position) found = true;
+                    if (il[i] == 0x20 && i + 4 < il.Length && BitConverter.ToInt32(il, i + 1) == 13) found = true;
+                }
+            }
+            return found;
+        }
+    }
+}

@@ -229,7 +229,7 @@ pub fn is_bot_name_command(kw: &str) -> bool {
         || !kw.trim().is_empty()
 }
 
-/// Generic example aliases used when a user hasn't customized `keywords_cmd.txt` or in unit tests.
+/// Generic example aliases used when a user has no names of their own, and in unit tests.
 fn generic_example_aliases() -> &'static [(&'static str, &'static [&'static str])] {
     &[
         ("主助理", &["主助理", "assistantbot", "assistant"]),

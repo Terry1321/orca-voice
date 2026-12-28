@@ -137,6 +137,11 @@ namespace OrcaVoiceV5 {
             Case("ocr: separate results window with web results first", OcrReadsDropdown);
             Case("ocr: finds the search box and section rows at the drawn place", OcrFindsDrawnText);
             ControlSelfTest.AddCases();
+            return Finish(reportPath);
+        }
+
+        /// <summary>Shared by both self-tests: writes the report and gives the exit code.</summary>
+        internal static int Finish(string reportPath) {
             Report.AppendLine(_failed == 0 ? "PASS" : "FAIL " + _failed);
             if (!string.IsNullOrEmpty(reportPath)) File.WriteAllText(reportPath, Report.ToString(), new UTF8Encoding(false));
             return _failed == 0 ? 0 : 1;

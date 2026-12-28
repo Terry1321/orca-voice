@@ -1,0 +1,6 @@
+{
+  "sites": {
+    "周报": "https://example.com/weekly",
+    "值班表": "https://example.com/oncall"
+  }
+}

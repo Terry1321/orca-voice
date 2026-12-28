@@ -95,6 +95,9 @@ namespace OrcaVoiceV5 {
         [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int index);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
+        [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
+        [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hWnd, out RECT r);
+        [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hWnd, ref POINT p);
         [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hWnd);
         [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hWnd, int attr, out int value, int size);
 
@@ -151,13 +154,52 @@ namespace OrcaVoiceV5 {
         }
 
         internal static OrcaBridgeResult SwitchTo(SwitchAppDto dto, Func<bool> cancelled) {
-            return RunSerialized("switch_app", HardTimeoutMs, cancelled, step => {
-                if (dto.TargetId == "desktop") {
-                    ShowDesktop(step);
-                } else {
-                    ActivateTarget(dto, step);
-                }
-            });
+            return RunSerialized("switch_app", HardTimeoutMs, cancelled, step => Activate(dto, step));
+        }
+
+        internal static void Activate(SwitchAppDto dto, SwitchStep step) {
+            if (dto.TargetId == "desktop") ShowDesktop(step);
+            else ActivateTarget(dto, step);
+        }
+
+        internal static IntPtr Foreground() { return GetForegroundWindow(); }
+
+        internal static bool TryGetRect(IntPtr hwnd, out RECT r) {
+            return GetWindowRect(hwnd, out r) && r.Right > r.Left && r.Bottom > r.Top;
+        }
+
+        /// <summary>
+        /// The client area inside a picture of the whole window. A maximised window reaches a few invisible
+        /// pixels beyond the screen, so distances must be measured from here and not from the window's corner.
+        /// </summary>
+        internal static System.Drawing.Rectangle ClientInWindow(IntPtr hwnd, RECT window) {
+            RECT c;
+            var origin = new POINT();
+            if (!GetClientRect(hwnd, out c) || !ClientToScreen(hwnd, ref origin)) throw new SwitchStopException("capture_failed", "无法读取窗口位置，已停止");
+            return new System.Drawing.Rectangle(origin.X - window.Left, origin.Y - window.Top, c.Right, c.Bottom);
+        }
+
+        internal static uint ProcessIdOf(IntPtr hwnd) {
+            uint pid;
+            GetWindowThreadProcessId(hwnd, out pid);
+            return pid;
+        }
+
+        /// <summary>Lower-case name without extension; empty when the process is gone or protected.</summary>
+        internal static string ProcessOf(IntPtr hwnd) {
+            try {
+                using (var p = Process.GetProcessById((int)ProcessIdOf(hwnd))) return p.ProcessName.ToLowerInvariant();
+            } catch (ArgumentException) {
+            } catch (InvalidOperationException) {
+            }
+            return "";
+        }
+
+        internal static bool IsOwn(IntPtr hwnd) { return ProcessIdOf(hwnd) == (uint)Process.GetCurrentProcess().Id; }
+
+        /// <summary>The desktop or the taskbar.</summary>
+        internal static bool IsShell(IntPtr hwnd) {
+            return Array.IndexOf(new[] { "Progman", "WorkerW", "Shell_TrayWnd" }, ReadText(hwnd, GetClassName)) >= 0;
         }
 
         /// <summary>Finds, restores and raises the target, then verifies it really is in front.</summary>

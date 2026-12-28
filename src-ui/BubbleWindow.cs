@@ -239,6 +239,7 @@ namespace OrcaVoiceV5 {
             BuildNeedsYouPanels();
             BuildCommandPalettePanel();
             BuildReadingOrcaPanel();
+            BuildDraftPanel();
 
             // Timers
             _animTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
@@ -315,6 +316,8 @@ namespace OrcaVoiceV5 {
             if (_ipc == null || _current == null) return;
             if (_current.State == "preview_confirm") {
                 _ipc.SendUpdateDraftText(_previewEditBox.Text ?? "", _current.Epoch);
+            } else if (_current.State == "preview_wechat_draft") {
+                _ipc.SendUpdateDraftText(_draftBox.Text ?? "", _current.Epoch);
             } else if (_current.State == "confirming_needs_you_reply") {
                 _ipc.SendUpdateDraftText(_nyConfEditBox.Text ?? "", _current.Epoch);
             }
@@ -507,6 +510,8 @@ namespace OrcaVoiceV5 {
                 return;
             }
 
+            if (!KeepsNumbers(s)) VisualNumberOverlay.Clear();
+            if (s != "switching_app") _composing = false;
             if (s == "standby" || s == "enrolling") {
                 _current = st;
                 HideBubbleAndRestoreFocus("state_" + s);
@@ -542,6 +547,7 @@ namespace OrcaVoiceV5 {
             _nyConfirmPanel.Visibility = Visibility.Collapsed;
             _commandPalettePanel.Visibility = Visibility.Collapsed;
             _readingPanel.Visibility = Visibility.Collapsed;
+            _draftPanel.Visibility = Visibility.Collapsed;
 
             var wa = GlassTheme.GetMonitorWorkAreaDip(this, _prevForeground != IntPtr.Zero ? _prevForeground : GetForegroundWindow());
             if (s == "reviewing_needs_you" || s == "listening_needs_you_custom") {
@@ -557,8 +563,11 @@ namespace OrcaVoiceV5 {
                 Width = Math.Min(432, wa.Width - 64);
                 MaxHeight = wa.Height * 0.76;
             } else if (s == "reading_orca_chat" || IsAppBar(s)) {
-                Width = Math.Min(516, wa.Width - 48);
-                MaxHeight = wa.Height * 0.35;
+                Width = Math.Min(s == "reading_wechat" || s == "reading_browser" ? 640 : 516, wa.Width - 48);
+                MaxHeight = wa.Height * (st.Choices.Count > 0 ? 0.6 : 0.35);
+            } else if (s == "preview_wechat_draft") {
+                Width = Math.Min(440, wa.Width - 64);
+                MaxHeight = wa.Height * 0.72;
             } else {
                 Width = 392;
                 MaxHeight = wa.Height * 0.75;
@@ -601,6 +610,7 @@ namespace OrcaVoiceV5 {
                         _listenBotName.Text = "小冰语音收音";
                         _listenBotLoc.Text = "";
                     }
+                    RenderDictationTarget(st);
                     _listenHintBlock.Text = string.IsNullOrWhiteSpace(st.StatusHint)
                         ? "请直接开始说（说完停顿 1.8 秒自动整理）"
                         : st.StatusHint;
@@ -651,6 +661,7 @@ namespace OrcaVoiceV5 {
                 case "reading_orca_chat":
                 case "reading_wechat":
                 case "reading_browser":
+                case "reading_screen":
                     _stabilizeTimer.Stop();
                     _waitingForStableText = false;
                     if (_weType != null) _weType.ReleaseHold("enter_reading_orca_chat");
@@ -740,6 +751,10 @@ namespace OrcaVoiceV5 {
                         : (isHighRisk
                             ? "生产环境 · 请说「确认发送 / 打开窗口 / 换机器人 / 重说 / 关闭」"
                             : "请说「确认发送 / 打开窗口 / 换机器人 / 重说 / 关闭」或点击"));
+                    break;
+
+                case "preview_wechat_draft":
+                    RenderDraftCard(st);
                     break;
 
                 case "choosing_bot":
@@ -920,7 +935,7 @@ namespace OrcaVoiceV5 {
         }
 
         private void ResetAllCaptionBarsToDefault() {
-            var all = new[] { _palCaptionBar, _nyCaptionBar, _nyConfCaptionBar, _previewCaptionBar, _chooseCaptionBar, _readingCaptionBar };
+            var all = new[] { _palCaptionBar, _nyCaptionBar, _nyConfCaptionBar, _previewCaptionBar, _chooseCaptionBar, _readingCaptionBar, _draftCaptionBar };
             for (int i = 0; i < all.Length; i++) {
                 var bar = all[i];
                 if (bar == null) continue;
@@ -939,6 +954,7 @@ namespace OrcaVoiceV5 {
             if (_previewCardBorder.Visibility == Visibility.Visible) return _previewCaptionBar;
             if (_choosingPanel.Visibility == Visibility.Visible) return _chooseCaptionBar;
             if (_readingPanel.Visibility == Visibility.Visible) return _readingCaptionBar;
+            if (_draftPanel.Visibility == Visibility.Visible) return _draftCaptionBar;
             return null;
         }
 
@@ -1079,8 +1095,9 @@ namespace OrcaVoiceV5 {
             bool nyConfVis = (_nyConfirmPanel.Visibility == Visibility.Visible);
             bool palVis = (_commandPalettePanel.Visibility == Visibility.Visible);
             bool readVis = (_readingPanel.Visibility == Visibility.Visible);
+            bool draftVis = (_draftPanel.Visibility == Visibility.Visible);
 
-            if (listenVis || prevVis || chooseVis || nyVis || nyConfVis || palVis || readVis) {
+            if (listenVis || prevVis || chooseVis || nyVis || nyConfVis || palVis || readVis || draftVis) {
                 for (int i = 0; i < 7; i++) {
                     double gentle = 0.06 * Math.Sin(_animPhase + i * 0.7);
                     double target = Math.Max(0.14, Math.Min(1.0, _barTargets[i] + gentle));
@@ -1092,6 +1109,7 @@ namespace OrcaVoiceV5 {
                 if (nyVis) for (int i = 0; i < 7; i++) _nyCaptionBar.Bars[i].Height = 3.5 + _barCurrent[i] * 11.5;
                 if (nyConfVis) for (int i = 0; i < 7; i++) _nyConfCaptionBar.Bars[i].Height = 3.5 + _barCurrent[i] * 11.5;
                 if (palVis) for (int i = 0; i < 7; i++) _palCaptionBar.Bars[i].Height = 3.5 + _barCurrent[i] * 11.5;
+                if (draftVis) for (int i = 0; i < 7; i++) _draftCaptionBar.Bars[i].Height = 3.5 + _barCurrent[i] * 11.5;
                 if (readVis) for (int i = 0; i < 5; i++) _readingCaptionBar.Bars[i].Height = 3.5 + _barCurrent[i] * 11.5;
             }
             if (_processingPanel.Visibility == Visibility.Visible) {
@@ -1104,34 +1122,6 @@ namespace OrcaVoiceV5 {
             }
         }
 
-        internal void HandleSwitchOrcaBotInplace(SwitchOrcaBotInplaceDto dto) {
-            if (dto == null) return;
-            _prevForeground = IntPtr.Zero;
-            _focusWasActivated = false;
-            ulong ep = dto.Epoch;
-            string botName = dto.BotName ?? "";
-            System.Threading.ThreadPool.QueueUserWorkItem(_ => {
-                var r = OrcaMainWindowBridge.SwitchBotInPlace(botName);
-                if (_ipc != null) {
-                    _ipc.SendOrcaActionResult(ep, r.Action, r.Ok, r.Status, botName, r.Detail);
-                }
-            });
-        }
-
-        internal void HandleScrollOrcaChat(ScrollOrcaChatDto dto) {
-            if (dto == null) return;
-            _prevForeground = IntPtr.Zero;
-            _focusWasActivated = false;
-            ulong ep = dto.Epoch;
-            string dir = dto.Direction ?? "down";
-            System.Threading.ThreadPool.QueueUserWorkItem(_ => {
-                var r = OrcaMainWindowBridge.ScrollChatPage(dir);
-                if (_ipc != null) {
-                    _ipc.SendOrcaActionResult(ep, r.Action, r.Ok, r.Status, "", r.Detail);
-                }
-            });
-        }
-
         internal void PositionBubble() {
             var wa = GlassTheme.GetMonitorWorkAreaDip(this, _prevForeground != IntPtr.Zero ? _prevForeground : GetForegroundWindow());
             double w = ActualWidth > 10 ? ActualWidth : Width;
@@ -1140,7 +1130,7 @@ namespace OrcaVoiceV5 {
             if (s == "reviewing_needs_you" || s == "listening_needs_you_custom") {
                 Left = Math.Round(wa.Left + (wa.Width - w) * 0.5);
                 Top = Math.Round(wa.Top + Math.Max(22, wa.Height * 0.07));
-            } else if (s == "command_palette" || s == "choosing_bot_to_open") {
+            } else if (s == "command_palette" || s == "choosing_bot_to_open" || s == "preview_wechat_draft" || _composing) {
                 Left = Math.Round(wa.Left + (wa.Width - w) * 0.5);
                 Top = Math.Round(wa.Top + wa.Height * 0.14);
             } else if (s == "confirming_needs_you_reply") {

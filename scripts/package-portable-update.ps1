@@ -1,20 +1,19 @@
 <#
 .SYNOPSIS
     Package a lightweight OrcaVoice portable hot-update bundle (~2.5 MB, zero model weights)
-    containing compiled binaries, wake & command keywords templates, apply-portable-update.ps1, and SHA256SUMS.txt.
+    containing compiled binaries, the wake keywords template, apply-portable-update.ps1, and SHA256SUMS.txt.
 .DESCRIPTION
     Intended for dual-machine workflows where one build host compiles Rust + WPF binaries and a
     primary workstation applies the verified portable zip in seconds without re-downloading models
     or overwriting personal settings / voice enrollment templates / keywords_custom.txt.
 .EXAMPLE
     .\scripts\package-portable-update.ps1 -BuildFirst
-    .\scripts\package-portable-update.ps1 -BuildDir .\build -OutputZip .\build\OrcaVoice-v6.3.1-portable-update.zip
+    .\scripts\package-portable-update.ps1 -BuildDir .\build -OutputZip .\build\OrcaVoice-v7.0.0-portable-update.zip
 #>
 param(
     [string]$BuildDir = "",
     [string]$OutputZip = "",
     [string]$KeywordsWakePath = "",
-    [string]$KeywordsCmdPath = "",
     [switch]$BuildFirst
 )
 
@@ -52,13 +51,6 @@ if (-not (Test-Path -LiteralPath $KeywordsWakePath)) {
     throw "keywords.txt wake source not found: $KeywordsWakePath"
 }
 
-if ([string]::IsNullOrWhiteSpace($KeywordsCmdPath)) {
-    $KeywordsCmdPath = Join-Path $repoRoot "config\keywords_cmd.example.txt"
-}
-if (-not (Test-Path -LiteralPath $KeywordsCmdPath)) {
-    throw "keywords_cmd source not found: $KeywordsCmdPath"
-}
-
 if ([string]::IsNullOrWhiteSpace($OutputZip)) {
     $version = "dev"
     $cargoToml = Join-Path $repoRoot "src-rust\Cargo.toml"
@@ -81,11 +73,10 @@ try {
     Copy-Item -LiteralPath $coreExe -Destination (Join-Path $stageDir "orcavoice-core.exe") -Force
     Copy-Item -LiteralPath $uiExe -Destination (Join-Path $stageDir "OrcaVoice.exe") -Force
     Copy-Item -LiteralPath $KeywordsWakePath -Destination (Join-Path $stageDir "keywords.txt") -Force
-    Copy-Item -LiteralPath $KeywordsCmdPath -Destination (Join-Path $stageDir "keywords_cmd.txt") -Force
     Copy-Item -LiteralPath $applyScript -Destination (Join-Path $stageDir "apply-portable-update.ps1") -Force
 
     # Generate SHA256SUMS.txt covering every payload file (UTF-8 without BOM)
-    $payloadNames = @("orcavoice-core.exe", "OrcaVoice.exe", "keywords.txt", "keywords_cmd.txt", "apply-portable-update.ps1")
+    $payloadNames = @("orcavoice-core.exe", "OrcaVoice.exe", "keywords.txt", "apply-portable-update.ps1")
     $sumLines = New-Object System.Collections.Generic.List[string]
     foreach ($name in $payloadNames) {
         $fp = Join-Path $stageDir $name

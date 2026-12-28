@@ -68,6 +68,10 @@ namespace OrcaVoiceV5 {
         public bool RetryPromptOnly = false;
         public bool ContinuousMode = false;
         public int ContinuousTimeoutSec = 0;
+        /// <summary>v7.0: the open WeChat chat, what a dictation is for (`wechat`, `search` or empty), and a numbered list.</summary>
+        public string WechatRecipient = "";
+        public string DictationFor = "";
+        public List<string> Choices = new List<string>();
     }
 
     internal sealed class ReleaseWetypeDto {
@@ -110,7 +114,7 @@ namespace OrcaVoiceV5 {
         public string[] WindowClasses = new string[0];
         public string[] WindowTitles = new string[0];
         public string WechatName = "";
-        /// <summary>v6.3.1 `app_control` only: what to do, and whether the window may be raised for it.</summary>
+        /// <summary>v7.0.0 `app_control` only: what to do, and whether the window may be raised for it.</summary>
         public string Action = "";
         public bool Raise = false;
     }
@@ -122,7 +126,7 @@ namespace OrcaVoiceV5 {
 
     internal sealed class SettingsSnapshotDto {
         public int ProtocolVersion = 6;
-        public string CoreVersion = "6.3.1";
+        public string CoreVersion = "7.0.0";
         public string WakeWord = "小冰小冰";
         public string RouterBackend = "local_qwen3_0.6b";
         public string CloudWireApi = "responses";
@@ -137,6 +141,10 @@ namespace OrcaVoiceV5 {
         public bool LlmLoaded = false;
         public string WakeHotkey = "ctrl_alt_space";
         public int ContinuousListenSec = 30;
+        public string AsrMode = "auto";
+        public string AsrCloudBaseUrl = "";
+        public string AsrCloudModel = "";
+        public bool HasAsrApiKey = false;
     }
 
     internal sealed class CloudModelsDto {
@@ -190,7 +198,7 @@ namespace OrcaVoiceV5 {
     /// - Exponential backoff reconnect (200ms -> 500ms -> 1s -> 2s -> cap 5s; silent during 3s cold boot)
     /// - Core crash self-healing: after >= 3 disconnects, checks process liveness & restarts Core (max 3/min)
     /// </summary>
-    internal sealed class CoreIpcClient : IDisposable {
+    internal sealed partial class CoreIpcClient : IDisposable {
         internal const int ExpectedProtocolVersion = 6;
 
         private readonly string _coreExePath;
@@ -483,7 +491,7 @@ namespace OrcaVoiceV5 {
                 } else if (ev == "settings_snapshot") {
                     var dto = new SettingsSnapshotDto {
                         ProtocolVersion = (int)GetDouble(dict, "protocol_version"),
-                        CoreVersion = GetStr(dict, "core_version", "6.3.1"),
+                        CoreVersion = GetStr(dict, "core_version", "7.0.0"),
                         WakeWord = GetStr(dict, "wake_word", "小冰小冰"),
                         RouterBackend = GetStr(dict, "router_backend", "local_qwen3_0.6b"),
                         CloudWireApi = GetStr(dict, "cloud_wire_api", "responses"),
@@ -499,6 +507,7 @@ namespace OrcaVoiceV5 {
                         WakeHotkey = GetStr(dict, "wake_hotkey", "ctrl_alt_space"),
                         ContinuousListenSec = dict.ContainsKey("continuous_listen_sec") ? (int)GetDouble(dict, "continuous_listen_sec") : 30
                     };
+                    ParseAsrSettings(dict, dto);
                     var h = SettingsSnapshotReceived;
                     if (h != null) h(dto);
                 } else if (ev == "cloud_models") {
@@ -607,8 +616,11 @@ namespace OrcaVoiceV5 {
                             if (fh != null) st.FailedHosts.Add(fh.ToString());
                         }
                     }
+                    ParseDesktopState(dict, st);
                     var h = StateReceived;
                     if (h != null) h(st);
+                } else {
+                    DispatchDesktop(ev, dict);
                 }
             } catch (Exception ex) {
                 UiLogger.Error("IPC", "DispatchLine parse failed", ex);
@@ -713,7 +725,7 @@ namespace OrcaVoiceV5 {
             SendRaw(_json.Serialize(new Dictionary<string, object> {
                 { "cmd", "hello" },
                 { "protocol_version", ExpectedProtocolVersion },
-                { "client", "OrcaVoice-UI-6.3.1" }
+                { "client", "OrcaVoice-UI-7.0.0" }
             }));
         }
 
@@ -876,7 +888,8 @@ namespace OrcaVoiceV5 {
             string reasoningEffort,
             string apiKeyOrNull,
             string wakeHotkeyOrNull = null,
-            int? continuousListenSec = null) {
+            int? continuousListenSec = null,
+            AsrSettings asr = null) {
             var d = new Dictionary<string, object> {
                 { "cmd", "update_settings" },
                 { "router_backend", routerBackend ?? "local_qwen3_0.6b" },
@@ -893,6 +906,12 @@ namespace OrcaVoiceV5 {
             }
             if (continuousListenSec.HasValue) {
                 d["continuous_listen_sec"] = continuousListenSec.Value;
+            }
+            if (asr != null) {
+                d["asr_mode"] = asr.Mode;
+                d["asr_cloud_base_url"] = asr.BaseUrl;
+                d["asr_cloud_model"] = asr.Model;
+                if (asr.ApiKey != null) d["asr_api_key"] = asr.ApiKey;
             }
             SendRaw(_json.Serialize(d));
         }

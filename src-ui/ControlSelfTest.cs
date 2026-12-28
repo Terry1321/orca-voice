@@ -34,8 +34,8 @@ namespace OrcaVoiceV5 {
         private static void Expect(bool ok, string detail) { WeChatSelfTest.Expect(ok, detail); }
 
         // Measured on Weixin 4.2.1.56 at 150%: window size, send button, title left edge.
-        private static readonly Size Normal = new Size(1626, 1099), Maximised = new Size(3462, 1390);
-        private static readonly Rectangle NormalSend = new Rectangle(801, 1022, 102, 27), MaximisedSend = new Rectangle(1038, 1312, 103, 29);
+        internal static readonly Size Normal = new Size(1626, 1099), Maximised = new Size(3462, 1390);
+        internal static readonly Rectangle NormalSend = new Rectangle(801, 1022, 102, 27), MaximisedSend = new Rectangle(1038, 1312, 103, 29);
         private const int TitleX = 436, ChatX = 412;
 
         private static void MeasuredLayouts() {
@@ -149,7 +149,8 @@ namespace OrcaVoiceV5 {
         }
 
         /// <summary>The lower part of a chat with a message list, an input box, a toolbar and a side panel.</summary>
-        private static Bitmap DrawChat(Size window, Rectangle send, bool active, bool button, string draft, int sideButton = 0, bool sideActive = false) {
+        internal static Bitmap DrawChat(Size window, Rectangle send, bool active, bool button, string draft, int sideButton = 0, bool sideActive = false,
+            string title = "示例研发群(12)") {
             var image = new Bitmap(window.Width, window.Height);
             using (var g = Graphics.FromImage(image))
             using (var pane = new SolidBrush(Color.FromArgb(245, 245, 245)))
@@ -163,7 +164,7 @@ namespace OrcaVoiceV5 {
                 g.Clear(Color.FromArgb(237, 237, 237));
                 g.FillRectangle(pane, 412, 0, right - 412, window.Height);
                 g.DrawString("搜索", font, Brushes.Gray, 130, 63);
-                g.DrawString("示例研发群(12)", font, ink, TitleX - 4, 60);
+                g.DrawString(title, font, ink, TitleX - 4, 60);
                 using (var ring = new Pen(Color.FromArgb(90, 90, 90), 2.5f)) g.DrawEllipse(ring, 361, 63, 24, 24);
                 for (int i = 0; i < 8; i++) g.DrawString("示例联系人" + i, font, ink, 160, 130 + i * 110);
                 g.FillRectangle(white, 480, inputTop - 60, 150, 44);

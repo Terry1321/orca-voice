@@ -45,7 +45,7 @@ namespace OrcaVoiceV5 {
             return action.Length == 1 && action[0] >= '1' && action[0] <= '8' ? new[] { NativeInput.Ctrl, (ushort)action[0] } : null;
         }
 
-        private static void SwitchTab(IntPtr main, string action, SwitchStep step) {
+        internal static void SwitchTab(IntPtr main, string action, SwitchStep step) {
             ushort[] keys = KeysFor(action);
             if (keys == null) throw new SwitchStopException("failed", "不支持的标签操作");
             var before = ReadStrip(main);

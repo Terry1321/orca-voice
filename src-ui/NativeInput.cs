@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace OrcaVoiceV5 {
-    /// <summary>v6.3.1: checked keyboard chords for the browser and one real wheel turn. Not used for clicks.</summary>
+    /// <summary>v6.3.1: checked keyboard chords for the browser and one real wheel turn; v7.0: one left click.</summary>
     internal static class NativeInput {
         [StructLayout(LayoutKind.Sequential)]
         internal struct POINT { public int X, Y; }
@@ -37,6 +37,9 @@ namespace OrcaVoiceV5 {
         [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
         [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT p);
         [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
+
+        private const uint MoveAbsoluteVirtual = 0x0001 | 0x8000 | 0x4000;
+        [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
 
         internal const ushort Ctrl = 0xA2, Shift = 0xA0, Tab = 0x09;
         private const int StepMs = 25;
@@ -83,6 +86,31 @@ namespace OrcaVoiceV5 {
             };
             bool sent = SendInput(1, new[] { input }, Marshal.SizeOf(typeof(INPUT))) == 1;
             if (!sent && !up) throw new SwitchStopException("input_blocked", "系统拦截了操作，已停止");
+        }
+
+        /// <summary>
+        /// One left click on a point of `window`, sent in a single call right after the last checks. The
+        /// pointer goes back to where it was.
+        /// </summary>
+        internal static void ClickAt(IntPtr window, int x, int y, SwitchStep step, Action lastCheck) {
+            var p = new POINT { X = x, Y = y };
+            POINT before;
+            int vx = GetSystemMetrics(76), vy = GetSystemMetrics(77), vw = GetSystemMetrics(78), vh = GetSystemMetrics(79);
+            bool swapped = GetSystemMetrics(23) != 0;
+            int dx = (int)Math.Round((x - vx) * 65535.0 / Math.Max(1, vw - 1)), dy = (int)Math.Round((y - vy) * 65535.0 / Math.Max(1, vh - 1));
+            Func<uint, INPUT> mouse = flags => new INPUT { type = 0, mi = new MOUSEINPUT { dx = dx, dy = dy, dwFlags = MoveAbsoluteVirtual | flags } };
+            var inputs = new[] { mouse(0), mouse(swapped ? 0x0008u : 0x0002u), mouse(swapped ? 0x0010u : 0x0004u) };
+            bool restore = GetCursorPos(out before);
+            WaitForFreeHands(step);
+            step.Check();
+            lastCheck();
+            if (GetAncestor(WindowFromPoint(p), GA_ROOT) != window) throw new SwitchStopException("covered", "那个位置被其他窗口挡住，已停止");
+            if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))) != inputs.Length) {
+                throw new SwitchStopException("input_blocked", "系统拦截了操作，已停止");
+            }
+            if (!restore) return;
+            Thread.Sleep(30);
+            SetCursorPos(before.X, before.Y);
         }
 
         /// <summary>False when another window covers the point; nothing is sent then.</summary>

@@ -31,6 +31,8 @@ namespace OrcaVoiceV5 {
         /// <summary>Bursts for 「到底部」/「到顶部」. With `UntilStill` they stop as soon as nothing moves.</summary>
         internal int EdgeNotches, EdgeBursts;
         internal bool UntilStill;
+        /// <summary>Never falls back to the real wheel, which needs the mouse pointer.</summary>
+        internal bool PostedOnly;
         internal Func<Bitmap> Capture;
         internal SwitchStep Step;
 
@@ -43,7 +45,7 @@ namespace OrcaVoiceV5 {
             try {
                 return Turns(edge ? EdgeBursts : 1, edge && UntilStill,
                     () => Step.WaitUntil(() => false, GapMs), () => Post(notches), () => Moved(ref before),
-                    () => NativeInput.TurnWheelAt(Window, Rect.Left + At.X, Rect.Top + At.Y, notches * Notch, Step));
+                    () => !PostedOnly && NativeInput.TurnWheelAt(Window, Rect.Left + At.X, Rect.Top + At.Y, notches * Notch, Step));
             } finally {
                 before.Dispose();
             }

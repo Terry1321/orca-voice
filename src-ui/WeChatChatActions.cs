@@ -26,8 +26,12 @@ namespace OrcaVoiceV5 {
             return AppWindowBridge.RunSerialized("app_control", HardTimeoutMs, cancelled, step => {
                 IntPtr main = dto.Raise ? AppWindowBridge.ActivateTarget(dto, step) : AppWindowBridge.RequireFront(dto, step);
                 WeChatLiveSurface.RequireWeChatProcess(main);
-                RunCore(new LiveChat(main, step), dto.Action, step.Finish);
+                RunOn(main, dto.Action, step);
             });
+        }
+
+        internal static void RunOn(IntPtr main, string action, SwitchStep step) {
+            RunCore(new LiveChat(main, step), action, step.Finish);
         }
 
         internal static void RunCore(IWeChatChat chat, string action, Action<string, string> finish) {

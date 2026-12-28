@@ -22,6 +22,7 @@ $sources = @(
     "GlassTheme.cs",
     "MarkdownRenderer.cs",
     "IpcClient.cs",
+    "IpcDesktop.cs",
     "BubbleCaptionBar.cs",
     "BubblePanels.cs",
     "BubbleNeedsYouView.cs",
@@ -40,11 +41,20 @@ $sources = @(
     "WeChatChatLayout.cs",
     "WeChatChatActions.cs",
     "BrowserTabBridge.cs",
+    "VisualNumberOverlay.cs",
+    "WeChatListScanner.cs",
+    "UiaElementScanner.cs",
+    "BrowserNavBridge.cs",
+    "WeChatComposeBridge.cs",
+    "DesktopPlanRunner.cs",
+    "DesktopSelfTest.cs",
     "ControlSelfTest.cs",
     "WeChatSelfTest.cs",
     "BubbleWindowAppSwitch.cs",
+    "BubbleDesktop.cs",
     "BubbleWindow.cs",
     "SettingsCmdEnrollPanel.cs",
+    "SettingsAsrPanel.cs",
     "SettingsWindow.cs",
     "Program.cs"
 ) | ForEach-Object { Join-Path $srcDir $_ }
@@ -99,6 +109,6 @@ if (-not ($winmdNames | Where-Object { -not (Test-Path $_) })) {
     @sources
 
 if ($LASTEXITCODE -ne 0) {
-    throw "OrcaVoice v6.3.1 UI compilation failed with exit code $LASTEXITCODE"
+    throw "OrcaVoice v7.0.0 UI compilation failed with exit code $LASTEXITCODE"
 }
-Write-Host "UI v6.3.1 build succeeded (zero warnings): $outExe ($([math]::Round((Get-Item $outExe).Length/1KB,1)) KB)"
+Write-Host "UI v7.0.0 build succeeded (zero warnings): $outExe ($([math]::Round((Get-Item $outExe).Length/1KB,1)) KB)"

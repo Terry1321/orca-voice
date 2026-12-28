@@ -325,7 +325,7 @@ namespace OrcaVoiceV5 {
             return grey;
         }
 
-        private static byte[] Pixels(Bitmap bmp, Rectangle area, out int stride) {
+        internal static byte[] Pixels(Bitmap bmp, Rectangle area, out int stride) {
             var data = bmp.LockBits(area, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
             try {
                 stride = area.Width * 4;

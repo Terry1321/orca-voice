@@ -298,13 +298,37 @@ namespace OrcaVoiceV5 {
         public void BackupClipboard() { _clipboard = ClipboardBackup.Capture(); }
 
         public void PasteName(string name) {
-            _clipboard.PutTemporaryText(name);
+            Paste(name, RequireUntouchedSearchBox);
+        }
+
+        /// <summary>
+        /// For the message box, right after it was clicked. Any key or button the user pressed since then may
+        /// have moved the focus, so it stops the paste.
+        /// </summary>
+        internal void PasteDraft(string text) {
+            Paste(text, RequireHandsOff);
+            ForgetOwnClick();
+        }
+
+        internal void RequireHandsOff() {
+            AnyInputHeld();
+            if (_pressed) throw new SwitchStopException("hands_on", "操作期间有键盘或鼠标输入，已停止");
+        }
+
+        /// <summary>From here on every press is the user's.</summary>
+        internal void ForgetOwnClick() {
+            AnyInputHeld();
+            _pressed = false;
+        }
+
+        private void Paste(string text, Action lastCheck) {
+            _clipboard.PutTemporaryText(text);
             SendChecked(new[] {
                 Key(VK_LCONTROL, SCAN_LCONTROL, false),
                 Key(VK_V, SCAN_V, false),
                 Key(VK_V, SCAN_V, true),
                 Key(VK_LCONTROL, SCAN_LCONTROL, true)
-            }, RequireUntouchedSearchBox);
+            }, lastCheck);
         }
 
         /// <summary>
@@ -328,9 +352,7 @@ namespace OrcaVoiceV5 {
         public void Pause(int ms) { _step.WaitUntil(() => false, ms); }
 
         public bool CursorMayBeInSearchBox() {
-            // Forget our own click; from here on every press is the user's.
-            AnyInputHeld();
-            _pressed = false;
+            ForgetOwnClick();
             return CursorInSearchZoneOrHidden();
         }
 

@@ -87,6 +87,48 @@ fn a1_every_source_file_is_at_most_1200_lines() {
     }
 }
 
+/// Only the browser's address bar gets the confirm key; WeChat is sent with one mouse click after the checks.
+#[test]
+fn a2_the_confirm_key_is_for_the_address_bar_only() {
+    let ui: Vec<(String, String)> = sources(&repo().join("src-ui"), &["cs"])
+        .into_iter()
+        .map(|(path, text)| (path.file_name().expect("name").to_string_lossy().into_owned(), code_of(&text)))
+        .collect();
+    let file = |name: &str| &ui.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("{name}")).1;
+    let holders: Vec<&str> =
+        ui.iter().filter(|(_, code)| code.to_lowercase().contains("0x0d")).map(|(name, _)| name.as_str()).collect();
+    assert_eq!(holders, ["BrowserNavBridge.cs"]);
+    for (name, code) in &ui {
+        let lower = code.to_lowercase();
+        for banned in ["vk_return", "sendkeys", "keyeventf_unicode"] {
+            assert!(!lower.contains(banned) || name.ends_with("SelfTest.cs"), "{banned} in {name}");
+        }
+    }
+
+    // Every key press goes through the check that a browser is in front, made right before the input.
+    let browser = file("BrowserNavBridge.cs");
+    assert_eq!(browser.matches("NativeInput.Chord(").count(), 1);
+    assert!(browser.contains("NativeInput.Chord(keys, RequireFront);"));
+    assert!(browser.contains("Browsers = { \"chrome\", \"msedge\" }"));
+    assert!(browser.contains("Array.IndexOf(Browsers, AppWindowBridge.ProcessOf(AppWindowBridge.Foreground())) < 0"));
+    assert_eq!(browser.matches("Press(Enter)").count(), 1);
+    assert_eq!(browser.matches("f.Confirm();").count(), 1);
+    let at = |code: &str, what: &str| code.find(what).unwrap_or_else(|| panic!("{what}"));
+    assert!(at(browser, "SameAddress(t, typed)") < at(browser, "f.Confirm();"));
+
+    // One place sends in WeChat, after the title and the button were checked again on the last picture.
+    for name in ["WeChatComposeBridge.cs", "WeChatListScanner.cs"] {
+        for banned in ["VK_", "NativeInput.Chord", "SendInput"] {
+            assert!(!file(name).contains(banned), "{banned} in {name}");
+        }
+    }
+    let shipped = ui.iter().filter(|(name, _)| !name.ends_with("SelfTest.cs"));
+    assert_eq!(shipped.map(|(_, code)| code.matches(".ClickSend(").count()).sum::<usize>(), 1);
+    let compose = file("WeChatComposeBridge.cs");
+    let order = ["if (!send) return", "var last = RequireSameChat(", "if (!chat.HasText(last))", "chat.ClickSend(last);"];
+    assert!(order.windows(2).all(|w| at(compose, w[0]) < at(compose, w[1])));
+}
+
 #[test]
 fn a3_layers_only_look_down() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

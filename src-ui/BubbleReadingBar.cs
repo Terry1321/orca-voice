@@ -14,7 +14,7 @@ namespace OrcaVoiceV5 {
         private StackPanel _readingPanel;
         private Border _readingBotBadge;
         private TextBlock _readingBotTitle;
-        private Button _barPrevTabBtn, _barNextTabBtn, _barInputBtn;
+        private Button _barPrevTabBtn, _barNextTabBtn, _barInputBtn, _barNumbersBtn, _barListUpBtn, _barListDownBtn;
         private Button _readingUpBtn;
         private Button _readingDownBtn;
         private Button _readingBottomBtn;
@@ -61,6 +61,10 @@ namespace OrcaVoiceV5 {
             _barNextTabBtn = CreateBarPill("下个标签", 60, "next");
             _barNextTabBtn.Margin = new Thickness(4, 0, 4, 0);
             _barInputBtn = CreateBarPill("输入框", 50, "focus");
+            _barNumbersBtn = CreateBarPill("标号", 40, "numbers");
+            _barListUpBtn = CreateBarPill("列表上", 50, "list_up");
+            _barListDownBtn = CreateBarPill("列表下", 50, "list_down");
+            _barListDownBtn.Margin = new Thickness(4, 0, 4, 0);
 
             _readingUpBtn = GlassTheme.CreateSecondaryPill("上页", 25, 11.5, 40);
             _readingUpBtn.Click += (s, e) => ScrollFromBar("up");
@@ -79,12 +83,19 @@ namespace OrcaVoiceV5 {
 
             _readingSpeakBtn = GlassTheme.CreatePrimaryPill("说话", 25, 11.5, 42);
             _readingSpeakBtn.Margin = new Thickness(4, 0, 0, 0);
-            _readingSpeakBtn.Click += (s, e) => { if (_ipc != null) _ipc.SendCommand("reading_start_speak"); };
+            _readingSpeakBtn.Click += (s, e) => {
+                if (_ipc == null) return;
+                if (IsAppBar(_current.State)) _ipc.SendAppBarAction("speak");
+                else _ipc.SendCommand("reading_start_speak");
+            };
 
             _readingCloseBtn = GlassTheme.CreateSecondaryPill("关闭", 25, 11.5, 40);
             _readingCloseBtn.Margin = new Thickness(4, 0, 0, 0);
             _readingCloseBtn.Click += (s, e) => OnCloseClicked("btn_close_reading");
 
+            btnRow.Children.Add(_barNumbersBtn);
+            btnRow.Children.Add(_barListUpBtn);
+            btnRow.Children.Add(_barListDownBtn);
             btnRow.Children.Add(_barPrevTabBtn);
             btnRow.Children.Add(_barNextTabBtn);
             btnRow.Children.Add(_readingUpBtn);
@@ -98,6 +109,8 @@ namespace OrcaVoiceV5 {
             topRow.Children.Add(btnRow);
 
             _readingPanel.Children.Add(topRow);
+            _choiceStack = new StackPanel { Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed };
+            _readingPanel.Children.Add(_choiceStack);
 
             _readingCaptionBar = BubbleUiHelpers.BuildVoiceCaptionBar("说「上 / 下 / 到底部 / 切机器人 / 说话 / 关闭」或点击");
             _readingCaptionBar.Root.Margin = new Thickness(0, 7, 0, 0);
@@ -127,18 +140,26 @@ namespace OrcaVoiceV5 {
 
         private void RenderReadingOrcaBar(StateDto st) {
             bool wechat = st != null && st.State == "reading_wechat", browser = st != null && st.State == "reading_browser";
+            bool bar = st != null && IsAppBar(st.State);
+            Show(_barNumbersBtn, bar);
+            Show(_barListUpBtn, wechat);
+            Show(_barListDownBtn, wechat);
             Show(_barPrevTabBtn, browser);
             Show(_barNextTabBtn, browser);
             Show(_barInputBtn, wechat);
-            Show(_readingSwitchBtn, !wechat && !browser);
-            Show(_readingSpeakBtn, !wechat && !browser);
-            if (wechat || browser) {
+            Show(_readingSwitchBtn, !bar);
+            Show(_readingSpeakBtn, !bar || wechat || browser);
+            _readingSpeakBtn.Content = browser ? "语音搜索" : "说话";
+            Show(_choiceStack, false);
+            if (bar) {
                 _readingBotBadge.Background = GlassTheme.BgBadgeBlue;
                 _readingBotTitle.Foreground = GlassTheme.Blue;
-                _readingBotTitle.Text = wechat ? "微信" : "浏览器";
+                _readingBotTitle.Text = wechat ? "微信" : browser ? "浏览器" : "当前软件";
                 BubbleUiHelpers.SetCaptionBarDefault(_readingCaptionBar, wechat
-                    ? "说「上 / 下 / 到底部 / 输入框 / 微信找… / 关闭」或点击"
-                    : "说「下一个标签 / 第三个标签 / 上 / 下 / 关闭」或点击");
+                    ? "说「列表下翻 / 第三个 / 上 / 下 / 帮我回… / 关闭」或点击"
+                    : browser ? "说「下一个标签 / 打开… / 搜索… / 显示编号 / 关闭」或点击"
+                    : "说「显示编号 / 点 3 / 上 / 下 / 关闭」或点击");
+                RenderChoices(st);
                 return;
             }
             if (st != null && st.ReadingBot != null && !string.IsNullOrWhiteSpace(st.ReadingBot.Name)) {

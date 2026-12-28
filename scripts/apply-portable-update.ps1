@@ -1,16 +1,17 @@
 ﻿<#
 .SYNOPSIS
     Verify SHA-256 checksums and hot-update an installed OrcaVoice instance while 100% preserving
-    settings.json, enrollment\ (wake + 11-command DTW templates), keywords_custom.txt, api_key.dpapi, icons, and models.
+    settings.json, enrollment\ (wake + 11-command DTW templates), keywords_custom.txt, site_aliases.json,
+    api_key.dpapi, asr_api_key.dpapi, icons, and models.
 .DESCRIPTION
     Workflow:
       1. Strictly verify every entry in SHA256SUMS.txt before touching any installed file.
       2. Back up existing OrcaVoice.exe and orcavoice-core.exe to <InstallDir>\backup-update-<timestamp>\.
       3. Gracefully stop running OrcaVoice.exe / orcavoice-core.exe processes.
-      4. Copy new binaries and refresh keywords_cmd.txt, both in the install directory and wherever
-         settings.json points: the new table is written first, rows you added yourself are kept after it,
-         and the previous file is backed up. -UpdateKeywords writes the shipped table only.
-         keywords_custom.txt is never touched.
+      4. Copy new binaries. The wake word table is only written when it is missing or lacks the wake word;
+         -UpdateKeywords replaces it after a backup. Since v7.0 commands are recognised as whole sentences,
+         so an existing keywords_cmd.txt is no longer read. It is left where it is.
+         keywords_custom.txt, site_aliases.json and all other personal files are never touched.
       5. Cold-launch a single detached resident OrcaVoice.exe instance via explorer.exe (unless -NoLaunch).
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\apply-portable-update.ps1
@@ -150,74 +151,7 @@ if ($verified.ContainsKey("keywords.txt")) {
     }
 }
 
-# Table rows look like `d k ai :2.4 #0.18 @label`; the part before the options identifies the sound.
-function Get-KeywordTokens([string]$Row) {
-    return (($Row -replace '\s[:#@].*$', '') -replace '\s+', ' ').Trim()
-}
-
-function Get-KeywordRows([string]$Path) {
-    return @([System.IO.File]::ReadAllLines($Path, [System.Text.Encoding]::UTF8) | ForEach-Object { $_.Trim([char]0xFEFF, ' ', "`t") })
-}
-
-# The table the core really loads can be elsewhere: settings.json may name it, or name the models folder.
-function Get-ActiveCommandTables([string]$DefaultPath) {
-    $tables = @($DefaultPath)
-    $settingsFiles = @((Join-Path $InstallDir "settings.json"))
-    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
-        $settingsFiles += (Join-Path $env:LOCALAPPDATA "OrcaVoice\settings.json")
-    }
-    foreach ($file in $settingsFiles) {
-        if (-not (Test-Path -LiteralPath $file)) { continue }
-        try {
-            $settings = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
-        } catch {
-            Write-Warning "Could not read $file; only the install directory keyword table is updated from it."
-            continue
-        }
-        $candidate = [string]$settings.kws_cmd_keywords
-        if ([string]::IsNullOrWhiteSpace($candidate) -and -not [string]::IsNullOrWhiteSpace([string]$settings.models_dir)) {
-            $candidate = Join-Path ([string]$settings.models_dir) "kws-zipformer\keywords_cmd.txt"
-        }
-        if ([string]::IsNullOrWhiteSpace($candidate) -or -not [System.IO.Path]::IsPathRooted($candidate)) { continue }
-        # Personal and generated files are never a base table.
-        if ((Split-Path -Leaf $candidate) -in @("keywords_custom.txt", "keywords_cmd.merged.txt")) { continue }
-        if (Test-Path -LiteralPath $candidate) { $tables += [System.IO.Path]::GetFullPath($candidate) }
-    }
-    return @($tables | Sort-Object -Unique)
-}
-
-if ($verified.ContainsKey("keywords_cmd.txt")) {
-    $shipped = Get-KeywordRows $verified["keywords_cmd.txt"]
-    $known = @{}
-    foreach ($row in $shipped) {
-        if ($row -and -not $row.StartsWith("#")) { $known[(Get-KeywordTokens $row)] = $true }
-    }
-    New-Item -ItemType Directory -Force -Path $kwsDir | Out-Null
-    $backupIndex = 0
-    foreach ($table in (Get-ActiveCommandTables (Join-Path $kwsDir "keywords_cmd.txt"))) {
-        $rows = @($shipped)
-        $kept = @()
-        $current = @()
-        if (Test-Path -LiteralPath $table) {
-            $current = Get-KeywordRows $table
-            if (-not $UpdateKeywords) {
-                $kept = @($current | Where-Object { $_ -and -not $_.StartsWith("#") -and -not $known.ContainsKey((Get-KeywordTokens $_)) })
-                $rows += $kept
-            }
-            if (($rows -join "`n").Trim() -ceq ($current -join "`n").Trim()) {
-                Write-Host "  Command keywords already current -> $table" -ForegroundColor Green
-                continue
-            }
-            New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
-            $backupName = if ($backupIndex -eq 0) { "keywords_cmd.txt" } else { "keywords_cmd.$backupIndex.txt" }
-            $backupIndex++
-            Copy-Item -LiteralPath $table -Destination (Join-Path $backupDir $backupName) -Force
-        }
-        [System.IO.File]::WriteAllText($table, (($rows -join "`n").Trim() + "`n"), (New-Object System.Text.UTF8Encoding($false)))
-        Write-Host "  Updated command keywords -> $table ($($kept.Count) of your own rows kept)" -ForegroundColor Green
-    }
-}
-Write-Host "  Preserved settings.json, enrollment\ (wake + commands), keywords_custom.txt, api_key.dpapi, and app icon." -ForegroundColor Green
+Write-Host "  Preserved settings.json, enrollment\ (wake + commands), keywords_custom.txt, site_aliases.json, saved keys, and app icon." -ForegroundColor Green
 
 # 5) Detached single-instance cold launch via explorer.exe
 if (-not $NoLaunch) {

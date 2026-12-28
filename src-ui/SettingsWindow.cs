@@ -443,6 +443,7 @@ namespace OrcaVoiceV5 {
             // =====================================================================
             _cloudPanel = new StackPanel { Orientation = Orientation.Vertical, Visibility = Visibility.Collapsed };
 
+            _cloudPanel.Children.Add(BuildAsrPanel());
             _cloudPanel.Children.Add(MakeFieldLabel("意图理解引擎"));
             var engBorder = new Border {
                 Background = GlassTheme.BgCard,
@@ -628,7 +629,10 @@ namespace OrcaVoiceV5 {
             cloudBtns.Children.Add(btnCloudClose);
             _cloudPanel.Children.Add(cloudBtns);
 
-            root.Children.Add(_cloudPanel);
+            root.Children.Add(new ScrollViewer {
+                Content = _cloudPanel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                MaxHeight = Math.Max(460, SystemParameters.WorkArea.Height * 0.8)
+            });
 
             _animTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
             _animTimer.Tick += OnAnimTick;
@@ -753,6 +757,7 @@ namespace OrcaVoiceV5 {
         internal void ApplySettingsSnapshot(SettingsSnapshotDto dto) {
             if (dto == null) return;
             _hasSavedKey = dto.HasApiKey;
+            ApplyAsrSnapshot(dto);
             SetEngineMode(string.Equals(dto.RouterBackend, "cloud_api", StringComparison.OrdinalIgnoreCase));
             SelectComboByVal(_wireCombo, dto.CloudWireApi);
             _urlBox.Text = dto.CloudBaseUrl ?? "";
@@ -956,18 +961,27 @@ namespace OrcaVoiceV5 {
                 }
             }
 
+            string asrProblem = AsrProblem();
+            if (asrProblem != null) {
+                _cloudStatusBlock.Foreground = GlassTheme.AccentAmber;
+                _cloudStatusBlock.Text = asrProblem;
+                return;
+            }
+
             string hotkey = SelectedComboVal(_hotkeyCombo, _currentWakeHotkey);
             _currentWakeHotkey = hotkey;
             if (_ipc != null) {
-                _ipc.SendUpdateSettings(backend, wire, url, model, effort, string.IsNullOrWhiteSpace(key) ? null : key, hotkey, _currentContinuousListenSec);
+                _ipc.SendUpdateSettings(backend, wire, url, model, effort, string.IsNullOrWhiteSpace(key) ? null : key, hotkey, _currentContinuousListenSec, CurrentAsr());
             }
             UpdateHotkeySubtitle(hotkey);
             ApplyHotkeyAndShowResult(hotkey);
             _keyBox.Clear();
+            _asrKeyBox.Clear();
             _cloudStatusBlock.Foreground = GlassTheme.AccentGreen;
             _cloudStatusBlock.Text = _isCloudMode
-                ? "已保存并热切换至云端接口（本机模型内存已释放）"
-                : "已保存并热切换至本机离线（Qwen3-0.6B）";
+                ? "已保存：意图理解用云端接口"
+                : "已保存：意图理解用本机离线（Qwen3-0.6B）";
+            _cloudStatusBlock.Text += _asrCloud ? "，识别优先用云端" : "，识别在本机";
             UiLogger.Info("Settings", "Saved settings backend=" + backend + " wire=" + wire + " effort=" + effort + " wake_hotkey=" + hotkey);
         }
 
