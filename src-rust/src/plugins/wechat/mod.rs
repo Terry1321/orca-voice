@@ -115,8 +115,14 @@ fn contact_phrase(said: &Said) -> ContactPhrase {
 
 fn lookup(book: &ContactBook, spoken: &str) -> ContactMatch {
     match book.lookup(spoken) {
-        ContactMatch::NotFound => book.lookup(strip_particle(spoken)),
-        hit => hit,
+        ContactMatch::NotFound => {}
+        hit => return hit,
+    }
+    let spoken = strip_particle(spoken);
+    // Nobody is called 账 or 帐; the surname 张 is written that way at times.
+    match spoken.strip_prefix(['账', '帐']) {
+        Some(rest) => book.lookup(&format!("张{rest}")),
+        None => book.lookup(spoken),
     }
 }
 

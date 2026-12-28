@@ -115,10 +115,10 @@ impl ContactBook {
         {
             return;
         }
-        let mut keys = vec![normalize(name)];
+        let mut keys = vec![spoken_key(name)];
         for alias in aliases {
-            keys.push(normalize(alias));
-            keys.extend(alias.split(is_alias_separator).map(normalize));
+            keys.push(spoken_key(alias));
+            keys.extend(alias.split(is_alias_separator).map(spoken_key));
         }
         keys.retain(|k| k.chars().count() >= MIN_KEY_CHARS);
         if keys.is_empty() {
@@ -144,7 +144,7 @@ impl ContactBook {
 
     /// Exact match only (punctuation and case aside); no prefix, substring or fuzzy matching.
     pub fn lookup(&self, spoken: &str) -> ContactMatch {
-        let key = normalize(spoken);
+        let key = spoken_key(spoken);
         let mut hits = self
             .entries
             .iter()
@@ -160,6 +160,12 @@ impl ContactBook {
     pub fn get(&self, index: usize) -> Option<&Contact> {
         self.entries.get(index)
     }
+}
+
+/// The recogniser writes 「张三」 as 「张3」, so digits and their characters count as the same.
+fn spoken_key(name: &str) -> String {
+    let digit = |c: char| "零一二三四五六七八九".chars().zip('0'..='9').find(|(han, _)| *han == c).map_or(c, |(_, d)| d);
+    normalize(name).chars().map(digit).collect()
 }
 
 fn wants_merge(json_text: &str) -> bool {

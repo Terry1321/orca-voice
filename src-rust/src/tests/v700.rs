@@ -11,7 +11,7 @@ use crate::host::tool::{ActionPlan, RiskTier, ToolCall};
 use crate::llama::LlamaServerManager;
 use crate::plugins::browser::bookmarks::{BookmarkIndex, Found};
 use crate::plugins::browser::sites::SiteBook;
-use crate::plugins::wechat::contacts::ContactBook;
+use crate::plugins::wechat::contacts::{ContactBook, ContactMatch};
 use crate::plugins::windows_desktop::apps::SwitchCatalog;
 use crate::plugins::{registry, Choice, DESK};
 use crate::session::control::AppReadingMode;
@@ -127,6 +127,19 @@ fn a2_the_confirm_key_is_for_the_address_bar_only() {
     let compose = file("WeChatComposeBridge.cs");
     let order = ["if (!send) return", "var last = RequireSameChat(", "if (!chat.HasText(last))", "chat.ClickSend(last);"];
     assert!(order.windows(2).all(|w| at(compose, w[0]) < at(compose, w[1])));
+}
+
+#[test]
+fn a_contact_is_found_however_the_name_is_written() {
+    let book = |json: &str| ContactBook::parse(json).expect("contacts");
+    let desk = desk();
+    for said in ["微信找张3", "微信找张三。", "打开微信找账3", "微信找帐三"] {
+        assert_eq!(desk.command(said, WECHAT).as_deref(), Some("微信找:0"), "{said}");
+    }
+    assert_eq!(desk.command("微信找张4", WECHAT), None);
+    // Two people whose names now sound the same: nobody is opened.
+    let two = book(r#"{"contacts":[{"wechat_name":"张三"},{"wechat_name":"张3"}]}"#);
+    assert_eq!(two.lookup("张三"), ContactMatch::Ambiguous);
 }
 
 /// Two scripts compile the UI; a file missing from either list breaks one of them.
