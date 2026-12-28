@@ -514,7 +514,7 @@ namespace OrcaVoiceV5 {
                 return;
             }
 
-            if (!KeepsNumbers(s)) VisualNumberOverlay.Clear();
+            FollowNumbers(_current, st);
             if (s != "switching_app") _composing = false;
             if (s == "standby" || s == "enrolling") {
                 _current = st;
@@ -569,7 +569,7 @@ namespace OrcaVoiceV5 {
             } else if (s == "reading_orca_chat" || IsAppBar(s)) {
                 Width = Math.Min(s == "reading_wechat" || s == "reading_browser" ? 640 : 516, wa.Width - 48);
                 MaxHeight = wa.Height * (st.Choices.Count > 0 ? 0.6 : 0.35);
-            } else if (s == "preview_wechat_draft") {
+            } else if (s == "preview_wechat_draft" || s == "preview_confirm") {
                 Width = Math.Min(440, wa.Width - 64);
                 MaxHeight = wa.Height * 0.72;
             } else {
@@ -615,6 +615,7 @@ namespace OrcaVoiceV5 {
                         _listenBotLoc.Text = "";
                     }
                     RenderDictationTarget(st);
+                    RenderTextBefore(st);
                     _listenHintBlock.Text = string.IsNullOrWhiteSpace(st.StatusHint)
                         ? "请直接开始说（说完停顿 1.8 秒自动整理）"
                         : st.StatusHint;
@@ -688,6 +689,7 @@ namespace OrcaVoiceV5 {
                     }
                     _needsYouPanel.Visibility = Visibility.Visible;
                     RenderNeedsYouCard(st, isCustomListen);
+                    RenderTextBefore(st);
                     if (isCustomListen && _activeListeningEpoch != st.Epoch) {
                         _activeListeningEpoch = st.Epoch;
                         _stabilizeTimer.Stop();
@@ -753,8 +755,8 @@ namespace OrcaVoiceV5 {
                     BubbleUiHelpers.SetCaptionBarDefault(_previewCaptionBar, !string.IsNullOrWhiteSpace(st.StatusHint)
                         ? st.StatusHint
                         : (isHighRisk
-                            ? "生产环境 · 请说「确认发送 / 打开窗口 / 换机器人 / 重说 / 关闭」"
-                            : "请说「确认发送 / 打开窗口 / 换机器人 / 重说 / 关闭」或点击"));
+                            ? "生产环境 · 请说「确认发送 / 继续说 / 重说 / 换机器人 / 关闭」"
+                            : "请说「确认发送 / 继续说 / 重说 / 换机器人 / 关闭」或点击"));
                     break;
 
                 case "preview_wechat_draft":

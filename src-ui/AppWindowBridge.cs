@@ -59,6 +59,7 @@ namespace OrcaVoiceV5 {
     /// </summary>
     internal static class AppWindowBridge {
         private const int HardTimeoutMs = 5000;
+        internal const string Standing = "standing_numbers";
 
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
@@ -148,6 +149,8 @@ namespace OrcaVoiceV5 {
             worker.Start();
             worker.Join(hardTimeoutMs);
             result = Volatile.Read(ref finished) ?? result;
+            // The numbers look after themselves about once a second; that is not worth a line each time.
+            if (action == Standing) return result;
             UiLogger.Info("AppWindow", string.Format("{0} ok={1} status={2} elapsed={3}ms",
                 action, result.Ok, result.Status, sw.ElapsedMilliseconds));
             return result;
@@ -161,6 +164,9 @@ namespace OrcaVoiceV5 {
             if (dto.TargetId == "desktop") ShowDesktop(step);
             else ActivateTarget(dto, step);
         }
+
+        /// <summary>A dialog or another window that belongs to a main window.</summary>
+        internal static bool HasOwner(IntPtr hwnd) { return GetWindow(hwnd, GW_OWNER) != IntPtr.Zero; }
 
         internal static IntPtr Foreground() { return GetForegroundWindow(); }
 

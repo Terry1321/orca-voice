@@ -1,4 +1,5 @@
 //! FFI of the sherpa-onnx offline (whole sentence) recogniser. The struct layout must match the shipped DLL.
+use super::language::Spoken;
 use crate::sherpa_ffi::SherpaLib;
 use libloading::Symbol;
 use std::ffi::{CStr, CString};
@@ -274,6 +275,7 @@ type FnCreateOfflineRec =
 type FnDestroyOfflineRec = unsafe extern "C" fn(*const c_void);
 type FnCreateOfflineStream = unsafe extern "C" fn(*const c_void) -> *const c_void;
 type FnDestroyOfflineStream = unsafe extern "C" fn(*const c_void);
+type FnSetConfig = unsafe extern "C" fn(*const c_void, *const SherpaOnnxOfflineRecognizerConfig);
 type FnAcceptWaveformOffline = unsafe extern "C" fn(*const c_void, i32, *const c_float, i32);
 type FnDecodeOfflineStream = unsafe extern "C" fn(*const c_void, *const c_void);
 type FnGetOfflineStreamResult =
@@ -295,9 +297,52 @@ pub struct OfflineModel {
     pub tokens: String,
 }
 
+/// Hands the C configuration of `model` to `call`; its strings live only that long.
+fn with_config<T>(
+    model: &OfflineModel,
+    num_threads: i32,
+    language: Spoken,
+    call: impl FnOnce(&SherpaOnnxOfflineRecognizerConfig) -> T,
+) -> Result<T, String> {
+    let c = |s: &str| CString::new(s).map_err(|e| e.to_string());
+    let (c_model, c_tokens) = (c(&model.model)?, c(&model.tokens)?);
+    // Never "auto": with it the model writes short commands as Japanese kana or English.
+    let (c_lang, c_prov, c_method) = (c(language.code())?, c("cpu")?, c("greedy_search")?);
+    let mut cfg: SherpaOnnxOfflineRecognizerConfig = unsafe { std::mem::zeroed() };
+    cfg.feat_config.sample_rate = 16000;
+    cfg.feat_config.feature_dim = 80;
+    match model.family {
+        ModelFamily::SenseVoice => {
+            cfg.model_config.sense_voice.model = c_model.as_ptr();
+            cfg.model_config.sense_voice.language = c_lang.as_ptr();
+            cfg.model_config.sense_voice.use_itn = 1;
+        }
+        ModelFamily::Paraformer => cfg.model_config.paraformer.model = c_model.as_ptr(),
+    }
+    cfg.model_config.tokens = c_tokens.as_ptr();
+    cfg.model_config.num_threads = num_threads.max(1);
+    cfg.model_config.provider = c_prov.as_ptr();
+    cfg.decoding_method = c_method.as_ptr();
+    cfg.max_active_paths = 4;
+    Ok(call(&cfg))
+}
+
+/// Sentences that can be read after the first change of language, before the model must be loaded again.
+const STREAMS: usize = 512;
+
+/// One model in memory that reads Mandarin and Cantonese.
+///
+/// The language belongs to the recogniser, and changing it costs microseconds. But the change also resets
+/// how the library computes features for streams made afterwards, which costs accuracy in both languages.
+/// So the streams for later sentences are made just before the first change.
 pub struct OfflineRecognizer {
     lib: Arc<SherpaLib>,
+    model: OfflineModel,
+    num_threads: i32,
     rec: *const c_void,
+    language: Spoken,
+    /// `None` until the language has been changed once.
+    streams: Option<Vec<*const c_void>>,
 }
 
 unsafe impl Send for OfflineRecognizer {}
@@ -310,113 +355,91 @@ impl OfflineRecognizer {
                 return Err(format!("ASR model file empty/corrupt: {p}"));
             }
         }
-        let c = |s: &str| CString::new(s).map_err(|e| e.to_string());
-        let (c_model, c_tokens) = (c(&model.model)?, c(&model.tokens)?);
-        // Fixed language: with "auto" the model writes short commands as Japanese kana.
-        let (c_lang, c_prov, c_method) = (c("zh")?, c("cpu")?, c("greedy_search")?);
-
-        let mut cfg: SherpaOnnxOfflineRecognizerConfig = unsafe { std::mem::zeroed() };
-        cfg.feat_config.sample_rate = 16000;
-        cfg.feat_config.feature_dim = 80;
-        match model.family {
-            ModelFamily::SenseVoice => {
-                cfg.model_config.sense_voice.model = c_model.as_ptr();
-                cfg.model_config.sense_voice.language = c_lang.as_ptr();
-                cfg.model_config.sense_voice.use_itn = 1;
-            }
-            ModelFamily::Paraformer => cfg.model_config.paraformer.model = c_model.as_ptr(),
-        }
-        cfg.model_config.tokens = c_tokens.as_ptr();
-        cfg.model_config.num_threads = num_threads.max(1);
-        cfg.model_config.provider = c_prov.as_ptr();
-        cfg.decoding_method = c_method.as_ptr();
-        cfg.max_active_paths = 4;
-
-        let rec = unsafe {
-            let create: Symbol<FnCreateOfflineRec> = lib
-                .lib
-                .get(b"SherpaOnnxCreateOfflineRecognizer\0")
-                .map_err(|e| e.to_string())?;
-            create(&cfg)
-        };
+        let create: FnCreateOfflineRec = symbol(&lib, b"SherpaOnnxCreateOfflineRecognizer\0")?;
+        let language = Spoken::Mandarin;
+        let rec = with_config(model, num_threads, language, |cfg| unsafe { create(cfg) })?;
         if rec.is_null() {
             return Err("SherpaOnnxCreateOfflineRecognizer returned null".to_string());
         }
-        Ok(Self { lib, rec })
+        Ok(Self { lib, model: model.clone(), num_threads, rec, language, streams: None })
     }
 
-    pub fn transcribe(&self, samples_16k: &[f32]) -> Result<String, String> {
+    /// Only SenseVoice can be told the language.
+    pub fn speaks(&self, language: Spoken) -> bool {
+        language == Spoken::Mandarin || self.model.family == ModelFamily::SenseVoice
+    }
+
+    /// Sentences left before the model has to be loaded again; `None` for no limit.
+    pub fn sentences_left(&self) -> Option<usize> {
+        self.streams.as_ref().map(Vec::len)
+    }
+
+    fn new_stream(&self) -> Result<*const c_void, String> {
+        let create: FnCreateOfflineStream = symbol(&self.lib, b"SherpaOnnxCreateOfflineStream\0")?;
+        let stream = unsafe { create(self.rec) };
+        if stream.is_null() { Err("SherpaOnnxCreateOfflineStream returned null".to_string()) } else { Ok(stream) }
+    }
+
+    fn set_language(&mut self, language: Spoken) -> Result<(), String> {
+        if language == self.language || !self.speaks(language) {
+            return Ok(());
+        }
+        if self.streams.is_none() {
+            let streams = (0..STREAMS).map(|_| self.new_stream()).collect::<Result<_, _>>()?;
+            self.streams = Some(streams);
+        }
+        let set: FnSetConfig = symbol(&self.lib, b"SherpaOnnxOfflineRecognizerSetConfig\0")?;
+        with_config(&self.model, self.num_threads, language, |cfg| unsafe { set(self.rec, cfg) })?;
+        self.language = language;
+        Ok(())
+    }
+
+    pub fn transcribe(&mut self, samples_16k: &[f32], language: Spoken) -> Result<String, String> {
         if samples_16k.len() < 800 {
             return Ok(String::new());
         }
+        let accept: FnAcceptWaveformOffline = symbol(&self.lib, b"SherpaOnnxAcceptWaveformOffline\0")?;
+        let decode: FnDecodeOfflineStream = symbol(&self.lib, b"SherpaOnnxDecodeOfflineStream\0")?;
+        let get_res: FnGetOfflineStreamResult = symbol(&self.lib, b"SherpaOnnxGetOfflineStreamResult\0")?;
+        let destroy_res: FnDestroyOfflineRecResult =
+            symbol(&self.lib, b"SherpaOnnxDestroyOfflineRecognizerResult\0")?;
+        let destroy_stream: FnDestroyOfflineStream = symbol(&self.lib, b"SherpaOnnxDestroyOfflineStream\0")?;
+        self.set_language(language)?;
+        let stream = match &mut self.streams {
+            Some(streams) => streams.pop().ok_or("no_streams_left")?,
+            None => self.new_stream()?,
+        };
         unsafe {
-            let create_st: Symbol<FnCreateOfflineStream> = self
-                .lib
-                .lib
-                .get(b"SherpaOnnxCreateOfflineStream\0")
-                .map_err(|e| e.to_string())?;
-            let destroy_st: Symbol<FnDestroyOfflineStream> = self
-                .lib
-                .lib
-                .get(b"SherpaOnnxDestroyOfflineStream\0")
-                .map_err(|e| e.to_string())?;
-            let accept: Symbol<FnAcceptWaveformOffline> = self
-                .lib
-                .lib
-                .get(b"SherpaOnnxAcceptWaveformOffline\0")
-                .map_err(|e| e.to_string())?;
-            let decode: Symbol<FnDecodeOfflineStream> = self
-                .lib
-                .lib
-                .get(b"SherpaOnnxDecodeOfflineStream\0")
-                .map_err(|e| e.to_string())?;
-            let get_res: Symbol<FnGetOfflineStreamResult> = self
-                .lib
-                .lib
-                .get(b"SherpaOnnxGetOfflineStreamResult\0")
-                .map_err(|e| e.to_string())?;
-            let destroy_res: Symbol<FnDestroyOfflineRecResult> = self
-                .lib
-                .lib
-                .get(b"SherpaOnnxDestroyOfflineRecognizerResult\0")
-                .map_err(|e| e.to_string())?;
-
-            let stream = create_st(self.rec);
-            if stream.is_null() {
-                return Err("SherpaOnnxCreateOfflineStream returned null".to_string());
-            }
             accept(stream, 16000, samples_16k.as_ptr(), samples_16k.len() as i32);
             decode(self.rec, stream);
-            let res_ptr = get_res(stream);
+            let result = get_res(stream);
             let mut text = String::new();
-            if !res_ptr.is_null() {
-                if !(*res_ptr).text.is_null() {
-                    text = CStr::from_ptr((*res_ptr).text)
-                        .to_string_lossy()
-                        .trim()
-                        .to_string();
+            if !result.is_null() {
+                if !(*result).text.is_null() {
+                    text = CStr::from_ptr((*result).text).to_string_lossy().trim().to_string();
                 }
-                destroy_res(res_ptr);
+                destroy_res(result);
             }
-            destroy_st(stream);
+            destroy_stream(stream);
             Ok(text)
         }
     }
 }
 
+/// A function of the library, which stays loaded as long as `lib` is held.
+fn symbol<F: Copy>(lib: &SherpaLib, name: &[u8]) -> Result<F, String> {
+    let found: Symbol<F> = unsafe { lib.lib.get(name) }.map_err(|e| e.to_string())?;
+    Ok(*found)
+}
+
 impl Drop for OfflineRecognizer {
     fn drop(&mut self) {
-        if !self.rec.is_null() {
-            unsafe {
-                if let Ok(d) = self
-                    .lib
-                    .lib
-                    .get::<FnDestroyOfflineRec>(b"SherpaOnnxDestroyOfflineRecognizer\0")
-                {
-                    d(self.rec);
-                }
-            }
-            self.rec = ptr::null();
+        if let Ok(destroy) = symbol::<FnDestroyOfflineStream>(&self.lib, b"SherpaOnnxDestroyOfflineStream\0") {
+            self.streams.take().into_iter().flatten().for_each(|s| unsafe { destroy(s) });
         }
+        if let Ok(destroy) = symbol::<FnDestroyOfflineRec>(&self.lib, b"SherpaOnnxDestroyOfflineRecognizer\0") {
+            unsafe { destroy(self.rec) };
+        }
+        self.rec = ptr::null();
     }
 }

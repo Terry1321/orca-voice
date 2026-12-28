@@ -29,8 +29,9 @@ pub struct CmdEnrollSpec {
     pub single_char: bool,
 }
 
-/// Curated 11 reversible navigation commands for optional personal DTW acoustic calibration (v6.2.0).
-/// Irreversible `"发送"` is PERMANENTLY removed from DTW enrollment & matching!
+/// Curated 10 reversible navigation commands for optional personal DTW acoustic calibration (v6.2.0).
+/// Neither 「发送」 nor 「关闭」 is among them: 「全屏」 once sounded like the recording of 「关闭」 and closed the
+/// card (v7.0.1), so both are only ever read as words. Old recordings of them are ignored.
 /// Stored strictly under `%LOCALAPPDATA%\OrcaVoice\enrollment\commands\` — NEVER touches wake enrollment!
 pub const CMD_ENROLL_SPECS: &[CmdEnrollSpec] = &[
     CmdEnrollSpec {
@@ -103,13 +104,6 @@ pub const CMD_ENROLL_SPECS: &[CmdEnrollSpec] = &[
         min_dur_sec: 0.30,
         single_char: false,
     },
-    CmdEnrollSpec {
-        slug: "close",
-        label: "关闭",
-        canonical_cmd: "关闭",
-        min_dur_sec: 0.18,
-        single_char: false,
-    },
 ];
 
 pub fn find_spec_by_slug(slug: &str) -> Option<&'static CmdEnrollSpec> {
@@ -119,7 +113,7 @@ pub fn find_spec_by_slug(slug: &str) -> Option<&'static CmdEnrollSpec> {
 /// v6.1.3 Calibrated effective DTW threshold based on 12x12 personal template matrix:
 /// - Ordinals (`ord1..6`): tightly capped at `0.36` (inter-class floor `0.302` between ord5/ord6).
 /// - Single-char scroll (`scroll_up`/`scroll_down`): `0.40` (inter-class distance `0.479`, others `>= 0.647`).
-/// - Non-ordinal control (`scroll_bottom`/`switch_bot`/`send`/`close`): `0.42` (inter-class floor `>= 0.521`).
+/// - Non-ordinal control (`scroll_bottom`/`switch_bot`): `0.42` (inter-class floor `>= 0.521`).
 ///
 /// Dynamically lifts older saved thresholds without modifying any user template on disk!
 pub fn effective_threshold_for_slug(slug: &str, saved_thr: f32) -> f32 {
@@ -275,7 +269,7 @@ impl CommandEnrollmentProfile {
             .collect()
     }
 
-    /// Add or replace a recording take for one of the 11 curated navigation commands (keeps up to 2 takes).
+    /// Add or replace a recording take for one of the curated navigation commands (keeps up to 2 takes).
     pub fn record_take(
         &mut self,
         cmd_dir: &Path,
@@ -444,7 +438,7 @@ impl CommandEnrollmentProfile {
                 continue;
             }
             // v6.2.0: Permanently ignore legacy `"send"` (or any removed/irreversible send entry)
-            // while preserving the remaining 11 navigation commands from older cmd_profiles.json!
+            // while preserving the remaining navigation commands from older cmd_profiles.json!
             let Some(spec) = find_spec_by_slug(&entry.slug) else {
                 continue;
             };
@@ -548,7 +542,7 @@ impl CommandEnrollmentProfile {
     }
 }
 
-/// Interactive recording state machine for single-command or 11-command sequential batch enrollment.
+/// Interactive recording state machine for single-command or sequential batch enrollment.
 pub struct CmdEnrollSession {
     pub active: bool,
     pub queue: Vec<&'static str>,

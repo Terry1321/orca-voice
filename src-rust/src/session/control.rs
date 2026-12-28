@@ -14,6 +14,7 @@ pub const CONTACT_CMD_PREFIX: &str = "微信找:";
 pub const WECHAT_CMD_PREFIX: &str = "微信操作:";
 pub const TAB_CMD_PREFIX: &str = "标签:";
 pub const COMPOSE_CMD_PREFIX: &str = "微信写:";
+pub const HOME_CMD: &str = "回主菜单";
 pub const SEARCH_BY_VOICE_CMD: &str = "语音搜索";
 
 /// Which program the compact bar is operating.
@@ -167,9 +168,9 @@ impl VoiceStateMachine {
     /// Opens the bar in the current epoch.
     pub(crate) fn enter_reading_app(&mut self, mode: AppReadingMode, reason: &str) {
         self.status_hint = match mode {
-            AppReadingMode::WeChat => "微信 · 说「列表下 / 第三个 / 上 / 下 / 回复他说… / 关闭」",
-            AppReadingMode::Browser => "浏览器 · 说「下个标签 / 搜索… / 标号 / 上 / 下 / 关闭」",
-            AppReadingMode::Screen => "当前软件 · 说「标号 / 点 3 / 上 / 下 / 列表下 / 关闭」",
+            AppReadingMode::WeChat => "微信 · 说「第三个 / 列表下 / 上 / 下 / 回复他说… / 关闭」",
+            AppReadingMode::Browser => "浏览器 · 说「第三个 / 关闭第三个 / 恢复标签 / 网页标号 / 搜索… / 关闭」",
+            AppReadingMode::Screen => "当前软件 · 说「标号 / 点 3 / 全屏 / 下一个表 / 上 / 下 / 关闭」",
         }
         .to_string();
         self.set_state(VoiceState::ReadingApp(mode), reason);

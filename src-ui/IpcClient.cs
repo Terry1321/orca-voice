@@ -71,6 +71,8 @@ namespace OrcaVoiceV5 {
         /// <summary>v7.0: the open WeChat chat, what a dictation is for (`wechat`, `search` or empty), and a numbered list.</summary>
         public string WechatRecipient = "";
         public string DictationFor = "";
+        /// <summary>The text that 「继续说」 adds to.</summary>
+        public string TextBefore = "";
         public List<string> Choices = new List<string>();
     }
 
@@ -145,6 +147,9 @@ namespace OrcaVoiceV5 {
         public string AsrCloudBaseUrl = "";
         public string AsrCloudModel = "";
         public bool HasAsrApiKey = false;
+        public string AsrLanguageMode = "zh_yue";
+        public bool EvalRecording = false;
+        public int EvalRecordingCount = 0;
     }
 
     internal sealed class CloudModelsDto {
@@ -185,7 +190,7 @@ namespace OrcaVoiceV5 {
         public string CurrentSlug = "";
         public string CurrentLabel = "";
         public int Step = 0;
-        public int Total = 11;
+        public int Total = 10;
         public string Hint = "";
         public bool Ok = true;
         public int EnrolledCount = 0;
@@ -914,10 +919,7 @@ namespace OrcaVoiceV5 {
                 d["continuous_listen_sec"] = continuousListenSec.Value;
             }
             if (asr != null) {
-                d["asr_mode"] = asr.Mode;
-                d["asr_cloud_base_url"] = asr.BaseUrl;
-                d["asr_cloud_model"] = asr.Model;
-                if (asr.ApiKey != null) d["asr_api_key"] = asr.ApiKey;
+                AddAsrSettings(d, asr);
             }
             return SendRaw(d);
         }

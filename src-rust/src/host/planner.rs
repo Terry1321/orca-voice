@@ -3,7 +3,7 @@
 use super::policy::{Gate, PolicyGate, Source};
 use super::tool::{ActionPlan, ArgKind, ArgSpec, RiskTier, ToolCall};
 use super::{normalize, strip_particle, Registry, Route, Said, Verdict};
-use crate::plugins::{Choice, DesktopStep, ScreenContext};
+use crate::plugins::{cantonese, Choice, DesktopStep, ScreenContext};
 use std::time::{Duration, Instant};
 
 /// After a lone 「别」 on a card that can send, a sentence that starts within this time does nothing.
@@ -82,20 +82,21 @@ pub enum Layout {
 
 /// 「别」 / 「不要」 on its own: what follows after a short pause is probably still negated.
 pub fn is_lone_negation(text: &str) -> bool {
-    LONE_NEGATIONS.contains(&strip_particle(&normalize(text)))
+    let norm = normalize(text);
+    LONE_NEGATIONS.contains(&strip_particle(&norm)) || cantonese::LONE_REFUSALS.contains(&strip_particle(&norm))
 }
 
 /// The recogniser puts a question mark behind plain commands. Returns the sentence without it, unless its
 /// words ask something themselves.
 fn without_added_mark(text: &str) -> Option<&str> {
-    const ASKING: &[char] = &['吗', '么', '嘛', '呢', '啥', '谁', '哪', '几', '怎', '多', '何', '否', '是', '能', '可'];
+    const ASKING: &[char] = &['吗', '么', '嘛', '呢', '啥', '谁', '哪', '几', '咩', '乜', '怎', '多', '何', '否', '是', '能', '可'];
     let plain = text.trim_end().strip_suffix(['?', '？'])?;
     let short = (1..=8).contains(&normalize(plain).chars().count());
     (short && !plain.contains(['?', '？']) && !plain.contains(ASKING)).then_some(plain)
 }
 
 fn takes_back(norm: &str) -> bool {
-    TAKE_BACK.iter().any(|w| norm.contains(w))
+    TAKE_BACK.iter().any(|w| norm.contains(w)) || cantonese::refuses(norm)
 }
 
 impl HostCore {
@@ -284,12 +285,14 @@ impl HostCore {
         self.registry.specs().any(|t| t.risk == RiskTier::L2ExternalSend && t.states.contains(&state))
     }
 
-    fn risk(&self, plan: &ActionPlan) -> RiskTier {
+    pub(super) fn risk(&self, plan: &ActionPlan) -> RiskTier {
         let risks = plan.steps.iter().map(|s| self.registry.spec(&s.tool).map_or(RiskTier::L2ExternalSend, |t| t.risk));
         risks.max().unwrap_or(RiskTier::L0Reversible)
     }
 
     fn understand_exactly(&self, text: &str, ctx: &ScreenContext) -> Verdict {
+        let mandarin = cantonese::to_mandarin(&normalize(text));
+        let text = mandarin.as_deref().unwrap_or(text);
         if let Some(plan) = self.two_steps(text, ctx) {
             return Verdict::Do(plan);
         }

@@ -45,7 +45,7 @@ pub fn number(s: &str) -> Option<usize> {
     }
 }
 
-const CLICK_VERBS: &[&str] = &["点击", "点一下", "点开", "点", "打开", "选择", "选中", "选", "进入", "切到"];
+const CLICK_VERBS: &[&str] = &["点击", "点一下", "点开", "点", "打开", "选择", "选中", "选", "进入", "切换到", "切到", "切"];
 
 /// 「第三个」, 「打开第三个」, 「点 3」, 「三号」. A bare number is not a command.
 pub fn numbered_item(body: &str) -> Option<usize> {
@@ -55,7 +55,7 @@ pub fn numbered_item(body: &str) -> Option<usize> {
     let nth = rest.strip_prefix('第');
     let core = nth.unwrap_or(rest);
     let counted = core.strip_suffix(['个', '号', '行', '条', '位']);
-    if verb.is_none() && nth.is_none() && !core.ends_with('号') {
+    if (verb.is_none() || verb == Some("切")) && nth.is_none() && !core.ends_with('号') {
         return None;
     }
     number(counted.unwrap_or(core))

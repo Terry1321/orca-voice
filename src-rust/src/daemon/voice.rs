@@ -3,9 +3,13 @@ use super::bg::{
     describe_cmd_receipt, resolve_api_key_for_probe, spawn_async_send, spawn_plan, spawn_send_needs_you_reply,
 };
 use super::{Daemon, PendingListen, PALETTE_RECEIPT};
+use crate::asr::language::Spoken;
 use crate::asr::worker::AsrJob;
+use crate::asr::language::LanguageMode;
 use crate::asr::{cloud, AsrMode, AsrOutput};
+use crate::eval_recordings;
 use crate::cmd_enrollment::CMD_DTW_MIN_RMS;
+use crate::host::hearing::{Doubt, Settled};
 use crate::host::llm_planner::{self, Question};
 use crate::host::planner::{Decision, Layout, Moment};
 use crate::host::policy::Source;
@@ -20,6 +24,7 @@ use crate::plugins::orca::cards::{is_bot_name_command, ordinal_keyword_index};
 use crate::plugins::orca::cli::BotEntry;
 use crate::plugins::orca::names::resolve_bot_for_keyword;
 use crate::plugins::windows_desktop::apps::SwitchCatalog;
+use crate::plugins::Screen;
 use crate::session::control::AppReadingMode;
 use crate::session::desktop::{ACTION_RUN_PLAN, ACTION_WECHAT_COMPOSE};
 use crate::session::{ListeningFastAction, SessionEffect, VoiceState};
@@ -56,6 +61,9 @@ pub struct Heard {
     /// From the change of card to the first sound of the sentence.
     pub since_card_ms: u64,
     pub pcm: Arc<Vec<f32>>,
+    /// The card it was said to, and whether the user speaks Cantonese too. `None` for a dictation.
+    pub screen: Option<Arc<Screen>>,
+    pub both_languages: bool,
     /// The recording of a long dictation rather than a command.
     pub dictation: bool,
 }
@@ -133,6 +141,8 @@ impl Daemon {
             speech_ms: sentence.speech_ms,
             since_card_ms: sentence.started.saturating_duration_since(self.card_since).as_millis() as u64,
             pcm: Arc::clone(&pcm),
+            screen: on_card.then(|| Arc::new(self.sm.owned_screen())),
+            both_languages: LanguageMode::parse(&self.cfg.asr_language_mode) == LanguageMode::Both,
             dictation: false,
         };
         self.asr.submit(AsrJob {
@@ -141,6 +151,7 @@ impl Daemon {
             pcm,
             hotwords: Arc::clone(&self.hotwords),
             context_hint: "电脑操作口令",
+            language: Spoken::Mandarin,
             patient: false,
         });
     }
@@ -154,13 +165,13 @@ impl Daemon {
         if is_superseded(heard.ended.elapsed(), self.spoke_again(&heard), false) {
             return self.pass_over(&heard, "sentence_superseded", result.as_ref().ok().map(|out| out.text.as_str()));
         }
-        let text = match result {
+        let (text, second, engine) = match result {
             Ok(out) => {
                 let missed = AsrMode::parse(&self.cfg.asr_mode) == AsrMode::CloudFirst && out.provider != cloud::PROVIDER;
                 if missed && !std::mem::replace(&mut self.cloud_miss_told, true) {
                     self.notice.set(Some(CLOUD_MISSED));
                 }
-                out.text
+                (out.text, out.second, out.provider)
             }
             Err(e) => {
                 logger::log_event("sentence_failed", json!({ "error": e }));
@@ -174,6 +185,11 @@ impl Daemon {
             let spoken = !heard.is_faint() && !normalize(&text).is_empty();
             return if spoken { self.caption(&text, SAID_TOO_EARLY, -2) } else { self.caption("", "", -1) };
         }
+        self.record(&heard, engine, &text);
+        let text = match self.settle_readings(&heard, text, second) {
+            Some(text) => text,
+            None => return,
+        };
         match heard.state {
             VoiceState::Standby => {
                 if self.settings_visible && hides_settings(&text) {
@@ -193,6 +209,38 @@ impl Daemon {
                 }
             }
             _ => self.on_card_sentence(&heard, &text),
+        }
+    }
+
+    /// The words to act on after both readings; `None` when they do not agree that something is to be sent.
+    fn settle_readings(&mut self, heard: &Heard, first: String, second: Option<Result<String, String>>) -> Option<String> {
+        let Some(second) = second else {
+            return Some(first);
+        };
+        let screen = self.sm.screen();
+        let Some(doubt) = self.host.doubt(&first, &screen, heard.both_languages) else {
+            return Some(first);
+        };
+        let second = second.as_ref().map(String::as_str).map_err(String::as_str);
+        let settled = self.host.settle(doubt, &first, second, &screen);
+        let used_second = matches!(&settled, Settled::Words(w) if *w != first);
+        logger::log_event("second_reading", json!({ "state": heard.state.as_str(), "sends": doubt == Doubt::Sends, "used": used_second }));
+        match settled {
+            Settled::Words(words) => Some(words),
+            Settled::DoNotSend => {
+                self.pass_over(heard, "send_not_agreed", second.ok());
+                self.caption(&first, SAY_IT_FULLY, -2);
+                None
+            }
+        }
+    }
+
+    /// Only with the user's switch on, only short sentences said to a card, and never one whose words are
+    /// a name, a message or something to look up.
+    fn record(&self, heard: &Heard, engine: &str, text: &str) {
+        let on_card = !matches!(heard.state, VoiceState::Standby | VoiceState::Listening | VoiceState::ListeningNeedsYouCustom);
+        if self.cfg.eval_recording && on_card && !heard.dictation && !self.host.holds_free_text(text, &self.sm.screen()) {
+            eval_recordings::store_later(Arc::clone(&heard.pcm), heard.state.as_str(), heard.since_card_ms, engine);
         }
     }
 

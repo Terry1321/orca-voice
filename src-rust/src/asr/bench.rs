@@ -146,7 +146,7 @@ pub fn run(cfg: &AppConfig) -> Result<(), String> {
     let (mut new_score, mut old_score) = (Score::default(), Score::default());
     for (file, want) in list.lines().filter_map(|l| l.split_once('\t')) {
         let pcm = load_wav_16k(&dir.join(file).to_string_lossy())?;
-        let request = AsrRequest { pcm_16k: &pcm, hotwords: &[], context_hint: "" };
+        let request = AsrRequest { pcm_16k: &pcm, hotwords: &[], context_hint: "", language: Default::default() };
         let started = Instant::now();
         let new_text = local.transcribe(&request)?.text;
         let new_ok = new_score.add(want, &new_text, started.elapsed());

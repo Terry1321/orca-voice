@@ -1,8 +1,10 @@
 //! Work that must not block the microphone loop, and the events it answers with.
 use super::voice::Heard;
+use crate::asr::language::LanguageMode;
 use crate::asr::{AsrMode, AsrOutput};
 use crate::config::AppConfig;
 use crate::dpapi;
+use crate::eval_recordings;
 use crate::enrollment::EnrollmentProfile;
 use crate::host::llm_planner;
 use crate::host::tool::ActionPlan;
@@ -12,7 +14,7 @@ use crate::logger;
 use crate::plugins::browser::bookmarks::BookmarkIndex;
 use crate::plugins::orca::cli::{BotEntry, DispatchResult, NeedsYouFetchResult, NeedsYouItem, OrcaCli};
 use crate::plugins::orca::names::resolve_open_bot_for_keyword;
-use crate::session::control::{is_desktop_command, scroll_direction};
+use crate::session::control::{is_desktop_command, HOME_CMD, scroll_direction};
 use crate::session::{VoiceState, VoiceStateMachine};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -76,11 +78,14 @@ pub fn make_settings_snapshot(
         asr_cloud_base_url: cfg.asr_cloud_base_url.clone(),
         asr_cloud_model: cfg.asr_cloud_model.clone(),
         has_asr_api_key: dpapi::has_saved_secret(&AppConfig::asr_key_path()),
+        asr_language_mode: LanguageMode::parse(&cfg.asr_language_mode).as_str().to_string(),
+        eval_recording: cfg.eval_recording,
+        eval_recording_count: eval_recordings::count(&AppConfig::eval_recordings_dir()),
     }
 }
 
 pub fn describe_cmd_receipt(kw: &str, sm: &VoiceStateMachine) -> (String, i32) {
-    if is_desktop_command(kw)
+    if (is_desktop_command(kw) && kw != HOME_CMD)
         || (matches!(sm.state, VoiceState::ReadingApp(_)) && scroll_direction(kw).is_some())
     {
         return sm.describe_control_receipt(kw);
@@ -133,6 +138,7 @@ pub fn describe_cmd_receipt(kw: &str, sm: &VoiceStateMachine) -> (String, i32) {
         "确认发送" => ("已确认发送".to_string(), -1),
         "换机器人" | "切换机器人" => ("切换机器人".to_string(), -1),
         "重选" => ("返回选项".to_string(), -1),
+        "继续说" => ("接着录入".to_string(), -1),
         "重说" => ("重新收音".to_string(), -1),
         "打开窗口" => {
             if let Some(ref b) = sm.selected_bot {

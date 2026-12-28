@@ -14,6 +14,10 @@ namespace OrcaVoiceV5 {
         private bool _asrCloud, _hasSavedAsrKey;
         /// <summary>The saved local mode; `auto` also covers another local model named in the settings file.</summary>
         private string _asrLocalMode = "auto";
+        private Button _bothLanguagesBtn, _mandarinOnlyBtn;
+        private bool _mandarinOnly;
+        private CheckBox _evalSwitch;
+        private TextBlock _evalStatus;
 
         private UIElement BuildAsrPanel() {
             var panel = new StackPanel { Orientation = Orientation.Vertical };
@@ -28,6 +32,22 @@ namespace OrcaVoiceV5 {
             panel.Children.Add(new Border {
                 Background = GlassTheme.BgCard, BorderBrush = GlassTheme.BorderHairline, BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(9), Padding = new Thickness(3), Margin = new Thickness(0, 4, 0, 8), Child = choices
+            });
+
+            panel.Children.Add(MakeFieldLabel("说话语言"));
+            _bothLanguagesBtn = BuildSegmentButton("普通话 + 粤语（默认）");
+            _bothLanguagesBtn.Click += (s, e) => SetLanguages(false);
+            _mandarinOnlyBtn = BuildSegmentButton("只说普通话");
+            _mandarinOnlyBtn.Click += (s, e) => SetLanguages(true);
+            var languages = new Grid();
+            languages.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            languages.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            Grid.SetColumn(_mandarinOnlyBtn, 1);
+            languages.Children.Add(_bothLanguagesBtn);
+            languages.Children.Add(_mandarinOnlyBtn);
+            panel.Children.Add(new Border {
+                Background = GlassTheme.BgCard, BorderBrush = GlassTheme.BorderHairline, BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(9), Padding = new Thickness(3), Margin = new Thickness(0, 4, 0, 8), Child = languages
             });
 
             _asrForm = new StackPanel { Orientation = Orientation.Vertical, Margin = new Thickness(2, 0, 2, 6) };
@@ -56,8 +76,43 @@ namespace OrcaVoiceV5 {
             testRow.Children.Add(_asrTestStatus);
             _asrForm.Children.Add(testRow);
             panel.Children.Add(_asrForm);
+            panel.Children.Add(BuildEvalPanel());
+            SetLanguages(false);
             SetAsrMode(false);
             return panel;
+        }
+
+        /// <summary>Off unless the user switches it on and saves.</summary>
+        private UIElement BuildEvalPanel() {
+            var panel = new StackPanel { Orientation = Orientation.Vertical, Margin = new Thickness(0, 2, 0, 12) };
+            _evalSwitch = new CheckBox {
+                IsChecked = false, FontFamily = GlassTheme.UiFont, FontSize = 12.5, Foreground = GlassTheme.TextPrimary, VerticalContentAlignment = VerticalAlignment.Center,
+                Content = new TextBlock { Text = "本机真声评测录音（仅存本机，24 小时自动清理，绝不上传）", TextWrapping = TextWrapping.Wrap }
+            };
+            panel.Children.Add(_evalSwitch);
+            panel.Children.Add(new TextBlock {
+                Text = "只存唤醒后的短口令声音，用来比较识别效果；不存识别文字，也不录听写正文。保存后生效。",
+                FontSize = 11, Foreground = GlassTheme.TextTertiary, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 6)
+            });
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            var clear = GlassTheme.CreateSecondaryPill("一键清空评测录音", 28, 12, 118);
+            clear.Click += (s, e) => ClearEvalRecordings();
+            _evalStatus = new TextBlock { FontSize = 11.5, Foreground = GlassTheme.TextTertiary, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
+            row.Children.Add(clear);
+            row.Children.Add(_evalStatus);
+            panel.Children.Add(row);
+            return panel;
+        }
+
+        private void ClearEvalRecordings() {
+            if (_ipc != null && _ipc.SendClearEvalRecordings()) _evalStatus.Text = "正在清空...";
+            else ShowNotSent(_evalStatus, "没有清空");
+        }
+
+        private void SetLanguages(bool mandarinOnly) {
+            _mandarinOnly = mandarinOnly;
+            StyleSegment(_bothLanguagesBtn, !mandarinOnly);
+            StyleSegment(_mandarinOnlyBtn, mandarinOnly);
         }
 
         /// <summary>Tries what is in the boxes now, saved or not.</summary>
@@ -116,6 +171,10 @@ namespace OrcaVoiceV5 {
             _asrTestBtn.IsEnabled = true;
             _asrKeyStatus.Text = "识别 API Key · " + (dto.HasAsrApiKey ? "已加密保存（重新输入才会覆盖）" : "将通过 Windows DPAPI 加密保存");
             SetAsrMode(dto.AsrMode == "cloud_first");
+            SetLanguages(dto.AsrLanguageMode == "zh");
+            _evalSwitch.IsChecked = dto.EvalRecording;
+            _evalStatus.Foreground = GlassTheme.TextTertiary;
+            _evalStatus.Text = dto.EvalRecordingCount == 0 ? "本机没有评测录音" : "本机现有 " + dto.EvalRecordingCount + " 段";
         }
 
         /// <summary>Null when the form is complete, otherwise what is missing.</summary>
@@ -130,7 +189,8 @@ namespace OrcaVoiceV5 {
             string key = _asrKeyBox.Password.Trim();
             return new AsrSettings {
                 Mode = _asrCloud ? "cloud_first" : _asrLocalMode,
-                BaseUrl = _asrUrlBox.Text.Trim(), Model = _asrModelBox.Text.Trim(), ApiKey = key.Length == 0 ? null : key
+                BaseUrl = _asrUrlBox.Text.Trim(), Model = _asrModelBox.Text.Trim(), ApiKey = key.Length == 0 ? null : key,
+                LanguageMode = _mandarinOnly ? "zh" : "zh_yue", EvalRecording = _evalSwitch.IsChecked == true
             };
         }
     }

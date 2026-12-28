@@ -1,7 +1,7 @@
 use super::control::{AppReadingMode, APP_CMD_PREFIX, CONTACT_CMD_PREFIX};
 use super::desktop::{ACTION_RUN_PLAN, ACTION_WECHAT_COMPOSE};
 use crate::plugins::windows_desktop::apps::{builtin_targets, AppTarget, SwitchCatalog};
-use crate::plugins::{ScreenContext, DESK, DESK_AND_PICKER};
+use crate::plugins::{Screen, ScreenContext, DESK, DESK_AND_BROWSING};
 use crate::logger;
 use crate::session::{SessionEffect, VoiceState, VoiceStateMachine};
 use crate::session::reading::PostToastAction;
@@ -31,6 +31,16 @@ pub struct PendingSwitch {
 impl VoiceStateMachine {
     pub fn set_switch_catalog(&mut self, catalog: Arc<SwitchCatalog>) {
         self.switch_catalog = catalog;
+    }
+
+    /// `screen` for another thread.
+    pub fn owned_screen(&self) -> Screen {
+        Screen {
+            state: self.state.as_str(),
+            catalog: Arc::clone(&self.switch_catalog),
+            bots: self.bots.clone(),
+            choices: self.choices.clone(),
+        }
     }
 
     /// What the plugins may know about the current card.
@@ -75,7 +85,7 @@ impl VoiceStateMachine {
             }
             return (false, SessionEffect::None);
         }
-        if !DESK_AND_PICKER.contains(&self.state.as_str()) {
+        if !DESK_AND_BROWSING.contains(&self.state.as_str()) {
             return (false, SessionEffect::None);
         }
         let target: Option<AppTarget> = kw.strip_prefix(APP_CMD_PREFIX).and_then(|id| self.switch_catalog.target_by_id(id)).cloned();

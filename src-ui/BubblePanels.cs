@@ -156,6 +156,8 @@ namespace OrcaVoiceV5 {
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 7, 0, 0)
             };
+            _listenBeforeBox = BuildTextBefore(out _listenBefore);
+            _listeningPanel.Children.Add(_listenBeforeBox);
             _listeningPanel.Children.Add(_listenHintBlock);
             _contentStack.Children.Add(_listeningPanel);
 
@@ -320,6 +322,10 @@ namespace OrcaVoiceV5 {
             btnChangeBot.Margin = new Thickness(5, 0, 0, 0);
             btnChangeBot.Click += (s, e) => { if (_ipc != null) _ipc.SendCommand("change_bot"); };
 
+            var btnContinue = GlassTheme.CreateSecondaryPill("继续说", 28, 12, 52);
+            btnContinue.Margin = new Thickness(5, 0, 0, 0);
+            btnContinue.Click += (s, e) => ContinueDraft(_previewEditBox, _previewCaptionBar);
+
             var btnRetry = GlassTheme.CreateSecondaryPill("重说", 28, 12, 46);
             btnRetry.Margin = new Thickness(5, 0, 0, 0);
             btnRetry.Click += (s, e) => { if (_ipc != null) _ipc.SendCommand("retry_speak"); };
@@ -330,13 +336,14 @@ namespace OrcaVoiceV5 {
 
             prevBtnRow.Children.Add(_previewSendBtn);
             prevBtnRow.Children.Add(_previewSendAmberBtn);
+            prevBtnRow.Children.Add(btnContinue);
             prevBtnRow.Children.Add(btnOpenWin);
             prevBtnRow.Children.Add(btnChangeBot);
             prevBtnRow.Children.Add(btnRetry);
             prevBtnRow.Children.Add(btnPrevClose);
             prevStack.Children.Add(prevBtnRow);
 
-            _previewCaptionBar = BubbleUiHelpers.BuildVoiceCaptionBar("请说「确认发送 / 打开窗口 / 换机器人 / 重说 / 关闭」或点击");
+            _previewCaptionBar = BubbleUiHelpers.BuildVoiceCaptionBar("请说「确认发送 / 继续说 / 重说 / 换机器人 / 关闭」或点击");
             prevStack.Children.Add(_previewCaptionBar.Root);
 
             _previewCardBorder.Child = prevStack;

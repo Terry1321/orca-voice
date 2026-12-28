@@ -20,7 +20,6 @@ const CHOOSING: &str = "choosing_bot";
 const BOT: ArgSpec = ArgSpec::new("bot", "编号 1 到 6，或机器人名", ArgKind::Line { max: 64 });
 
 const TOOLS: &[ToolSpec] = &[
-    ToolSpec::new("check_needs_you", "查看有没有需要用户处理的任务", L0, &[], &[PALETTE, CHOOSING, "preview_confirm"]),
     ToolSpec::new("list_bots", "列出机器人，供用户选一个切过去看", L0, &[], &[PALETTE, READING_ORCA]),
     ToolSpec::new("talk_to_bot", "对一个机器人说话：先听写，再由用户确认发送", L0, &[BOT], &[PALETTE, CHOOSING]),
     ToolSpec::new("switch_orca_bot_inplace", "切到一个机器人的聊天页", L0, &[BOT], &[PALETTE, READING_ORCA, PICKER]),
@@ -37,7 +36,7 @@ const TOOLS: &[ToolSpec] = &[
 
 /// Answers to the open card. They select, step or close; none of them writes or sends.
 const REPLIES: &[&str] = &[
-    "关闭", "重说", "重选", "其他", "上一个", "下一个", "换机器人", "打开窗口", "回复", "往上滚", "往下滚", "往上翻", "往下翻",
+    "关闭", "重说", "继续说", "重选", "其他", "上一个", "下一个", "换机器人", "打开窗口", "回复", "往上滚", "往下滚", "往上翻", "往下翻",
     "滚到顶部", "滚到底部", "第一个", "第二个", "第三个", "第四个", "第五个", "第六个",
 ];
 
@@ -112,7 +111,6 @@ impl AppPlugin for OrcaPlugin {
     fn route(&self, call: &ToolCall, _ctx: &ScreenContext, _alone: bool) -> Route {
         let bot = call.text("bot");
         Route::Session(match call.tool.as_str() {
-            "check_needs_you" => "查看待处理".to_string(),
             "list_bots" => "切换机器人".to_string(),
             "talk_to_bot" => bot.parse().ok().and_then(names::ordinal_keyword).unwrap_or(bot).to_string(),
             "switch_orca_bot_inplace" => format!("打开:{bot}"),
@@ -123,7 +121,6 @@ impl AppPlugin for OrcaPlugin {
 
     fn describe(&self, call: &ToolCall) -> String {
         match call.tool.as_str() {
-            "check_needs_you" => "查看待处理任务".to_string(),
             "list_bots" => "列出机器人".to_string(),
             "talk_to_bot" => format!("对 {} 说话", call.text("bot")),
             "switch_orca_bot_inplace" => format!("切到 {}", call.text("bot")),

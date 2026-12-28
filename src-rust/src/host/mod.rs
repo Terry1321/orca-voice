@@ -1,5 +1,6 @@
 //! Layer 3: from words to a checked plan (docs/V70_RUST_ARCHITECTURE_BLUEPRINT.md §二).
 //! The host knows tools, risks and the order of planning. It names no application.
+pub mod hearing;
 pub mod llm_planner;
 pub mod planner;
 pub mod policy;

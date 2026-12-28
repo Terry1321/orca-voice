@@ -39,6 +39,7 @@ namespace OrcaVoiceV5 {
             WeChatSelfTest.Case("privacy: without the core nothing is logged but command names, and saving says it failed", NothingLeaks);
             WeChatSelfTest.Case("plan: messages from the core are read completely", PlanIsParsed);
             WeChatSelfTest.Case("audit: the confirm key exists in BrowserNavBridge only", NoConfirmKey);
+            NumbersSelfTest.AddCases();
             return WeChatSelfTest.Finish(reportPath);
         }
 
@@ -54,6 +55,9 @@ namespace OrcaVoiceV5 {
             shoot("2_wechat_bar", new StateDto { State = "reading_wechat", Epoch = 2 });
             shoot("3_browser_choices", new StateDto { State = "reading_browser", Epoch = 3, Choices = { "示例周报", "示例周报模板", "周报归档" }, StatusHint = "收藏夹里有 3 条「周报」· 说「第一个 / 第二个…」" });
             shoot("4_screen_bar", new StateDto { State = "reading_screen", Epoch = 4 });
+            shoot("7_continue", new StateDto { State = "listening", Epoch = 5, DictationFor = "wechat", WechatRecipient = "示例研发群(12)", TextBefore = "收到，我下午三点前把文档发出来。", StatusHint = "请接着说，新内容会加在原文后面（原文已保留）" });
+            shoot("8_bot_draft", new StateDto { State = "preview_confirm", Epoch = 6, SelectedBot = new BotDto { Name = "主助理", LocationLabel = "本机" }, PendingPrompt = "请整理今天的任务。" });
+            shoot("9_browser_bar", new StateDto { State = "reading_browser", Epoch = 7 });
             bubble.Close();
             foreach (bool cloud in new[] { false, true }) {
                 var settings = new SettingsWindow(null) { AllowRealClose = true };
@@ -718,6 +722,7 @@ namespace OrcaVoiceV5 {
                 var bubble = new BubbleWindow(ipc, null);
                 bubble.ApplyState(new StateDto { State = "preview_wechat_draft", Epoch = 1, WechatRecipient = secret + "name", PendingPrompt = secret + "draft" });
                 foreach (string action in new[] { "send", "fill", "redo" }) Call(bubble, "RunDraftAction", action);
+                Call(bubble, "ContinueDraft", Field<System.Windows.Controls.TextBox>(bubble, "_draftBox"), Field<VoiceCaptionBar>(bubble, "_draftCaptionBar"));
                 bubble.Close();
 
                 string log = string.Concat(System.IO.Directory.GetFiles(System.IO.Path.Combine(home, "logs")).Select(f => System.IO.File.ReadAllText(f)));
@@ -746,7 +751,7 @@ namespace OrcaVoiceV5 {
         /// constant and as `ldc.i4.s 13` or `ldc.i4 13`.
         /// </summary>
         private static void NoConfirmKey() {
-            var guarded = new[] { "WeChat", "NativeInput", "WheelScroll", "AppWindowBridge", "BrowserTabBridge", "Desktop", "Uia", "Clipboard", "TitleStamp", "ChatView", "VisualNumber" };
+            var guarded = new[] { "WeChat", "NativeInput", "WheelScroll", "AppWindowBridge", "BrowserTab", "TabFinder", "UiNode", "Office", "Desktop", "Uia", "Clipboard", "TitleStamp", "ChatView", "VisualNumber" };
             int methods = 0;
             foreach (var type in typeof(DesktopSelfTest).Assembly.GetTypes()) {
                 var outer = type;

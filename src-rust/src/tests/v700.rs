@@ -155,7 +155,7 @@ fn only_a_plain_confirmation_sends() {
             let got = desk.command_or(&text, Some("确认发送"), state);
             assert!(got.as_deref().is_none_or(|c| c == "关闭"), "{text} @ {state}: {got:?}");
         }
-        for text in ["确定发送", "确认回复", "确认提交", "发送", "确认", "确认确认发送", "确认发送确认发送"] {
+        for text in ["确定发", "确定发送吗", "确认回复", "确认提交", "发送", "确认", "确认确认发送", "确认发送确认发送"] {
             assert_eq!(desk.command_or(text, Some("确认发送"), state), None, "{text} @ {state}");
         }
         for before in ["", "好", "好的", "嗯", "行", "请", "那", "直接"] {
@@ -238,7 +238,7 @@ fn a_sentence_that_was_passed_over_raises_a_doubt() {
     assert!(!HostCore::new(registry()).passed_over(Some("不要"), start, &desk.ctx(WECHAT)), "nothing to send here");
     // Every way out of the daemon before `decide` leaves its mark.
     let daemon = std::fs::read_to_string(repo().join("src-rust/src/daemon/voice.rs")).expect("voice.rs");
-    assert_eq!(daemon.matches("self.pass_over(").count(), 4);
+    assert_eq!(daemon.matches("self.pass_over(").count(), 5);
 }
 
 /// Gate A R1 P2-3: a number is clicked only after the user has seen and said it.
@@ -557,7 +557,7 @@ fn cloud_questions_hold_no_names_or_addresses() {
 /// The fallback is already there when the cloud is late, broken or silent.
 #[test]
 fn cloud_recognition_falls_back_to_the_local_text() {
-    let out = |text: &str, provider| Ok(AsrOutput { text: text.to_string(), provider, elapsed_ms: 1 });
+    let out = |text: &str, provider| Ok(AsrOutput { text: text.to_string(), provider, elapsed_ms: 1, second: None });
     let local = move || out("本机", "local");
     assert_eq!(cloud_or(move || out("云端", "cloud"), local).expect("text").text, "云端");
     assert_eq!(cloud_or(move || out("  ", "cloud"), local).expect("text").text, "本机");

@@ -1,4 +1,5 @@
 //! Offline provider: SenseVoiceSmall by default, any other configured sherpa-onnx offline model instead.
+use super::language::{is_foreign, Spoken};
 use super::offline_ffi::{ModelFamily, OfflineModel, OfflineRecognizer};
 use super::{AsrMode, AsrOutput, AsrProvider, AsrRequest};
 use crate::config::AppConfig;
@@ -11,6 +12,8 @@ use std::time::{Duration, Instant};
 const THREADS: i32 = 4;
 /// A one-syllable command is shorter than the network's receptive field; silence around it helps.
 const PAD_SAMPLES: usize = 16000 / 5;
+/// With fewer left the model is loaded again on the next wake (see `OfflineRecognizer`).
+const ENOUGH_SENTENCES: usize = 128;
 const TARGET_PEAK: f32 = 0.5;
 const MAX_GAIN: f32 = 30.0;
 
@@ -97,6 +100,28 @@ impl LocalAsr {
         Err(problem)
     }
 
+    fn sentences_left(&self) -> Option<usize> {
+        self.engine.as_ref().and_then(|(engine, _)| engine.sentences_left())
+    }
+
+    fn reload(&mut self) -> Result<(), String> {
+        self.engine = None;
+        self.ensure_loaded()
+    }
+
+    /// On wake: ready for a whole session, however many sentences it has.
+    pub fn warm(&mut self) -> Result<(), String> {
+        if self.sentences_left().is_some_and(|n| n < ENOUGH_SENTENCES) {
+            self.engine = None;
+        }
+        self.ensure_loaded()
+    }
+
+    /// Whether the loaded model can read Cantonese too.
+    pub fn speaks_cantonese(&self) -> bool {
+        self.engine.as_ref().is_some_and(|(engine, _)| engine.speaks(Spoken::Cantonese))
+    }
+
     pub fn unload_if_idle(&mut self) {
         if self.engine.is_some() && self.last_used.elapsed() >= self.idle_unload {
             self.engine = None;
@@ -112,10 +137,15 @@ impl AsrProvider for LocalAsr {
 
     fn transcribe(&mut self, request: &AsrRequest) -> Result<AsrOutput, String> {
         self.ensure_loaded()?;
+        if self.sentences_left() == Some(0) {
+            self.reload()?;
+        }
         let started = Instant::now();
-        let (engine, provider) = self.engine.as_ref().ok_or("local_asr_not_loaded")?;
-        let text = engine.transcribe(&prepare(request.pcm_16k))?;
+        let (engine, provider) = self.engine.as_mut().ok_or("local_asr_not_loaded")?;
+        let provider = *provider;
+        let text = engine.transcribe(&prepare(request.pcm_16k), request.language)?;
+        let text = if is_foreign(&text) { String::new() } else { text };
         self.last_used = Instant::now();
-        Ok(AsrOutput { text, provider, elapsed_ms: started.elapsed().as_millis() as u64 })
+        Ok(AsrOutput { text, provider, elapsed_ms: started.elapsed().as_millis() as u64, second: None })
     }
 }

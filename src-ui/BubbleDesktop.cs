@@ -11,7 +11,7 @@ namespace OrcaVoiceV5 {
     /// requests that act on other windows.
     /// </summary>
     internal sealed partial class BubbleWindow {
-        private const string DraftHint = "核对收件人与内容：说「确认发送」发出，或说「填入」仅填输入框";
+        private const string DraftHint = "核对收件人与内容：说「确认发送」发出，「继续说」接着加，或「填入」仅填输入框";
 
         private StackPanel _draftPanel;
         private TextBlock _draftTarget;
@@ -20,6 +20,8 @@ namespace OrcaVoiceV5 {
         private Button _draftSendBtn, _draftFillBtn;
         private VoiceCaptionBar _draftCaptionBar;
         private StackPanel _choiceStack;
+        private Border _listenBeforeBox, _nyCustomBeforeBox;
+        private TextBlock _listenBefore, _nyCustomBefore;
         /// <summary>True from the moment a message is handed to WeChat until the next state arrives.</summary>
         private bool _composing;
 
@@ -57,22 +59,49 @@ namespace OrcaVoiceV5 {
             _draftSendBtn.Click += (s, e) => RunDraftAction("send");
             _draftFillBtn = GlassTheme.CreateSecondaryPill("仅填入", 28, 12, 56);
             _draftFillBtn.Click += (s, e) => RunDraftAction("fill");
+            var more = GlassTheme.CreateSecondaryPill("继续说", 28, 12, 56);
+            more.Click += (s, e) => ContinueDraft(_draftBox, _draftCaptionBar);
             var redo = GlassTheme.CreateSecondaryPill("重说", 28, 12, 46);
             redo.Click += (s, e) => RunDraftAction("redo");
             var close = GlassTheme.CreateSecondaryPill("关闭", 28, 12, 46);
             close.Click += (s, e) => OnCloseClicked("btn_close_wechat_draft");
             var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-            foreach (var b in new[] { _draftSendBtn, _draftFillBtn, redo, close }) {
+            foreach (var b in new[] { _draftSendBtn, more, _draftFillBtn, redo, close }) {
                 b.Margin = new Thickness(5, 0, 0, 0);
                 row.Children.Add(b);
             }
             _draftPanel.Children.Add(row);
-            _draftCaptionBar = BubbleUiHelpers.BuildVoiceCaptionBar("说「确认发送 / 填入 / 重说 / 关闭」或点击");
+            _draftCaptionBar = BubbleUiHelpers.BuildVoiceCaptionBar("说「确认发送 / 继续说 / 填入 / 重说 / 关闭」或点击");
             _draftPanel.Children.Add(_draftCaptionBar.Root);
             _contentStack.Children.Add(_draftPanel);
         }
 
         private const string CoreGone = "小冰后台没有连上，没有发送，请过几秒再试";
+
+        /// <summary>「继续说」 on any card with a text: what stands in the box now is kept, and more is dictated behind it.</summary>
+        private void ContinueDraft(TextBox box, VoiceCaptionBar caption) {
+            if (_ipc == null) return;
+            _draftSyncTimer.Stop();
+            if (!_ipc.SendDraftAction("continue", box.Text ?? "", _current.Epoch)) BubbleUiHelpers.SetCaptionBarDefault(caption, CoreGone);
+        }
+
+        /// <summary>The text that waits for more, shown above the new words.</summary>
+        private static Border BuildTextBefore(out TextBlock text) {
+            text = new TextBlock {
+                FontSize = 12, Foreground = GlassTheme.TextSecondary, TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 66
+            };
+            return new Border {
+                Background = GlassTheme.BgBadgeBlue, CornerRadius = new CornerRadius(8), Padding = new Thickness(9, 5, 9, 5),
+                Margin = new Thickness(0, 7, 0, 0), Visibility = Visibility.Collapsed, Child = text
+            };
+        }
+
+        private void RenderTextBefore(StateDto st) {
+            bool any = !string.IsNullOrEmpty(st.TextBefore);
+            _listenBefore.Text = _nyCustomBefore.Text = any ? "已保留原文：" + st.TextBefore : "";
+            Show(_listenBeforeBox, any);
+            Show(_nyCustomBeforeBox, any);
+        }
 
         private void RunDraftAction(string action) {
             if (_current.State != "preview_wechat_draft" || _ipc == null) return;
@@ -97,14 +126,14 @@ namespace OrcaVoiceV5 {
                 _draftBox.Text = text;
                 _suppressDraftSync = false;
             }
-            BubbleUiHelpers.SetCaptionBarDefault(_draftCaptionBar, "说「确认发送 / 填入 / 重说 / 关闭」或点击");
+            BubbleUiHelpers.SetCaptionBarDefault(_draftCaptionBar, "说「确认发送 / 继续说 / 填入 / 重说 / 关闭」或点击");
         }
 
         /// <summary>Who or what the dictated text is for, when it is not a bot.</summary>
         private void RenderDictationTarget(StateDto st) {
             if (st.DictationFor == "wechat") {
                 _listenBotName.Text = "发给：微信 · " + st.WechatRecipient;
-                _listenBotLoc.Text = "说完先核对，不会直接发出";
+                _listenBotLoc.Text = st.TextBefore.Length > 0 ? "" : "说完先核对，不会直接发出";
             } else if (st.DictationFor == "search") {
                 _listenBotName.Text = "语音搜索";
                 _listenBotLoc.Text = "";
@@ -135,10 +164,16 @@ namespace OrcaVoiceV5 {
                 var c = _current;
                 return c != null && (c.Epoch > plan.Epoch || c.Epoch == plan.Epoch && c.State == "standby");
             };
+            NumbersWait();
             ThreadPool.QueueUserWorkItem(_ => {
                 var outcome = DesktopPlanRunner.Run(plan, shown, cancelled);
                 Dispatcher.BeginInvoke(new Action(() => {
                     ShowNumbers(cancelled() ? null : outcome.Numbers);
+                    foreach (var s in plan.Steps) {
+                        if (s.Tool == "hide_numbers") _numbersOff = true;
+                        if (s.Tool == "show_numbers") _numbersOff = false;
+                    }
+                    NumbersDone();
                     if (_ipc != null) _ipc.SendDesktopResult(plan.Epoch, "run_plan", outcome.Result, "", outcome.App);
                 }));
             });

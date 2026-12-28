@@ -2,6 +2,7 @@
 pub mod bookmarks;
 pub mod sites;
 
+use super::windows_desktop::MAX_NUMBER;
 use super::phrases::{after_any, is_remark, number};
 use super::{Choice, DesktopStep, ScreenContext, DESK, READING_BROWSER, READING_WECHAT};
 use crate::host::tool::{ArgKind, ArgSpec, RiskTier, ToolCall, ToolSpec};
@@ -41,6 +42,16 @@ const TOOLS: &[ToolSpec] = &[
     )
     .follows(),
     ToolSpec::new("search_web", "在新标签页搜索", L0, &[ArgSpec::new("query", "搜索内容", QUERY)], DESK).follows(),
+    // Closing can be undone, but only the user knows which tab is no longer needed.
+    ToolSpec::new(
+        "close_tab",
+        "关闭浏览器里当前或某个编号的标签",
+        L0,
+        &[ArgSpec::new("number", "标签编号；不填就是当前标签", ArgKind::Number { min: 1, max: MAX_NUMBER as u8 }).optional()],
+        &[READING_BROWSER],
+    )
+    .by_user_only(),
+    ToolSpec::new("restore_tab", "重新打开刚关闭的标签", L0, &[], &[READING_BROWSER]),
     ToolSpec::new("voice_search", "先听写搜索内容，再搜索", L0, &[], DESK),
 ];
 
@@ -78,6 +89,29 @@ fn tab(body: &str) -> Option<String> {
     })
 }
 
+const CLOSE_CURRENT: &[&str] = &[
+    "关闭当前标签", "关闭当前标签页", "关掉当前标签", "关掉当前标签页", "关闭这个标签", "关闭这个标签页", "关掉这个标签", "关掉这个标签页", "关闭当前页",
+    "关掉当前页", "关闭当前页面", "关闭这一页", "关掉这一页", "关闭本页", "关闭当前网页", "关闭这个网页", "关掉这个网页",
+];
+const RESTORE_TAB: &[&str] = &[
+    "恢复标签", "恢复标签页", "撤销关闭", "撤销关闭标签", "恢复关闭的标签", "恢复关闭的标签页", "恢复刚才的标签", "恢复刚关闭的标签", "重新打开标签",
+    "重新打开关闭的标签", "恢复刚才关闭的标签",
+];
+
+/// 「关闭第三个」, 「关掉第三个标签」, 「关闭窗口 3」. The number has to be marked as one: 「关一个」 is not.
+fn tab_to_close(body: &str) -> Option<usize> {
+    let rest = ["关闭", "关掉", "关上", "关了", "关"].iter().find_map(|v| body.strip_prefix(v))?;
+    let named = ["标签页", "标签", "窗口"].iter().find_map(|n| rest.strip_prefix(n));
+    let rest = named.unwrap_or(rest);
+    let nth = rest.strip_prefix('第');
+    let core = nth.unwrap_or(rest);
+    let core = ["标签页", "标签", "窗口"].iter().find_map(|n| core.strip_suffix(n)).unwrap_or(core);
+    if named.is_none() && nth.is_none() && !core.ends_with('号') {
+        return None;
+    }
+    number(core.strip_suffix(['个', '号']).unwrap_or(core)).filter(|n| (1..=MAX_NUMBER).contains(n))
+}
+
 /// A complete phrase without free text.
 fn plain(body: &str, ctx: &ScreenContext) -> Option<ToolCall> {
     if NEW_TAB.contains(&body) {
@@ -87,6 +121,17 @@ fn plain(body: &str, ctx: &ScreenContext) -> Option<ToolCall> {
         return Some(ToolCall::new("switch_tab").with("to", to));
     }
     let here = ctx.state == READING_BROWSER;
+    if here {
+        if CLOSE_CURRENT.contains(&body) {
+            return Some(ToolCall::new("close_tab"));
+        }
+        if let Some(n) = tab_to_close(body) {
+            return Some(ToolCall::new("close_tab").with("number", n));
+        }
+        if RESTORE_TAB.contains(&body) {
+            return Some(ToolCall::new("restore_tab"));
+        }
+    }
     if matches!(body, "语音搜索" | "用语音搜索" | "开始语音搜索") || (here && SEARCH_BARE.contains(&body)) {
         return Some(ToolCall::new("voice_search"));
     }
@@ -167,6 +212,7 @@ impl AppPlugin for BrowserPlugin {
         match call.tool.as_str() {
             "switch_tab" if alone => Route::Session(format!("{TAB_CMD_PREFIX}{}", call.text("to"))),
             "switch_tab" => step("switch_tab", call.text("to")),
+            "close_tab" => step("close_tab", &call.args.get("number").map_or(String::new(), |_| call.number("number").to_string())),
             "voice_search" => Route::Session(SEARCH_BY_VOICE_CMD.to_string()),
             "search_web" => step("search_web", call.text("query")),
             "open_url" => match ctx.catalog.sites.resolve(call.text("site")) {
@@ -197,6 +243,9 @@ impl AppPlugin for BrowserPlugin {
         match call.tool.as_str() {
             "switch_tab" => "切换标签".to_string(),
             "new_tab" => "打开新标签页".to_string(),
+            "close_tab" if call.number("number") > 0 => format!("关闭第 {} 个标签", call.number("number")),
+            "close_tab" => "关闭当前标签".to_string(),
+            "restore_tab" => "恢复刚关闭的标签".to_string(),
             "open_url" => format!("打开「{}」", call.text("site")),
             "open_bookmark" => format!("打开收藏「{}」", call.text("query")),
             "search_web" => format!("搜索「{}」", call.text("query")),

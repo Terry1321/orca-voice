@@ -78,6 +78,10 @@ impl VoiceStateMachine {
                         self.dictation_channel = "failed".to_string();
                         self.dictation_channel_note = "本机语音识别超时（15s）".to_string();
                     }
+                    let why = if is_fb { "本机语音识别超时" } else { "收音连接超时" };
+                    if self.reopen_draft(why, reason_tag) {
+                        return (true, Some(reason_tag.to_string()));
+                    }
                     if self.state == VoiceState::ListeningNeedsYouCustom {
                         self.status_hint = if is_fb {
                             "本机语音识别超时（15s），已自动返回选项".to_string()
@@ -139,6 +143,9 @@ impl VoiceStateMachine {
                 } else if total_elapsed >= wait_open {
                     self.wetype_active = false;
                     self.request_wetype_release(now);
+                    if self.reopen_draft("没有录到新内容", "draft_continue_12s_timeout") {
+                        return (true, Some("no_speech_12s_timeout".to_string()));
+                    }
                     if self.state == VoiceState::ListeningNeedsYouCustom {
                         self.status_hint = "未录到内容，请说编号或点击「0 其他」重录".to_string();
                         self.set_state(

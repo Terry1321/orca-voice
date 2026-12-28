@@ -1,4 +1,4 @@
-use super::control::{APP_CMD_PREFIX, COMPOSE_CMD_PREFIX, CONTACT_CMD_PREFIX, SEARCH_BY_VOICE_CMD};
+use super::control::{APP_CMD_PREFIX, COMPOSE_CMD_PREFIX, CONTACT_CMD_PREFIX, HOME_CMD, SEARCH_BY_VOICE_CMD};
 use super::desktop::Dictation;
 use crate::plugins::orca::names::{resolve_bot_for_keyword, resolve_open_bot_for_keyword};
 use crate::logger;
@@ -19,6 +19,7 @@ impl VoiceStateMachine {
         }
 
         match kw {
+            "取消操作" if self.reopen_draft("已停止收音", "kws_listening:取消操作") => ListeningFastAction::CancelStandby,
             "取消操作" | "关闭窗口" | "退出小冰" | "退出小卡" => {
                 logger::log_event(
                     "kws_listening_fast",
@@ -59,6 +60,16 @@ impl VoiceStateMachine {
             self.start_dictation(Dictation::Search, new_epoch_for_cancel, "voice_search");
             return (true, SessionEffect::None);
         }
+        if kw == "继续说" {
+            return (self.continue_draft(new_epoch_for_cancel), SessionEffect::None);
+        }
+        if kw == HOME_CMD {
+            if !crate::plugins::DESK_AND_BROWSING.contains(&self.state.as_str()) {
+                return (false, SessionEffect::None);
+            }
+            self.wake_command_palette(new_epoch_for_cancel, false, "go_home");
+            return (true, SessionEffect::None);
+        }
         if self.state == VoiceState::PreviewWeChatDraft {
             match kw {
                 "确认发送" => return self.confirm_draft(true, None, new_epoch_for_cancel),
@@ -77,10 +88,8 @@ impl VoiceStateMachine {
                 return (true, SessionEffect::None);
             }
             "查看待处理" | "第零个" => {
-                if matches!(
-                    self.state,
-                    VoiceState::CommandPalette | VoiceState::ChoosingBot | VoiceState::PreviewConfirm
-                ) {
+                let browsing = crate::plugins::DESK_AND_BROWSING.contains(&self.state.as_str());
+                if browsing || self.state == VoiceState::ChoosingBot {
                     self.enter_loading_needs_you(new_epoch_for_cancel, "kws_cmd:查看待处理");
                     return (true, SessionEffect::FetchNeedsYou(new_epoch_for_cancel));
                 }

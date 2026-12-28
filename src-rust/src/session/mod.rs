@@ -1,5 +1,6 @@
 //! The card session: which card is open, what is pending, and when it times out.
 //! It receives commands that already passed the policy gate and answers with effects.
+pub mod append;
 pub mod commands;
 pub mod control;
 pub mod desktop;
@@ -111,6 +112,8 @@ pub struct UiSnapshot {
     pub dictation_for: &'static str,
     /// Numbered list of the browser bar.
     pub choices: Vec<Choice>,
+    /// While more is dictated for a text: that text.
+    pub text_before: String,
 }
 
 pub struct VoiceStateMachine {
@@ -146,6 +149,8 @@ pub struct VoiceStateMachine {
     pub(crate) pending_switch: Option<PendingSwitch>,
     pub wechat_recipient: String,
     pub(crate) dictation: Option<Dictation>,
+    /// A text that waits for more words (`append`).
+    put_aside: Option<append::PutAside>,
     pub choices: Vec<Choice>,
 
     pub state_entered_at: Instant,
@@ -235,6 +240,7 @@ impl VoiceStateMachine {
             pending_switch: None,
             wechat_recipient: String::new(),
             dictation: None,
+            put_aside: None,
             choices: Vec::new(),
             state_entered_at: now,
             last_activity_at: now,
@@ -298,6 +304,7 @@ impl VoiceStateMachine {
                 None => "",
             },
             choices: self.choices.clone(),
+            text_before: self.text_before().to_string(),
         }
     }
 
@@ -323,6 +330,7 @@ impl VoiceStateMachine {
             self.post_toast_action = PostToastAction::Bar(purpose.bar());
         }
         self.dictation = None;
+        self.put_aside = None;
         self.choices.clear();
         self.wechat_recipient.clear();
         if !matches!(
@@ -644,6 +652,9 @@ impl VoiceStateMachine {
             "fallback_asr_error",
             json!({ "epoch": epoch, "state": self.state.as_str(), "error": err }),
         );
+        if self.reopen_draft(&format!("本机识别失败（{err}）"), "fallback_asr_failed_append") {
+            return true;
+        }
         if was_ny {
             self.status_hint = format!("本机识别失败（{}），请重选或点击「0 其他」", err);
             self.set_state(VoiceState::ReviewingNeedsYou, "fallback_asr_failed_ny");
@@ -699,6 +710,9 @@ impl VoiceStateMachine {
             }),
         );
 
+        if self.finish_append(&trimmed) {
+            return WetypeFinalOutcome::None;
+        }
         if let Some(purpose) = self.dictation.take() {
             return self.on_dictated(purpose, trimmed);
         }
@@ -871,11 +885,11 @@ impl VoiceStateMachine {
         self.selected_bot = Some(bot.clone());
         self.status_hint = if is_hr {
             format!(
-                "{} 涉及生产环境 · 请说「确认发送 / 打开窗口 / 换机器人 / 重说 / 关闭」",
+                "{} 涉及生产环境 · 请说「确认发送 / 继续说 / 重说 / 换机器人 / 关闭」",
                 bot.name
             )
         } else {
-            "请说「确认发送 / 打开窗口 / 换机器人 / 重说 / 关闭」或点击".to_string()
+            "请说「确认发送 / 继续说 / 重说 / 换机器人 / 关闭」或点击".to_string()
         };
         self.set_state(VoiceState::PreviewConfirm, "enter_preview_confirm");
     }

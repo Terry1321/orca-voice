@@ -156,9 +156,9 @@ namespace OrcaVoiceV5 {
                 _readingBotTitle.Foreground = GlassTheme.Blue;
                 _readingBotTitle.Text = wechat ? "微信" : browser ? "浏览器" : "当前软件";
                 BubbleUiHelpers.SetCaptionBarDefault(_readingCaptionBar, wechat
-                    ? "说「列表下翻 / 第三个 / 上 / 下 / 帮我回… / 关闭」或点击"
-                    : browser ? "说「下一个标签 / 打开… / 搜索… / 显示编号 / 关闭」或点击"
-                    : "说「显示编号 / 点 3 / 上 / 下 / 关闭」或点击");
+                    ? "说「第三个 / 列表下翻 / 上 / 下 / 帮我回… / 返回主页 / 关闭」"
+                    : browser ? "说「第三个 / 关闭第三个 / 恢复标签 / 网页标号 / 搜索… / 关闭」"
+                    : "说「显示编号 / 第三个 / 下一个文档 / 下一个表 / 全屏 / 关闭」");
                 RenderChoices(st);
                 return;
             }

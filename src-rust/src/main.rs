@@ -8,6 +8,7 @@ mod daemon;
 mod dpapi;
 mod enrollment;
 mod eval;
+mod eval_recordings;
 mod host;
 mod ipc;
 mod llama;
@@ -31,12 +32,17 @@ const CHECKS: &[(&str, Check)] = &[
     ("--e2e-v631", eval::v631::run),
     ("--e2e-v700", eval::v700::run),
     ("--e2e-v701", eval::v701::run),
+    ("--e2e-v701-yue", eval::v701_yue::run),
+    ("--e2e-v701-zh", eval::v701_yue::run_mandarin),
     ("--bench-asr", asr::bench::run),
     ("--e2e-gate3-chaos", eval::chaos::run_gate3_chaos),
     ("--e2e-v61-open-live", eval::chaos::run_v61_open_live),
 ];
 
 fn run(args: &[String], cfg: AppConfig) -> Result<(), String> {
+    if let Some(dir) = args.iter().position(|a| a == "--bench-asr").and_then(|i| args.get(i + 1)) {
+        return eval::asr_dir::run(&cfg, std::path::Path::new(dir));
+    }
     if let Some((_, check)) = CHECKS.iter().find(|(name, _)| args.iter().any(|a| a == name)) {
         return check(&cfg);
     }

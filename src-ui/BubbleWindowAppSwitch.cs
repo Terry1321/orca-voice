@@ -17,10 +17,11 @@ namespace OrcaVoiceV5 {
             if (dto == null) return;
             if (dto.TargetId == "wechat") RunSwitch(dto, "app_control", WeChatChatActions.Run);
             else {
-                // The page changes, so its numbers are read again when there were any.
-                bool numbered = VisualNumberOverlay.Current != null;
-                VisualNumberOverlay.Clear();
-                RunSwitch(dto, "app_control", BrowserTabBridge.Run, numbered);
+                bool scrolls = Array.IndexOf(WeChatChatActions.Directions, dto.Action) >= 0;
+                var shown = VisualNumberOverlay.Current;
+                // Tabs stay while the page moves. Numbers in the page are read again.
+                if (!scrolls || shown != null && !shown.IsStanding) VisualNumberOverlay.Clear();
+                RunSwitch(dto, "app_control", BrowserTabBridge.Run, scrolls && shown != null && shown.IsPage);
             }
         }
 
@@ -33,6 +34,7 @@ namespace OrcaVoiceV5 {
             _prevForeground = IntPtr.Zero;
             _focusWasActivated = false;
             ulong ep = dto.Epoch;
+            NumbersWait();
             Func<bool> cancelled = () => {
                 var c = _current;
                 return c != null && (c.Epoch > ep || (c.Epoch == ep && c.State != "switching_app" && !(action == "app_control" && IsAppBar(c.State))));
@@ -40,11 +42,17 @@ namespace OrcaVoiceV5 {
             ThreadPool.QueueUserWorkItem(_ => {
                 var r = run(dto, cancelled);
                 if (_ipc != null) _ipc.SendOrcaActionResult(ep, action, r.Ok, r.Status, "", r.Detail);
-                if (!renumber || !r.Ok || cancelled()) return;
+                if (!renumber || !r.Ok || cancelled()) {
+                    Dispatcher.BeginInvoke(new Action(NumbersDone));
+                    return;
+                }
                 var plan = new PlanDto { Epoch = ep, App = "browser" };
-                plan.Steps.Add(new PlanStepDto { Tool = "show_numbers" });
+                plan.Steps.Add(new PlanStepDto { Tool = "show_page_numbers" });
                 var numbers = DesktopPlanRunner.Run(plan, null, cancelled).Numbers;
-                Dispatcher.BeginInvoke(new Action(() => { if (!cancelled()) ShowNumbers(numbers); }));
+                Dispatcher.BeginInvoke(new Action(() => {
+                    if (!cancelled()) ShowNumbers(numbers);
+                    NumbersDone();
+                }));
             });
         }
     }

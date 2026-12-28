@@ -1,7 +1,7 @@
 //! What can be said on the bot cards of v6: the grammar, and which command each card accepts.
 use super::cli::BotEntry;
 use crate::llama::{is_check_needs_you_intent, strip_punct_and_space};
-use crate::plugins::{BARS, PREVIEW_DRAFT};
+use crate::plugins::{cantonese, BARS, PREVIEW_DRAFT};
 use crate::session::control::{is_app_reading_state, is_desktop_command};
 
 /// Shared negation / modification / ambiguity blockers (v6.0.1).
@@ -22,7 +22,7 @@ pub fn has_negation_or_edit_intent(text: &str) -> bool {
         "别确认", "不确认", "不用确认", "别确定", "不确定", "不用确定", "先不", "暂不",
         "不用发", "没确认", "还没", "是否", "要不要", "能不能", "可以吗", "好吗",
     ];
-    BLOCKERS.iter().any(|w| norm.contains(w))
+    BLOCKERS.iter().any(|w| norm.contains(w)) || cantonese::refuses(&norm)
 }
 
 /// How 「切换机器人」 is written when it was clipped or misheard. It only opens the list to choose from.
@@ -38,14 +38,18 @@ const NEEDS_YOU_ALIKE: &[&str] = &[
     "看看有什么需要的", "看看有什么需要", "看有什么需要的", "什么需要的", "又什么需要的",
 ];
 
-/// All that may stand before 「确认发送」. Refusals, questions and delays cannot be listed completely, and
+/// The two sentences that send. Nothing shorter does, and nothing that merely contains them.
+const SEND_PHRASES: &[&str] = &["确认发送", "确定发送"];
+
+/// All that may stand before them. Refusals, questions and delays cannot be listed completely, and
 /// one misheard syllable (「何时」 as 「核实」) gets past any such list, so everything else does not send.
 const SEND_OPENERS: &[&str] = &["", "好", "好的", "嗯", "行", "请", "那", "直接"];
 
-/// The only sentence that sends anything: 「确认发送」, alone or right after one of `SEND_OPENERS`.
+/// The only sentences that send anything: one of `SEND_PHRASES`, alone or right after one of `SEND_OPENERS`.
 pub fn is_clean_affirmative_confirm_send(raw_text: &str) -> bool {
-    !raw_text.contains(['?', '？'])
-        && strip_punct_and_space(raw_text).strip_suffix("确认发送").is_some_and(|before| SEND_OPENERS.contains(&before))
+    let norm = strip_punct_and_space(raw_text);
+    let before = SEND_PHRASES.iter().find_map(|p| norm.strip_suffix(p));
+    !raw_text.contains(['?', '？']) && before.is_some_and(|b| SEND_OPENERS.contains(&b))
 }
 
 /// Extract all distinct digits `0..=6` mentioned in a normalized Chinese utterance.
@@ -90,7 +94,7 @@ pub fn ordinal_keyword_index(kw: &str) -> Option<usize> {
 /// Strictly rejects negation/edit phrases and dual-number conflicts (e.g. `第一个还是第二个`).
 fn extract_unique_ordinal(norm: &str) -> Option<usize> {
     // 「别点那个第二个」: the word that stops it may stand far from the verb.
-    if norm.chars().count() > 7 || has_negation_or_edit_intent(norm) || norm.contains(['别', '不', '没', '勿']) {
+    if norm.chars().count() > 7 || has_negation_or_edit_intent(norm) || norm.contains(['别', '不', '没', '勿', '唔', '咪', '冇']) {
         return None;
     }
     const PATTERNS: &[(usize, &[&str])] = &[
@@ -559,7 +563,7 @@ pub fn is_command_allowed_in_state(kw: &str, state: &str) -> bool {
         }
         "preview_confirm" => matches!(
             kw,
-            "查看待处理" | "第零个" | "确认发送" | "换机器人" | "切换机器人" | "重选" | "重说" | "打开窗口"
+            "确认发送" | "换机器人" | "切换机器人" | "重选" | "重说" | "继续说" | "打开窗口"
         ),
         "toast" => matches!(kw, "打开窗口" | "关闭" | "关闭窗口" | "退出小冰" | "退出小卡"),
         "reviewing_needs_you" => matches!(
@@ -594,7 +598,7 @@ pub fn is_command_allowed_in_state(kw: &str, state: &str) -> bool {
         ),
         "confirming_needs_you_reply" => matches!(
             kw,
-            "确认发送" | "重选" | "上一个" | "换机器人" | "切换机器人" | "重说"
+            "确认发送" | "重选" | "上一个" | "换机器人" | "切换机器人" | "重说" | "继续说"
         ),
         // v6.2.0: Listening & ListeningNeedsYouCustom ONLY allow the 4 explicit escape phrases handled above!
         "listening" | "listening_needs_you_custom" => false,
@@ -606,13 +610,29 @@ pub fn is_command_allowed_in_state(kw: &str, state: &str) -> bool {
 pub fn is_close_phrase(norm: &str) -> bool {
     const CLOSE: &[&str] = &[
         "关闭窗口", "取消操作", "退出小冰", "退出小卡", "不用了", "关了吧", "关掉吧", "退出来", "退出吧", "关闭", "关掉", "退出",
-        "取消", "算了", "隐藏", "收起",
+        "取消", "算了", "算啦", "隐藏", "收起",
     ];
+    // 「向上碌」 is heard as 「盘算了」. Only what people say in front of 「算了」 may stand there.
+    const BEFORE_FORGET_IT: &[&str] = &["还是", "那", "就", "先", "好", "吧", "要不", "哎", "唉", "嗯", "哦", "呃", "啊", "我看"];
     if norm.chars().count() > 8 {
         return false;
     }
+    if let Some(b) = norm.strip_suffix("算了").or_else(|| norm.strip_suffix("算啦")) {
+        if !b.is_empty() && !BEFORE_FORGET_IT.iter().any(|lead| b.ends_with(lead)) {
+            return false;
+        }
+    }
     let before = CLOSE.iter().find_map(|w| norm.strip_suffix(w));
-    before.is_some_and(|b| !b.contains(['别', '不', '没', '甭', '勿']))
+    before.is_some_and(|b| !b.contains(['别', '不', '没', '甭', '勿', '唔', '咪', '冇', '未', '撤']))
+}
+
+/// 「继续说」: more words for the text on the card, which stays as it is.
+pub fn is_continue_phrase(body: &str) -> bool {
+    const CONTINUE: &[&str] = &[
+        "继续说", "继续录入", "继续录", "继续讲", "接着说", "接着讲", "接住讲", "接着录", "补充", "补充一下", "补充一句", "再补充一句", "补一句",
+        "再补一句", "再说一句", "加上去", "再加一句", "继续输入",
+    ];
+    CONTINUE.contains(&body)
 }
 
 /// The sentence is about opening one of the bots.
@@ -849,8 +869,8 @@ pub fn parse_spoken_card_command_with_bots(
         return Some("查看待处理".to_string());
     }
 
-    // 2) Needs-You check
-    if matches!(state, "command_palette" | "choosing_bot" | "preview_confirm")
+    // 2) Needs-You check. Never on a card that can send: nothing leads away from there but its own words.
+    if matches!(state, "command_palette" | "choosing_bot")
         && (is_check_needs_you_intent(&norm)
             || matches!(
                 norm.as_str(),
@@ -920,6 +940,9 @@ pub fn parse_spoken_card_command_with_bots(
         }
         if matches!(norm.as_str(), "重说" | "重新说" | "重录") {
             return Some("重说".to_string());
+        }
+        if is_continue_phrase(crate::host::strip_particle(&norm)) {
+            return Some("继续说".to_string());
         }
     }
 

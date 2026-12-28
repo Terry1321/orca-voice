@@ -206,9 +206,9 @@ impl VoiceStateMachine {
             .map(|it| self.cfg.is_high_risk(&it.bot_name))
             .unwrap_or(false);
         self.status_hint = if is_hr {
-            "生产环境 · 请说「确认发送 / 重选 / 关闭」或点击「确认发送」".to_string()
+            "生产环境 · 请说「确认发送 / 继续说 / 重选 / 关闭」或点击「确认发送」".to_string()
         } else {
-            "请说「确认发送 / 重选 / 关闭」或点击「确认发送」".to_string()
+            "请说「确认发送 / 继续说 / 重选 / 关闭」或点击「确认发送」".to_string()
         };
         self.set_state(VoiceState::ConfirmingNeedsYouReply, reason);
     }

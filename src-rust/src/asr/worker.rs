@@ -1,5 +1,6 @@
 //! One background thread that turns sentences into text, strictly in the order they were spoken.
-use super::{AsrOutput, AsrProvider, AsrRequest, AsrRouter};
+use super::language::Spoken;
+use super::{AsrOutput, AsrRequest, AsrRouter};
 use crate::logger;
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,6 +18,7 @@ pub struct AsrJob<T> {
     pub pcm: Arc<Vec<f32>>,
     pub hotwords: Arc<Vec<String>>,
     pub context_hint: &'static str,
+    pub language: Spoken,
     /// Dictation waits for the model however long that takes; its own watchdog ends it.
     pub patient: bool,
 }
@@ -32,10 +34,12 @@ pub struct AsrWorker<T> {
 }
 
 impl<T: Send + 'static> AsrWorker<T> {
-    /// `done` runs on the worker thread. Jobs of a finished session never reach it.
+    /// `again` says whether a sentence should be read as Cantonese too; both readings are finished before the
+    /// next sentence is touched. `done` runs on the worker thread. Jobs of a finished session never reach it.
     pub fn start(
         mut router: AsrRouter,
         session_epoch: Arc<AtomicU64>,
+        again: impl Fn(&T, &str) -> bool + Send + 'static,
         done: impl Fn(T, Result<AsrOutput, String>) + Send + 'static,
     ) -> Self {
         let (tx, rx) = mpsc::channel::<Message<T>>();
@@ -56,8 +60,8 @@ impl<T: Send + 'static> AsrWorker<T> {
                 if !current() {
                     continue;
                 }
-                let request = AsrRequest { pcm_16k: &job.pcm, hotwords: &job.hotwords, context_hint: job.context_hint };
-                let result = router.transcribe(&request);
+                let request = AsrRequest { pcm_16k: &job.pcm, hotwords: &job.hotwords, context_hint: job.context_hint, language: job.language };
+                let result = router.read(&request, |text| again(&job.tag, text));
                 let late = !job.patient && queued.elapsed() > MAX_AGE;
                 logger::log_event(
                     "sentence_transcribed",
@@ -65,6 +69,7 @@ impl<T: Send + 'static> AsrWorker<T> {
                         "provider": result.as_ref().map_or("none", |o| o.provider),
                         "decode_ms": result.as_ref().map_or(0, |o| o.elapsed_ms),
                         "total_ms": queued.elapsed().as_millis() as u64,
+                        "second": result.as_ref().is_ok_and(|o| o.second.is_some()),
                         "audio_ms": job.pcm.len() / 16,
                         "error": result.as_ref().err(),
                         "late": late,

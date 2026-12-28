@@ -10,6 +10,10 @@ namespace OrcaVoiceV5 {
         public string Model = "";
         /// <summary>Null keeps the saved key.</summary>
         public string ApiKey;
+        /// <summary>`zh` or `zh_yue`.</summary>
+        public string LanguageMode = "zh_yue";
+        /// <summary>Keep the sound of short commands on this computer for a day.</summary>
+        public bool EvalRecording;
     }
 
     /// <summary>v7.0 messages: desktop plans, the WeChat draft card and the choice of the speech recogniser.</summary>
@@ -70,6 +74,7 @@ namespace OrcaVoiceV5 {
         private static void ParseDesktopState(Dictionary<string, object> dict, StateDto st) {
             st.WechatRecipient = GetStr(dict, "wechat_recipient", "");
             st.DictationFor = GetStr(dict, "dictation_for", "");
+            st.TextBefore = GetStr(dict, "text_before", "");
             foreach (var c in Items(dict, "choices")) st.Choices.Add(GetStr(c, "title", ""));
         }
 
@@ -78,9 +83,24 @@ namespace OrcaVoiceV5 {
             dto.AsrCloudBaseUrl = GetStr(dict, "asr_cloud_base_url", "");
             dto.AsrCloudModel = GetStr(dict, "asr_cloud_model", "");
             dto.HasAsrApiKey = GetBool(dict, "has_asr_api_key");
+            dto.AsrLanguageMode = GetStr(dict, "asr_language_mode", "zh_yue");
+            dto.EvalRecording = GetBool(dict, "eval_recording");
+            dto.EvalRecordingCount = (int)GetUlong(dict, "eval_recording_count");
         }
 
-        /// <summary>`send`, `fill` or `redo`, with the text as it stands on the card.</summary>
+        private static void AddAsrSettings(Dictionary<string, object> d, AsrSettings asr) {
+            d["asr_mode"] = asr.Mode;
+            d["asr_cloud_base_url"] = asr.BaseUrl;
+            d["asr_cloud_model"] = asr.Model;
+            if (asr.ApiKey != null) d["asr_api_key"] = asr.ApiKey;
+            d["asr_language_mode"] = asr.LanguageMode;
+            d["eval_recording"] = asr.EvalRecording;
+        }
+
+        /// <summary>False when the core is not connected and nothing was deleted.</summary>
+        public bool SendClearEvalRecordings() { return SendRaw(new Dictionary<string, object> { { "cmd", "clear_eval_recordings" } }); }
+
+        /// <summary>`send`, `fill`, `redo` or `continue`, with the text as it stands on the card.</summary>
         /// <summary>False when the core is not connected and nothing was sent.</summary>
         public bool SendDraftAction(string action, string text, ulong epoch) {
             return SendRaw(new Dictionary<string, object> {

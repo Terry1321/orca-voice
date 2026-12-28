@@ -18,11 +18,11 @@ namespace OrcaVoiceV5 {
 
         private const int HardTimeoutMs = 5000, StripLimitMs = 700, CheckPolls = 4, PollMs = 80;
         /// <summary>Tabs of the browser start above this line; a page may contain role="tab" elements below it.</summary>
-        private const double StripHeight = 120;
+        internal const double StripHeight = 120;
         private const int MaxDepth = 16;
 
         internal sealed class Strip {
-            internal List<AutomationElement> Tabs = new List<AutomationElement>();
+            internal List<UiNode> Tabs = new List<UiNode>();
             internal int Selected = -1;
             internal int Count { get { return Tabs.Count; } }
         }
@@ -63,7 +63,7 @@ namespace OrcaVoiceV5 {
                 // The shortcut did nothing: pick the same tab in the strip, once.
                 int wanted = Wanted(action, from, after.Count);
                 RequireFront(main, step);
-                RunSelect(after.Tabs[wanted]);
+                RunSelect(after.Tabs[wanted].Element);
                 step.WaitUntil(() => false, PollMs);
                 after = ReadStrip(main);
                 if (after != null && after.Selected != wanted) {
@@ -108,25 +108,22 @@ namespace OrcaVoiceV5 {
             if (!AppWindowBridge.IsInFront(main)) throw new SwitchStopException("focus_lost", "浏览器窗口失去焦点，已停止");
         }
 
-        private static void RunSelect(AutomationElement tab) {
+        internal static void RunSelect(AutomationElement tab) {
             WeChatLiveSurface.RunLimited(() => {
                 ((SelectionItemPattern)tab.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
                 return "";
             }, StripLimitMs);
         }
 
-        /// <summary>Null when the browser does not answer in time or does not show exactly one selected tab.</summary>
-        internal static Strip ReadStrip(IntPtr main) {
-            AppWindowBridge.RECT rect;
-            if (!GetWindowRect(main, out rect)) return null;
+        /// <summary>
+        /// Null when the browser does not answer in time or, with `needsSelected`, does not show exactly one selected
+        /// tab. Places are relative to the window as UI Automation itself reports it.
+        /// </summary>
+        internal static Strip ReadStrip(IntPtr main, bool needsSelected = true) {
             return WeChatLiveSurface.RunLimited(() => {
-                var request = new CacheRequest();
-                request.Add(AutomationElement.ControlTypeProperty);
-                request.Add(AutomationElement.BoundingRectangleProperty);
-                var walker = TreeWalker.ControlViewWalker;
-                var strip = new Strip();
-                strip.Tabs = Collect(AutomationElement.FromHandle(main), e => Children(walker, e, request), KindOf, TopOf, rect.Top).ToList();
-                var selected = strip.Tabs.Select((t, i) => IsSelected(t) ? i : -1).Where(i => i >= 0).ToList();
+                var strip = new Strip { Tabs = TabFinder.BrowserTabs(UiNode.Of(main), AppWindowBridge.DpiScale(main)) };
+                if (!needsSelected) return strip;
+                var selected = strip.Tabs.Select((t, i) => t.Selected() ? i : -1).Where(i => i >= 0).ToList();
                 if (selected.Count != 1) return null;
                 strip.Selected = selected[0];
                 return strip;
@@ -151,25 +148,6 @@ namespace OrcaVoiceV5 {
                 }
                 foreach (T found in Collect(child, children, kind, top, windowTop, depth + 1)) yield return found;
             }
-        }
-
-        private static IEnumerable<AutomationElement> Children(TreeWalker walker, AutomationElement parent, CacheRequest request) {
-            for (var e = walker.GetFirstChild(parent, request); e != null; e = walker.GetNextSibling(e, request)) yield return e;
-        }
-
-        private static NodeKind KindOf(AutomationElement e) {
-            var type = e.Cached.ControlType;
-            return type == ControlType.TabItem ? NodeKind.Tab : type == ControlType.Document ? NodeKind.Page : NodeKind.Other;
-        }
-
-        private static double? TopOf(AutomationElement e) {
-            var r = e.Cached.BoundingRectangle;
-            return r.IsEmpty ? (double?)null : r.Top;
-        }
-
-        private static bool IsSelected(AutomationElement tab) {
-            object pattern;
-            return tab.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern) && ((SelectionItemPattern)pattern).Current.IsSelected;
         }
 
         /// <summary>One notch moves a page 100 logical pixels.</summary>

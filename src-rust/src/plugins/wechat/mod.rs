@@ -1,8 +1,8 @@
 //! Tools for the WeChat window. Writing always goes through a preview card, sending always through a
-//! person saying all of 「确认发送」 (docs/V70_RUST_ARCHITECTURE_BLUEPRINT.md §四).
+//! person saying all of 「确认发送」 or 「确定发送」 (docs/V70_RUST_ARCHITECTURE_BLUEPRINT.md §四).
 pub mod contacts;
 
-use super::orca::cards::{is_clean_affirmative_confirm_send, is_close_phrase};
+use super::orca::cards::{is_clean_affirmative_confirm_send, is_close_phrase, is_continue_phrase};
 use super::phrases::{after_any, direction, direction_label, loose_number, numbered_item};
 use super::windows_desktop::{list_direction, DIRECTIONS};
 use super::{
@@ -164,6 +164,9 @@ fn on_draft_card(said: &Said) -> Verdict {
     }
     if matches!(body, "重说" | "重新说" | "重录") {
         return Verdict::Reply("重说");
+    }
+    if is_continue_phrase(body) {
+        return Verdict::Reply("继续说");
     }
     if is_close_phrase(&said.norm) { Verdict::Reply("关闭") } else { Verdict::Unclear }
 }

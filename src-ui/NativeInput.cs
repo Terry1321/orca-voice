@@ -41,9 +41,9 @@ namespace OrcaVoiceV5 {
         private const uint MoveAbsoluteVirtual = 0x0001 | 0x8000 | 0x4000;
         [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
 
-        internal const ushort Ctrl = 0xA2, Shift = 0xA0, Tab = 0x09;
+        internal const ushort Ctrl = 0xA2, Shift = 0xA0, Tab = 0x09, PageUp = 0x21, PageDown = 0x22;
         private const int StepMs = 25;
-        private const uint KeyUp = 0x0002, Wheel = 0x0800, GA_ROOT = 2;
+        private const uint KeyExtended = 0x0001, KeyUp = 0x0002, Wheel = 0x0800, GA_ROOT = 2;
         // Mouse buttons, Shift, Ctrl, Alt, Win.
         private static readonly int[] HeldInputs = { 0x01, 0x02, 0x04, 0x10, 0x11, 0x12, 0x5B, 0x5C };
 
@@ -79,10 +79,15 @@ namespace OrcaVoiceV5 {
             }
         }
 
+        /// <summary>The keys between the letters and the number block share their scan codes with that block; only this flag tells them apart.</summary>
+        internal static uint FlagsFor(ushort key, bool up) {
+            return (key >= 0x21 && key <= 0x28 || key == 0x2D || key == 0x2E ? KeyExtended : 0) | (up ? KeyUp : 0);
+        }
+
         private static void SendKey(ushort key, bool up) {
             var input = new INPUT {
                 type = 1,
-                ki = new KEYBDINPUT { wVk = key, wScan = (ushort)MapVirtualKey(key, 0), dwFlags = up ? KeyUp : 0 }
+                ki = new KEYBDINPUT { wVk = key, wScan = (ushort)MapVirtualKey(key, 0), dwFlags = FlagsFor(key, up) }
             };
             bool sent = SendInput(1, new[] { input }, Marshal.SizeOf(typeof(INPUT))) == 1;
             if (!sent && !up) throw new SwitchStopException("input_blocked", "系统拦截了操作，已停止");

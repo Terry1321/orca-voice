@@ -62,6 +62,8 @@ namespace OrcaVoiceV5 {
         /// <summary>Numbers made by an earlier step of the same request were never on the screen when the user spoke.</summary>
         internal static void RequireSeen(PlanStepDto s, NumberLayer now, NumberLayer shown) {
             if (s.Tool == "click_number" && !ReferenceEquals(now, shown)) throw new SwitchStopException("numbers_changed", "编号变了，请看一眼再说「点 N」");
+            bool byNumber = s.Tool == "click_number" || s.Tool == "close_tab" && s.Value.Length > 0 || s.Tool == "wechat_open_visible_row";
+            if (byNumber && now != null && now.IsTooNew(Environment.TickCount)) throw new SwitchStopException("numbers_changed", "编号刚刚更新，请看一眼再说一次");
         }
 
         private static NumberLayer RunStep(PlanDto plan, PlanStepDto s, NumberLayer shown, SwitchStep step) {
@@ -78,14 +80,33 @@ namespace OrcaVoiceV5 {
                     return null;
                 case "show_numbers":
                     return ShowNumbers(step);
+                case "show_page_numbers":
+                    IntPtr web = BrowserFor(plan, step);
+                    var inPage = UiaElementScanner.Scan(web, step, true);
+                    step.Finish("ok", "网页里已标出 1 到 " + inPage.Marks.Count + "，说「点 1」");
+                    return inPage;
+                case "window_size":
+                    OfficeBridge.Resize(s.Value, plan.App, step);
+                    return null;
+                case "close_tab":
+                    return BrowserTabCloser.Close(BrowserFor(plan, step), number, shown, step);
+                case "restore_tab":
+                    return BrowserTabCloser.Restore(BrowserFor(plan, step), step);
+                case "switch_document":
+                case "switch_sheet":
+                    return OfficeBridge.Switch(s.Tool, s.Value, step);
+                case "close_document":
+                    return OfficeBridge.CloseDocument(step);
                 case "click_number":
+                    if (shown != null && shown.IsTabs) return BrowserTabCloser.Open(BrowserFor(plan, step), number, shown, step);
                     UiaElementScanner.Click(shown, number, step);
+                    if (shown.IsDocuments) step.Finish("ok", "已打开第 " + number + " 个文档");
                     return null;
                 case "focus_input":
                     UiaElementScanner.FocusInput(Front(), step);
                     return null;
                 case "scroll_region":
-                    return ScrollFront(s.Value, s.Pane == "left", shown != null, step);
+                    return ScrollFront(s.Value, s.Pane == "left", shown, step);
                 case "switch_tab":
                     BrowserTabBridge.SwitchTab(BrowserFor(plan, step), s.Value, step);
                     return null;
@@ -137,12 +158,31 @@ namespace OrcaVoiceV5 {
 
         private static NumberLayer ShowNumbers(SwitchStep step) {
             IntPtr front = Front();
-            var layer = FrontApp() == "wechat" ? WeChatListScanner.Read(front, step) : UiaElementScanner.Scan(front, step);
-            step.Finish("ok", "已标出 1 到 " + layer.Marks.Count + "，说「点 1」");
+            string app = FrontApp();
+            NumberLayer layer = app == "wechat" ? WeChatListScanner.Read(front, step) : app == "browser" ? BrowserTabCloser.Numbers(front)
+                : OfficeBridge.IsWps(AppWindowBridge.ProcessOf(front)) ? OfficeBridge.Numbers(front) : null;
+            if (layer == null && app == "browser") throw new SwitchStopException("no_strip", "没有看清标签栏，可说「网页标号」给网页内容标号");
+            if (layer == null) layer = UiaElementScanner.Scan(front, step);
+            string what = layer.IsTabs ? " 号标签，说「第一个」或「关闭第一个」" : layer.IsDocuments ? " 号文档，说「第一个」" : "，说「点 1」";
+            step.Finish("ok", "已标出 1 到 " + layer.Marks.Count + what);
             return layer;
         }
 
-        private static NumberLayer ScrollFront(string direction, bool left, bool numbered, SwitchStep step) {
+        /// <summary>The numbers that belong to the open bar, read without a word to the user. `here` is false when another program is in front.</summary>
+        internal static NumberLayer Standing(string state, Func<bool> cancelled, out bool here) {
+            NumberLayer layer = null;
+            bool front = false;
+            var r = AppWindowBridge.RunSerialized(AppWindowBridge.Standing, 2200, cancelled, step => {
+                IntPtr h = AppWindowBridge.Foreground();
+                if (h == IntPtr.Zero || AppWindowBridge.IsOwn(h) || !BubbleWindow.HasNumbers(state, AppWindowBridge.ProcessOf(h))) return;
+                front = true;
+                layer = state == "reading_wechat" ? WeChatListScanner.Read(h, step) : state == "reading_browser" ? BrowserTabCloser.Numbers(h) : OfficeBridge.Numbers(h);
+            });
+            here = front;
+            return r.Ok ? layer : null;
+        }
+
+        private static NumberLayer ScrollFront(string direction, bool left, NumberLayer shown, SwitchStep step) {
             if (Array.IndexOf(WeChatChatActions.Directions, direction) < 0) throw new SwitchStopException("failed", "不支持的滚动方向");
             IntPtr front = Front();
             string app = FrontApp();
@@ -164,8 +204,9 @@ namespace OrcaVoiceV5 {
             }.Run(direction);
             string receipt = WeChatChatActions.ScrollReceipt(direction, moved, "，或这里不能滚动");
             step.Finish(moved ? "ok" : "at_boundary", receipt);
-            if (!numbered) return null;
-            return UiaElementScanner.Scan(front, step);
+            // Tabs and documents stay where they are.
+            if (shown == null || shown.IsStanding) return shown;
+            return UiaElementScanner.Scan(front, step, shown.IsPage);
         }
 
         internal static string FrontApp() {

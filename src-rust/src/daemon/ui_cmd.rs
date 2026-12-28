@@ -1,10 +1,12 @@
 //! Requests from the UI process: buttons, settings, enrolment, and the results of what it carried out.
 use super::bg::{resolve_api_key_for_probe, spawn_async_send, spawn_refresh_bots, spawn_send_needs_you_reply, BgEvent};
-use super::Daemon;
+use super::{Daemon, COMMANDS};
+use crate::asr::language::LanguageMode;
 use crate::asr::{cloud, AsrMode};
 use crate::cloud_api;
 use crate::config::{sanitize_continuous_listen_sec, AppConfig};
 use crate::dpapi;
+use crate::eval_recordings;
 use crate::enrollment::EnrollmentProfile;
 use crate::host::tool::ToolCall;
 use crate::ipc::{
@@ -88,7 +90,7 @@ impl Daemon {
                 );
                 self.publish();
                 self.publish_settings();
-                self.publish_cmd_enroll(format!("已校准 {}/11 个常用口令", self.cmd_enroll_count()));
+                self.publish_cmd_enroll(format!("已校准 {}/{COMMANDS} 个常用口令", self.cmd_enroll_count()));
             }
             UiCommand::Ping => {
                 self.publish();
@@ -113,6 +115,11 @@ impl Daemon {
                 logger::log_event("core_shutdown", json!({ "reason": "ui_exit" }));
                 self.llama.stop();
                 self.should_exit = true;
+            }
+            UiCommand::ClearEvalRecordings => {
+                let gone = eval_recordings::clear(&AppConfig::eval_recordings_dir());
+                logger::log_event("eval_recordings_cleared", json!({ "files": gone }));
+                self.publish_settings();
             }
             UiCommand::RefreshBots => spawn_refresh_bots(Arc::clone(&self.orca), self.bg_tx.clone()),
             update @ UiCommand::UpdateSettings { .. } => self.update_settings(update),
@@ -147,6 +154,8 @@ impl Daemon {
             asr_cloud_base_url,
             asr_cloud_model,
             asr_api_key,
+            asr_language_mode,
+            eval_recording,
         } = cmd
         else {
             return;
@@ -179,6 +188,12 @@ impl Daemon {
         }
         if let Some(model) = asr_cloud_model {
             cfg.asr_cloud_model = model.trim().to_string();
+        }
+        if let Some(mode) = asr_language_mode {
+            cfg.asr_language_mode = LanguageMode::parse(&mode).as_str().to_string();
+        }
+        if let Some(on) = eval_recording {
+            cfg.eval_recording = on;
         }
         save_key(&AppConfig::dpapi_key_path(), api_key.as_deref());
         save_key(&AppConfig::asr_key_path(), asr_api_key.as_deref());
@@ -233,7 +248,7 @@ impl Daemon {
             UiCommand::StartEnroll => {
                 if self.cmd_enroll_sess.active {
                     self.cmd_enroll_sess.stop();
-                    self.publish_cmd_enroll(format!("已切换至唤醒词校准（当前已校准 {}/11）", self.cmd_enroll_count()));
+                    self.publish_cmd_enroll(format!("已切换至唤醒词校准（当前已校准 {}/{COMMANDS}）", self.cmd_enroll_count()));
                 }
                 self.enroll_sess.reset_all();
                 self.enter_enrolling();
@@ -260,7 +275,7 @@ impl Daemon {
                 self.note_wake_enroll(false, 0, "已退出声音校准");
             }
             UiCommand::GetCmdEnrollStatus => {
-                self.publish_cmd_enroll(format!("已校准 {}/11 个常用口令", self.cmd_enroll_count()));
+                self.publish_cmd_enroll(format!("已校准 {}/{COMMANDS} 个常用口令", self.cmd_enroll_count()));
             }
             UiCommand::StartCmdEnroll { slug } => {
                 self.enroll_sess.reset_all();
@@ -273,11 +288,11 @@ impl Daemon {
                 self.enroll_sess.reset_all();
                 let first = self.cmd_enroll_sess.start_batch_all();
                 self.enter_enrolling();
-                self.publish_cmd_enroll(format!("一键连续录入已开始 · 请说「{}」（1/11）", first.label));
+                self.publish_cmd_enroll(format!("一键连续录入已开始 · 请说「{}」（1/{COMMANDS}）", first.label));
             }
             UiCommand::ClearCmdEnroll { slug } => {
                 self.cmd_enroll_profile.clear_command(&AppConfig::cmd_enrollment_dir(), &slug);
-                self.publish_cmd_enroll(format!("已清除该口令模板（当前 {}/11）", self.cmd_enroll_count()));
+                self.publish_cmd_enroll(format!("已清除该口令模板（当前 {}/{COMMANDS}）", self.cmd_enroll_count()));
             }
             UiCommand::ClearAllCmdEnroll => {
                 self.cmd_enroll_sess.stop();
@@ -288,7 +303,7 @@ impl Daemon {
             UiCommand::CancelCmdEnroll if self.cmd_enroll_sess.active => {
                 self.cmd_enroll_sess.stop();
                 self.leave_enrolling("cmd_enroll_cancelled");
-                self.publish_cmd_enroll(format!("已停止录入（当前已校准 {}/11）", self.cmd_enroll_count()));
+                self.publish_cmd_enroll(format!("已停止录入（当前已校准 {}/{COMMANDS}）", self.cmd_enroll_count()));
             }
             _ => {}
         }
@@ -410,7 +425,14 @@ impl Daemon {
                 }
             }
             UiCommand::DraftAction { action, text, epoch } => {
-                if self.sm.state != VoiceState::PreviewWeChatDraft || epoch != self.sm.epoch {
+                if epoch != self.sm.epoch || !self.host.can_send(self.sm.state.as_str()) {
+                    return;
+                }
+                if action == "continue" {
+                    self.sm.update_draft_text(&text, epoch);
+                    return self.run_command("继续说", "");
+                }
+                if self.sm.state != VoiceState::PreviewWeChatDraft {
                     return;
                 }
                 self.sm.update_draft_text(&text, epoch);

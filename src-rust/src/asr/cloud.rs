@@ -1,5 +1,6 @@
 //! Optional OpenAI compatible transcription over WinHTTP. Used only while the user has chosen
 //! "cloud first" in the settings; otherwise no audio ever leaves the computer.
+use super::language::LanguageMode;
 use super::{AsrMode, AsrOutput, AsrRequest, CLOUD_DEADLINE};
 use crate::cloud_api::{winhttp_send, HttpBody};
 use crate::config::AppConfig;
@@ -15,12 +16,15 @@ pub struct CloudAsr {
     url: String,
     model: String,
     api_key: Option<String>,
+    /// Empty: the service finds out by itself, helped by the prompt.
+    language: String,
+    both: bool,
 }
 
 /// One request that owns its data, so it can run on its own thread.
 pub struct CloudJob {
     asr: CloudAsr,
-    body: Vec<u8>,
+    pub body: Vec<u8>,
     boundary: String,
 }
 
@@ -56,9 +60,13 @@ pub fn wav_bytes(pcm: &[f32]) -> Vec<u8> {
     out
 }
 
-fn prompt(request: &AsrRequest) -> String {
+/// What a Cantonese speaker says to this program; without it a service writes Mandarin or English words.
+const CANTONESE_HINT: &str = "普通话或粤语口令，例如 向下碌、返主页、睇下有咩需要我、继续讲、唔好发送、确认发送";
+
+fn prompt(request: &AsrRequest, both: bool) -> String {
     let words = request.hotwords.join("、");
-    let text = [request.context_hint, words.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>();
+    let hint = if both { CANTONESE_HINT } else { "" };
+    let text = [request.context_hint, hint, words.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>();
     text.join("：").chars().take(MAX_PROMPT_CHARS).collect()
 }
 
@@ -88,7 +96,13 @@ pub fn parse_answer(status: u16, body: &str) -> Result<String, String> {
 impl CloudAsr {
     pub fn new(base_url: &str, model: &str, api_key: Option<String>) -> Option<Self> {
         let ready = !base_url.trim().is_empty() && !model.trim().is_empty();
-        ready.then(|| Self { url: transcription_url(base_url), model: model.trim().to_string(), api_key })
+        ready.then(|| Self {
+            url: transcription_url(base_url),
+            model: model.trim().to_string(),
+            api_key,
+            language: "zh".to_string(),
+            both: false,
+        })
     }
 
     pub fn from_config(cfg: &AppConfig) -> Option<Self> {
@@ -96,7 +110,18 @@ impl CloudAsr {
             return None;
         }
         let key = dpapi::load_secret_from_file(&AppConfig::asr_key_path()).ok().flatten();
-        Self::new(&cfg.asr_cloud_base_url, &cfg.asr_cloud_model, key)
+        Self::new(&cfg.asr_cloud_base_url, &cfg.asr_cloud_model, key).map(|asr| asr.speaking(&cfg.asr_language_mode, &cfg.asr_cloud_language))
+    }
+
+    /// With two languages none may be fixed, unless the user has set one for the service.
+    pub fn speaking(mut self, mode: &str, language: &str) -> Self {
+        self.both = LanguageMode::parse(mode) == LanguageMode::Both;
+        self.language = match language.trim() {
+            "" if self.both => String::new(),
+            "" => "zh".to_string(),
+            code => code.to_string(),
+        };
+        self
     }
 
     pub fn prepare(&self, request: &AsrRequest) -> CloudJob {
@@ -104,10 +129,10 @@ impl CloudAsr {
         let boundary = format!("----OrcaVoice{nanos:032x}");
         let fields = [
             ("model", self.model.as_str()),
-            ("language", "zh"),
+            ("language", self.language.as_str()),
             ("response_format", "json"),
             ("temperature", "0"),
-            ("prompt", &prompt(request)),
+            ("prompt", &prompt(request, self.both)),
         ];
         let body = multipart(&boundary, &fields, &wav_bytes(request.pcm_16k));
         CloudJob { asr: self.clone(), body, boundary }
@@ -122,7 +147,7 @@ impl CloudJob {
         let limit = CLOUD_DEADLINE.as_millis() as i32;
         let (status, answer) = winhttp_send("POST", &self.asr.url, self.asr.api_key.as_deref(), Some(body), limit)?;
         let text = parse_answer(status, &answer)?;
-        Ok(AsrOutput { text, provider: PROVIDER, elapsed_ms: started.elapsed().as_millis() as u64 })
+        Ok(AsrOutput { text, provider: PROVIDER, elapsed_ms: started.elapsed().as_millis() as u64, second: None })
     }
 }
 
@@ -141,7 +166,7 @@ pub fn test_connection(base_url: &str, model: &str, typed_key: Option<String>) -
         return (false, 0, "请填写识别接口 URL 和识别模型".to_string());
     };
     let sound = test_sound();
-    let request = AsrRequest { pcm_16k: &sound, hotwords: &[], context_hint: "" };
+    let request = AsrRequest { pcm_16k: &sound, hotwords: &[], context_hint: "", language: Default::default() };
     let started = Instant::now();
     let answer = asr.prepare(&request).run();
     let spent = started.elapsed();

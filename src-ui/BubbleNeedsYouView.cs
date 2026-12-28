@@ -192,6 +192,8 @@ namespace OrcaVoiceV5 {
             Grid.SetColumn(nyCustDone, 1);
             nyCustGrid.Children.Add(nyCustDone);
             _nyCustomDictationCard.Child = nyCustGrid;
+            _nyCustomBeforeBox = BuildTextBefore(out _nyCustomBefore);
+            _needsYouPanel.Children.Add(_nyCustomBeforeBox);
             _needsYouPanel.Children.Add(_nyCustomDictationCard);
 
             _nyCaptionBar = BubbleUiHelpers.BuildVoiceCaptionBar("可说「上 / 下 / 到底部 / 上一个 / 下一个 / 第一个~第六个 / 其他 / 关闭」");
@@ -309,6 +311,10 @@ namespace OrcaVoiceV5 {
             _nyConfSendAmberBtn.Visibility = Visibility.Collapsed;
             _nyConfSendAmberBtn.Click += (s, e) => TriggerConfirmNeedsYouReply();
 
+            var nycMoreBtn = GlassTheme.CreateSecondaryPill("继续说", 28, 12.5, 60);
+            nycMoreBtn.Margin = new Thickness(6, 0, 0, 0);
+            nycMoreBtn.Click += (s, e) => ContinueDraft(_nyConfEditBox, _nyConfCaptionBar);
+
             var nycBackBtn = GlassTheme.CreateSecondaryPill("重选", 28, 12.5, 52);
             nycBackBtn.Margin = new Thickness(6, 0, 0, 0);
             nycBackBtn.Click += (s, e) => { if (_ipc != null) _ipc.SendCommand("needs_you_back_to_options"); };
@@ -319,11 +325,12 @@ namespace OrcaVoiceV5 {
 
             nycBtnRow.Children.Add(_nyConfSendBtn);
             nycBtnRow.Children.Add(_nyConfSendAmberBtn);
+            nycBtnRow.Children.Add(nycMoreBtn);
             nycBtnRow.Children.Add(nycBackBtn);
             nycBtnRow.Children.Add(nycCloseBtn);
             _nyConfirmPanel.Children.Add(nycBtnRow);
 
-            _nyConfCaptionBar = BubbleUiHelpers.BuildVoiceCaptionBar("请说「确认发送 / 重选 / 关闭」或点击");
+            _nyConfCaptionBar = BubbleUiHelpers.BuildVoiceCaptionBar("请说「确认发送 / 继续说 / 重选 / 关闭」或点击");
             _nyConfirmPanel.Children.Add(_nyConfCaptionBar.Root);
             _contentStack.Children.Add(_nyConfirmPanel);
         }
@@ -596,8 +603,8 @@ namespace OrcaVoiceV5 {
             BubbleUiHelpers.SetCaptionBarDefault(_nyConfCaptionBar, !string.IsNullOrWhiteSpace(st.StatusHint)
                 ? st.StatusHint
                 : (item.HighRisk
-                    ? "生产环境 · 请说「确认发送 / 重选 / 关闭」或点击"
-                    : "请说「确认发送 / 重选 / 关闭」或点击"));
+                    ? "生产环境 · 请说「确认发送 / 继续说 / 重选 / 关闭」或点击"
+                    : "请说「确认发送 / 继续说 / 重选 / 关闭」或点击"));
         }
     }
 }

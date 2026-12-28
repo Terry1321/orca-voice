@@ -928,7 +928,7 @@ namespace OrcaVoiceV5 {
                         Active = false,
                         EnrolledCount = 4,
                         Ok = true,
-                        Hint = "已校准 4/12 个常用口令（左键单条录制/重录 · 右键清除）",
+                        Hint = "已校准 4/10 个常用口令（左键单条录制/重录 · 右键清除）",
                         Items = new List<CmdEnrollItemDto> {
                             new CmdEnrollItemDto { Slug = "ord1", Label = "第一个", Enrolled = true, Takes = 2 },
                             new CmdEnrollItemDto { Slug = "ord2", Label = "第二个", Enrolled = true, Takes = 1 },
@@ -939,9 +939,7 @@ namespace OrcaVoiceV5 {
                             new CmdEnrollItemDto { Slug = "scroll_up", Label = "上", Enrolled = true, Takes = 1 },
                             new CmdEnrollItemDto { Slug = "scroll_down", Label = "下", Enrolled = true, Takes = 1 },
                             new CmdEnrollItemDto { Slug = "scroll_bottom", Label = "到底部", Enrolled = false },
-                            new CmdEnrollItemDto { Slug = "switch_bot", Label = "切换机器人", Enrolled = false },
-                            new CmdEnrollItemDto { Slug = "send", Label = "发送", Enrolled = false },
-                            new CmdEnrollItemDto { Slug = "close", Label = "关闭", Enrolled = false }
+                            new CmdEnrollItemDto { Slug = "switch_bot", Label = "切换机器人", Enrolled = false }
                         }
                     });
                     settingsWin.ShowAndFocus("enroll");

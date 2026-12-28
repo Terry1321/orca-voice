@@ -7,7 +7,7 @@ using System.Windows.Media;
 
 namespace OrcaVoiceV5 {
     /// <summary>
-    /// v6.2.0 Modular 11-Navigation-Command Personal DTW Calibration & Continuous Conversation section.
+    /// v6.2.0 Modular 10-Navigation-Command Personal DTW Calibration & Continuous Conversation section.
     /// Strictly isolated from wake-word enrollment; zero icons, zero emoji, zero dotted focus rings.
     /// </summary>
     internal sealed partial class SettingsWindow {
@@ -29,7 +29,7 @@ namespace OrcaVoiceV5 {
             { "ord1", "第一个" }, { "ord2", "第二个" }, { "ord3", "第三个" },
             { "ord4", "第四个" }, { "ord5", "第五个" }, { "ord6", "第六个" },
             { "scroll_up", "上" }, { "scroll_down", "下" }, { "scroll_bottom", "到底部" },
-            { "switch_bot", "切换机器人" }, { "close", "关闭" }
+            { "switch_bot", "切换机器人" }
         };
 
         private void BuildCmdEnrollSection(StackPanel parent) {
@@ -63,7 +63,7 @@ namespace OrcaVoiceV5 {
                 VerticalAlignment = VerticalAlignment.Center
             };
             _cmdEnrollCountText = new TextBlock {
-                Text = "已校准 0 / 11",
+                Text = "已校准 0 / 10",
                 FontSize = 11,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = GlassTheme.Blue
@@ -194,7 +194,7 @@ namespace OrcaVoiceV5 {
             if (dto == null) return;
             _cmdEnrollActive = dto.Active;
             _cmdEnrollActiveSlug = dto.CurrentSlug ?? "";
-            _cmdEnrollCountText.Text = string.Format("已校准 {0} / 11", dto.EnrolledCount);
+            _cmdEnrollCountText.Text = string.Format("已校准 {0} / 10", dto.EnrolledCount);
             if (dto.EnrolledCount > 0) {
                 _cmdEnrollCountBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(0x1E, 0x1A, 0x7A, 0x39));
                 _cmdEnrollCountText.Foreground = GlassTheme.AccentGreen;

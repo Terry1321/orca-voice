@@ -56,8 +56,14 @@ pub struct AppConfig {
     pub paraformer_tokens: String,
     /// "auto" | "cloud_first" | "local_sensevoice"
     pub asr_mode: String,
+    /// "zh_yue" (Mandarin and Cantonese) | "zh". See `asr::language`.
+    pub asr_language_mode: String,
     pub asr_cloud_base_url: String,
     pub asr_cloud_model: String,
+    /// Language code for the cloud recogniser, e.g. "zh"; empty follows `asr_language_mode`.
+    pub asr_cloud_language: String,
+    /// Keep recordings of short commands on this computer for a day (`eval_recordings`).
+    pub eval_recording: bool,
 
     /// "ctrl_alt_space" | "alt_shift_space" | "f9" | "disabled"
     pub wake_hotkey: String,
@@ -167,8 +173,11 @@ impl Default for AppConfig {
             paraformer_model: String::new(),
             paraformer_tokens: String::new(),
             asr_mode: "auto".to_string(),
+            asr_language_mode: "zh_yue".to_string(),
             asr_cloud_base_url: String::new(),
             asr_cloud_model: String::new(),
+            asr_cloud_language: String::new(),
+            eval_recording: false,
 
             wake_hotkey: "ctrl_alt_space".to_string(),
 
@@ -284,6 +293,10 @@ impl AppConfig {
     /// v6.1.2: Isolated personal command DTW templates directory (NEVER touches wake enrollment!).
     pub fn cmd_enrollment_dir() -> PathBuf {
         Self::enrollment_dir().join("commands")
+    }
+
+    pub fn eval_recordings_dir() -> PathBuf {
+        Self::app_data_dir().join("eval_recordings")
     }
 
     pub fn dpapi_key_path() -> PathBuf {

@@ -2,6 +2,7 @@
 //! Every complete sentence the microphone layer cuts goes through exactly one `AsrRouter`.
 pub mod bench;
 pub mod cloud;
+pub mod language;
 pub mod local;
 mod offline_ffi;
 pub mod worker;
@@ -10,6 +11,7 @@ use crate::config::AppConfig;
 use crate::logger;
 use crate::sherpa_ffi::SherpaLib;
 use cloud::CloudAsr;
+use language::{Spoken, MAX_SECOND_SAMPLES};
 use local::LocalAsr;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,11 +21,13 @@ use std::time::{Duration, Instant};
 /// A cloud answer later than this is dropped and the local text, which is already there, is used.
 pub const CLOUD_DEADLINE: Duration = Duration::from_millis(2500);
 
+#[derive(Clone, Copy)]
 pub struct AsrRequest<'a> {
     pub pcm_16k: &'a [f32],
     /// Names that may occur: bots, bookmarks, contacts. Only providers that can use them do.
     pub hotwords: &'a [String],
     pub context_hint: &'a str,
+    pub language: Spoken,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +35,8 @@ pub struct AsrOutput {
     pub text: String,
     pub provider: &'static str,
     pub elapsed_ms: u64,
+    /// The same sound read as Cantonese, when that was asked for (`host::hearing`).
+    pub second: Option<Result<String, String>>,
 }
 
 pub trait AsrProvider: Send {
@@ -79,7 +85,7 @@ impl AsrRouter {
 
     pub fn warm(&self) {
         if let Ok(mut local) = self.local.lock() {
-            let _ = local.ensure_loaded();
+            let _ = local.warm();
         }
     }
 
@@ -89,6 +95,21 @@ impl AsrRouter {
             local.reconfigure(cfg);
         }
         self.cloud = CloudAsr::from_config(cfg);
+    }
+
+    fn hears_cantonese(&self) -> bool {
+        self.local.lock().is_ok_and(|mut l| l.ensure_loaded().is_ok() && l.speaks_cantonese())
+    }
+
+    /// Reads the sentence as Mandarin, and once more as Cantonese if `again` says so.
+    pub fn read(&mut self, request: &AsrRequest, again: impl FnOnce(&str) -> bool) -> Result<AsrOutput, String> {
+        let mut first = self.transcribe(request)?;
+        if request.pcm_16k.len() <= MAX_SECOND_SAMPLES && again(&first.text) && self.hears_cantonese() {
+            let second = self.transcribe_local(&AsrRequest { language: Spoken::Cantonese, ..*request });
+            first.elapsed_ms += second.as_ref().map_or(0, |o| o.elapsed_ms);
+            first.second = Some(second.map(|o| o.text));
+        }
+        Ok(first)
     }
 
     fn transcribe_local(&self, request: &AsrRequest) -> Result<AsrOutput, String> {
@@ -103,7 +124,9 @@ impl AsrProvider for AsrRouter {
 
     /// With the cloud switched on both run at once, so falling back costs no extra time.
     fn transcribe(&mut self, request: &AsrRequest) -> Result<AsrOutput, String> {
-        let Some(cloud) = &self.cloud else {
+        // The second reading is a check on the first one; it never leaves the computer.
+        let cloud = self.cloud.as_ref().filter(|_| request.language == Spoken::Mandarin);
+        let Some(cloud) = cloud else {
             return self.transcribe_local(request);
         };
         let job = cloud.prepare(request);

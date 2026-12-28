@@ -1,6 +1,7 @@
 //! Command line checks that run recorded sound through the production microphone layer, recogniser,
 //! planner and policy gate. Nothing is ever clicked, typed or sent.
 pub mod app_switch;
+pub mod asr_dir;
 pub mod chaos;
 pub mod gate1;
 pub mod listener;
@@ -8,6 +9,7 @@ pub mod ordinal;
 pub mod v631;
 pub mod v700;
 pub mod v701;
+pub mod v701_yue;
 
 use crate::config::AppConfig;
 use crate::plugins::orca::cli::BotEntry;

@@ -157,7 +157,7 @@ fn an_added_question_mark_is_ignored_for_navigation_only() {
 fn nothing_new_can_send() {
     let desk = desk();
     let words = [
-        "确定发送", "确认发", "认发送", "发送", "发出去", "可以发送", "确认发送吧", "确认发诉", "谢谢发送", "网上", "大滚", "第六格", "6个", "切换机器",
+        "确定发", "确定发送吗", "确认发", "认发送", "发送", "发出去", "可以发送", "确认发送吧", "确认发诉", "谢谢发送", "网上", "大滚", "第六格", "6个", "切换机器",
         "机器人", "有什么需要的",
     ];
     for state in SEND_CARDS {
@@ -265,7 +265,7 @@ fn a_void_sentence_only_counts_against_sending() {
     }
 }
 
-fn item(number: u64, event_id: &str) -> NeedsYouItem {
+pub fn item(number: u64, event_id: &str) -> NeedsYouItem {
     NeedsYouItem {
         environment: "local".to_string(),
         host_label: "本机".to_string(),

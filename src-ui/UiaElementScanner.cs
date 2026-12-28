@@ -42,21 +42,23 @@ namespace OrcaVoiceV5 {
             internal AutomationElement Element;
         }
 
-        internal static NumberLayer Scan(IntPtr window, SwitchStep step) {
+        /// <summary>`page`: only what a web page shows, and never the frame around it.</summary>
+        internal static NumberLayer Scan(IntPtr window, SwitchStep step, bool page = false) {
             AppWindowBridge.RECT rect;
             if (!AppWindowBridge.TryGetRect(window, out rect)) throw new SwitchStopException("capture_failed", "无法读取窗口位置，已停止");
             double scale = AppWindowBridge.DpiScale(window);
             var bounds = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
-            var picked = Pick(Walk(window, bounds, scale), scale);
+            Func<List<Item>> read = () => Pick(Walk(window, bounds, scale).Where(f => f.InPage || !page).ToList(), scale);
+            var picked = read();
             // A browser builds its tree only after somebody asked for it the first time.
             for (int i = 0; i < 2 && picked.Count < 3; i++) {
                 step.WaitUntil(() => false, 250);
-                picked = Pick(Walk(window, bounds, scale), scale);
+                picked = read();
             }
             UiLogger.Info("Numbers", "elements=" + picked.Count);
-            if (picked.Count == 0) throw new SwitchStopException("no_elements", "这个软件没有提供可编号的按钮");
+            if (picked.Count == 0) throw new SwitchStopException("no_elements", page ? "网页里没有找到可编号的内容" : "这个软件没有提供可编号的按钮");
             return new NumberLayer {
-                Window = window, Rect = rect, Scale = scale,
+                Window = window, Rect = rect, Scale = scale, IsPage = page,
                 Marks = picked.Select((p, i) => new NumberMark { Number = i + 1, Place = p.Place, Name = p.Name, Element = p.Element }).ToList()
             };
         }

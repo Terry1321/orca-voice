@@ -27,6 +27,19 @@ namespace OrcaVoiceV5 {
         internal AppWindowBridge.RECT Rect;
         internal double Scale = 1;
         internal bool IsWeChatList;
+        /// <summary>Tabs of the browser, or open documents of WPS.</summary>
+        internal bool IsTabs, IsDocuments;
+        /// <summary>Things inside a web page, asked for with 「网页标号」.</summary>
+        internal bool IsPage;
+        /// <summary>`Environment.TickCount` when it was drawn; 0 when it never was.</summary>
+        internal int ShownAt;
+
+        /// <summary>Numbers that are there without being asked for.</summary>
+        internal bool IsStanding { get { return IsWeChatList || IsTabs || IsDocuments; } }
+
+        /// <summary>Drawn a moment ago: whoever said a number meant the one that was there before.</summary>
+        internal bool IsTooNew(int now) { return ShownAt != 0 && unchecked((uint)(now - ShownAt)) < 1000; }
+
         internal List<NumberMark> Marks = new List<NumberMark>();
 
         internal NumberMark Find(int number) { return Marks.Find(m => m.Number == number); }
@@ -90,6 +103,7 @@ namespace OrcaVoiceV5 {
             if (layer == null || layer.Marks.Count == 0 || !layer.WindowUnchanged()) return;
             if (_window == null) _window = new VisualNumberOverlay();
             using (var picture = Draw(layer)) _window.Put(picture, layer.Rect.Left, layer.Rect.Top);
+            layer.ShownAt = Environment.TickCount == 0 ? 1 : Environment.TickCount;
             Volatile.Write(ref _current, layer);
             var ui = Dispatcher.CurrentDispatcher;
             var watcher = new Thread(() => Watch(layer, ui)) { IsBackground = true, Name = "NumberWatch" };

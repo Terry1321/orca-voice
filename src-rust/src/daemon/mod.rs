@@ -4,9 +4,10 @@ mod enroll;
 mod ui_cmd;
 pub mod voice;
 
+use crate::asr::language::Spoken;
 use crate::asr::worker::{AsrJob, AsrWorker};
 use crate::asr::{shared_local, AsrRouter};
-use crate::cmd_enrollment::{CmdEnrollSession, CommandEnrollmentProfile};
+use crate::cmd_enrollment::{CmdEnrollSession, CommandEnrollmentProfile, CMD_ENROLL_SPECS};
 use crate::config::AppConfig;
 use crate::dpapi;
 use crate::enrollment::EnrollmentProfile;
@@ -39,6 +40,9 @@ use voice::Heard;
 const PALETTE_RECEIPT: Duration = Duration::from_millis(160);
 /// Shorter recordings hold nothing worth transcribing.
 const MIN_DICTATION_SAMPLES: usize = 1600;
+
+/// How many commands can be recorded as templates.
+const COMMANDS: usize = CMD_ENROLL_SPECS.len();
 
 struct PendingListen {
     due: Instant,
@@ -153,15 +157,20 @@ pub fn run(mut cfg: AppConfig, dry_run: bool) -> Result<(), String> {
     let session_epoch = Arc::new(AtomicU64::new(0));
     let local_asr = shared_local(Arc::clone(&lib), &cfg);
     let heard_tx = bg_tx.clone();
+    let reader = HostCore::new(crate::plugins::registry());
     let asr = AsrWorker::start(
         AsrRouter::new(Arc::clone(&local_asr), &cfg),
         Arc::clone(&session_epoch),
+        move |heard: &Heard, text| {
+            heard.screen.as_ref().is_some_and(|s| reader.doubt(text, &s.context(), heard.both_languages).is_some())
+        },
         move |heard, result| {
             let _ = heard_tx.send(BgEvent::Heard(heard, result));
         },
     );
     spawn_refresh_bots(Arc::clone(&orca), bg_tx.clone());
     spawn_index_bookmarks(bg_tx.clone());
+    crate::eval_recordings::purge_later();
 
     let (mic, audio_rx) = MicCapture::start()?;
     logger::log_event(
@@ -213,6 +222,7 @@ impl Daemon {
         let mut last_tick = Instant::now();
         let mut last_dropped_log = Instant::now();
         let mut logged_dropped = 0u64;
+        let mut last_purge = Instant::now();
         while !self.should_exit {
             while let Ok(cmd) = cmd_rx.try_recv() {
                 self.handle_ui_command(cmd);
@@ -237,6 +247,10 @@ impl Daemon {
             if last_tick.elapsed() >= Duration::from_millis(50) {
                 last_tick = Instant::now();
                 self.tick();
+            }
+            if last_purge.elapsed() >= Duration::from_secs(600) {
+                last_purge = Instant::now();
+                crate::eval_recordings::purge_later();
             }
             if last_dropped_log.elapsed() >= Duration::from_secs(30) {
                 last_dropped_log = Instant::now();
@@ -333,7 +347,7 @@ impl Daemon {
     fn stop_enrolling(&mut self, hint: &str) {
         if self.cmd_enroll_sess.active {
             self.cmd_enroll_sess.stop();
-            self.publish_cmd_enroll(format!("{hint}（当前已校准 {}/11）", self.cmd_enroll_profile.enrolled_count()));
+            self.publish_cmd_enroll(format!("{hint}（当前已校准 {}/{COMMANDS}）", self.cmd_enroll_profile.enrolled_count()));
         }
         if !self.enroll_sess.recordings.is_empty() || self.enroll_sess.in_speech {
             self.enroll_sess.reset_all();
@@ -525,6 +539,8 @@ impl Daemon {
             speech_ms: 0,
             since_card_ms: 0,
             pcm: Arc::clone(&pcm),
+            screen: None,
+            both_languages: false,
             dictation: true,
         };
         self.asr.submit(AsrJob {
@@ -533,6 +549,7 @@ impl Daemon {
             pcm,
             hotwords: Arc::clone(&self.hotwords),
             context_hint: "中文口述",
+            language: Spoken::Mandarin,
             patient: true,
         });
     }

@@ -23,18 +23,18 @@ const CONTACTS_JSON: &str = r#"{
   "work_groups": ["示例研发群", "示例 Demo 群"]
 }"#;
 
-const SWITCH_STATES: [&str; 3] = [
+const SWITCH_STATES: [&str; 4] = [
     "command_palette",
     "reading_orca_chat",
     "choosing_bot_to_open",
+    "reviewing_needs_you",
 ];
-const OTHER_STATES: [&str; 9] = [
+const OTHER_STATES: [&str; 8] = [
     "standby",
     "listening",
     "listening_needs_you_custom",
     "preview_confirm",
     "choosing_bot",
-    "reviewing_needs_you",
     "confirming_needs_you_reply",
     "switching_app",
     "toast",
@@ -411,6 +411,10 @@ fn ce_v63_5c_forbidden_states_do_nothing() {
     ] {
         sm.state = state;
         for kw in ["软件:wechat", "微信找:0"] {
+            // Any place leads to any other (v7.0.1); finding a contact still starts from the menu.
+            if state == VoiceState::ReviewingNeedsYou && kw.starts_with("软件") {
+                continue;
+            }
             let (changed, act) = sm.on_command(kw, 9);
             assert!(!changed && matches!(act, SessionEffect::None));
             assert_eq!(sm.state, state);

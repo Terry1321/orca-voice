@@ -216,8 +216,8 @@ fn ce_v62_3_legacy_wake_profile_migration_cmd_send_compat_and_custom_keywords() 
     assert!(EnrollmentProfile::load_for_wake_word(&enroll_dir, "小卡同学").is_some());
 
     // 2) Legacy cmd_profiles.json containing historical `send` + `ord1` + `scroll_up`
-    assert_eq!(CMD_ENROLL_SPECS.len(), 11);
-    assert!(CMD_ENROLL_SPECS.iter().all(|s| s.slug != "send"));
+    assert_eq!(CMD_ENROLL_SPECS.len(), 10);
+    assert!(CMD_ENROLL_SPECS.iter().all(|s| s.slug != "send" && s.slug != "close"));
 
     let sample_send = synth_tone_pattern(&[(440.0, 0.16), (1320.0, 0.16)], 0.12);
     let sample_ord1 = synth_tone_pattern(&[(320.0, 0.14), (780.0, 0.14), (520.0, 0.14)], 0.12);

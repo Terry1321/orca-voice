@@ -15,7 +15,7 @@ const FILL: &str = "fill";
 const SEND: &str = "send";
 /// Nobody reads and confirms a message faster than this; whatever asks for it is an accident.
 const CONFIRM_COOLDOWN: Duration = Duration::from_millis(800);
-const DRAFT_HINT: &str = "核对收件人与内容：说「确认发送」发出，或说「填入」仅填输入框";
+pub(super) const DRAFT_HINT: &str = "核对收件人与内容：说「确认发送」发出，「继续说」接着加，或「填入」仅填输入框";
 
 /// What the next dictated text is for, when it is not for a bot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,7 +66,10 @@ impl VoiceStateMachine {
         let mut changed = !self.choices.is_empty();
         self.choices.clear();
         self.last_activity_at = Instant::now();
-        if !only_hides && (bar.is_none() || opens.is_some_and(|o| Some(o) != bar)) {
+        // The window changes its size, the card stays.
+        let stays = self.state == VoiceState::ReadingOrcaChat && steps.iter().all(|s| s.tool == "window_size");
+        let app = if stays { "orca" } else { app };
+        if !only_hides && !stays && (bar.is_none() || opens.is_some_and(|o| Some(o) != bar)) {
             let hint = format!("正在{label}...");
             self.enter_switching_app(new_epoch, ACTION_RUN_PLAN, label, opens, hint);
             changed = true;
@@ -85,6 +88,10 @@ impl VoiceStateMachine {
                 self.enter_reading_app(mode, "plan_moved_on");
             }
             return (moved.is_some(), receipt_text(ok, detail), warn);
+        }
+        if epoch == self.epoch && self.state == VoiceState::ReadingOrcaChat {
+            self.last_activity_at = Instant::now();
+            return (false, receipt_text(ok, detail), warn);
         }
         if let Some(pending) = &mut self.pending_switch {
             pending.opens = front.or(pending.opens);
@@ -135,7 +142,7 @@ impl VoiceStateMachine {
         }
     }
 
-    fn enter_draft(&mut self, recipient: String, text: String, hint: String) {
+    pub(super) fn enter_draft(&mut self, recipient: String, text: String, hint: String) {
         self.pending_prompt = text;
         self.status_hint = hint;
         self.set_state(VoiceState::PreviewWeChatDraft, "wechat_draft");

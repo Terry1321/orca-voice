@@ -1,15 +1,19 @@
-//! The four tool plugins and what they are told about the screen.
+//! The six tool plugins and what they are told about the screen.
 pub mod browser;
+pub mod cantonese;
+pub mod home;
 pub mod mishearings;
+pub mod office;
 pub mod orca;
 pub mod phrases;
 pub mod wechat;
 pub mod windows_desktop;
 
 use crate::host::{normalize, strip_filler, strip_particle, Registry};
-use orca::cards::has_negation_or_edit_intent;
+pub use orca::cards::{has_negation_or_edit_intent, is_clean_affirmative_confirm_send as confirms_sending};
 use orca::cli::BotEntry;
 use serde::Serialize;
+use std::sync::Arc;
 use windows_desktop::apps::{AppTarget, SwitchCatalog};
 
 pub const PALETTE: &str = "command_palette";
@@ -18,11 +22,14 @@ pub const PICKER: &str = "choosing_bot_to_open";
 pub const READING_WECHAT: &str = "reading_wechat";
 pub const READING_BROWSER: &str = "reading_browser";
 pub const READING_SCREEN: &str = "reading_screen";
+pub const REVIEWING: &str = "reviewing_needs_you";
 pub const PREVIEW_DRAFT: &str = "preview_wechat_draft";
 /// Cards on which the desktop may be operated.
 pub const DESK: &[&str] = &[PALETTE, READING_ORCA, READING_WECHAT, READING_BROWSER, READING_SCREEN];
-pub const DESK_AND_PICKER: &[&str] =
-    &[PALETTE, READING_ORCA, READING_WECHAT, READING_BROWSER, READING_SCREEN, PICKER];
+/// Also the cards for looking at something. From each of them one sentence leads to any other place. Not from a
+/// dictation, and not from a card on which something can be sent.
+pub const DESK_AND_BROWSING: &[&str] =
+    &[PALETTE, READING_ORCA, READING_WECHAT, READING_BROWSER, READING_SCREEN, PICKER, REVIEWING];
 pub const BARS: &[&str] = &[READING_WECHAT, READING_BROWSER, READING_SCREEN];
 
 /// One checked step for the executor in the UI process. It does and verifies, it does not decide.
@@ -48,6 +55,21 @@ pub struct Choice {
     pub title: String,
     #[serde(skip)]
     pub url: String,
+}
+
+/// The card as it was when a sentence was said, for the thread that reads it.
+#[derive(Debug, Clone)]
+pub struct Screen {
+    pub state: &'static str,
+    pub catalog: Arc<SwitchCatalog>,
+    pub bots: Vec<BotEntry>,
+    pub choices: Vec<Choice>,
+}
+
+impl Screen {
+    pub fn context(&self) -> ScreenContext<'_> {
+        ScreenContext { state: self.state, catalog: &self.catalog, bots: &self.bots, choices: &self.choices }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -111,8 +133,10 @@ pub fn has_question_or_negation(raw: &str) -> bool {
 /// Asked in this order; the bot grammar, which looks for names anywhere in a sentence, comes last.
 pub fn registry() -> Registry {
     Registry::new(vec![
+        Box::new(home::HomePlugin),
         Box::new(wechat::WeChatPlugin),
         Box::new(browser::BrowserPlugin),
+        Box::new(office::OfficePlugin),
         Box::new(windows_desktop::WindowsDesktopPlugin),
         Box::new(orca::OrcaPlugin),
     ])

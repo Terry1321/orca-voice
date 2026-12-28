@@ -73,7 +73,7 @@ pub enum UiCommand {
     AppBarAction {
         action: String,
     },
-    /// Buttons of the WeChat draft card: "send" | "fill" | "redo".
+    /// Buttons of a card with a text: "send" | "fill" | "redo" for WeChat, "continue" on every one.
     DraftAction {
         action: String,
         #[serde(default)]
@@ -128,7 +128,13 @@ pub enum UiCommand {
         asr_cloud_model: Option<String>,
         #[serde(default)]
         asr_api_key: Option<String>,
+        #[serde(default)]
+        asr_language_mode: Option<String>,
+        #[serde(default)]
+        eval_recording: Option<bool>,
     },
+    /// Deletes every evaluation recording now.
+    ClearEvalRecordings,
     FetchCloudModels {
         base_url: String,
         #[serde(default)]
@@ -345,6 +351,9 @@ pub struct SettingsSnapshotEvent {
     pub asr_cloud_base_url: String,
     pub asr_cloud_model: String,
     pub has_asr_api_key: bool,
+    pub asr_language_mode: String,
+    pub eval_recording: bool,
+    pub eval_recording_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]

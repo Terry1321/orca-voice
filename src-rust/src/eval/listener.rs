@@ -1,10 +1,13 @@
 //! A user in front of the microphone, as far as the core can tell.
 use super::default_eval_bots;
+use crate::asr::language::{LanguageMode, Spoken};
 use crate::asr::local::LocalAsr;
 use crate::asr::{AsrProvider, AsrRequest};
 use crate::config::AppConfig;
 use crate::host::normalize;
 use crate::daemon::voice::FAINT_RMS;
+use crate::asr::language::MAX_SECOND_SAMPLES;
+use crate::host::hearing::Settled;
 use crate::host::planner::{Decision, HostCore, Layout, Moment};
 use crate::plugins::orca::cli::BotEntry;
 use crate::plugins::windows_desktop::apps::SwitchCatalog;
@@ -40,6 +43,7 @@ pub struct Listener {
     pub catalog: SwitchCatalog,
     pub bots: Vec<BotEntry>,
     pub now: Instant,
+    pub both: bool,
 }
 
 /// What came of a stretch of sound.
@@ -85,6 +89,7 @@ impl Listener {
             catalog: SwitchCatalog::default(),
             bots: default_eval_bots(cfg),
             now: Instant::now(),
+            both: LanguageMode::parse(&cfg.asr_language_mode) == LanguageMode::Both,
         })
     }
 
@@ -103,8 +108,24 @@ impl Listener {
         out
     }
 
+    /// As in the daemon: read as Mandarin, and as Cantonese when that can change what happens.
+    pub fn read(&mut self, pcm: &[f32], state: VoiceState) -> Result<(String, bool), String> {
+        let first = self.recognise(pcm)?;
+        let ctx = ScreenContext { state: state.as_str(), catalog: &self.catalog, bots: &self.bots, choices: &[] };
+        let Some(doubt) = self.host.doubt(&first, &ctx, self.both).filter(|_| pcm.len() <= MAX_SECOND_SAMPLES) else {
+            return Ok((first, true));
+        };
+        let request = AsrRequest { pcm_16k: pcm, hotwords: &[], context_hint: "", language: Spoken::Cantonese };
+        let second = self.asr.transcribe(&request).map(|o| o.text);
+        let second = second.as_ref().map(String::as_str).map_err(String::as_str);
+        Ok(match self.host.settle(doubt, &first, second, &ctx) {
+            Settled::Words(words) => (words, true),
+            Settled::DoNotSend => (format!("{first} / {}", second.unwrap_or("")), false),
+        })
+    }
+
     pub fn recognise(&mut self, pcm: &[f32]) -> Result<String, String> {
-        Ok(self.asr.transcribe(&AsrRequest { pcm_16k: pcm, hotwords: &[], context_hint: "" })?.text)
+        Ok(self.asr.transcribe(&AsrRequest { pcm_16k: pcm, hotwords: &[], context_hint: "", language: Default::default() })?.text)
     }
 
     /// One text on one card, as the command that would run.
@@ -121,8 +142,8 @@ impl Listener {
     pub fn hear(&mut self, samples: &[f32], state: VoiceState) -> Result<Outcome, String> {
         let mut outcome = Outcome::default();
         for s in self.sentences(samples) {
-            let text = self.recognise(&s.pcm)?;
-            let voided = s.in_guard && self.host.can_send(state.as_str());
+            let (text, agreed) = self.read(&s.pcm, state)?;
+            let voided = !agreed || s.in_guard && self.host.can_send(state.as_str());
             if voided || normalize(&text).is_empty() {
                 // As in the daemon: nothing is decided, but it raises a doubt.
                 let ctx = ScreenContext { state: state.as_str(), catalog: &self.catalog, bots: &self.bots, choices: &[] };

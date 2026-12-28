@@ -17,9 +17,9 @@ const APP_MAX_CHARS: usize = 12;
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 pub const DESKTOP_ID: &str = "desktop";
 const VETO_CHARS: &[char] = &[
-    '别', '不', '没', '甭', '勿', '未', '莫', '休', '否', '吗', '么', '呢',
+    '别', '不', '没', '甭', '勿', '未', '莫', '休', '否', '吗', '么', '呢', '唔', '咪', '冇', '咩',
 ];
-const APP_VERBS: &[&str] = &["切换到", "打开", "切到", "切回", "换到", "回到", "切"];
+const APP_VERBS: &[&str] = &["切换到", "打开", "切到", "切回", "换到", "回到", "切", "开"];
 const DESKTOP_VERBS: &[&str] = &["切换到", "回到", "切到", "切回", "显示", "切"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
