@@ -3,15 +3,18 @@ use crate::host::{normalize, strip_particle};
 
 /// 「往下滚」 and its everyday variants, as `up`, `down`, `top` or `bottom`.
 pub fn direction(body: &str) -> Option<&'static str> {
-    let body = body.strip_suffix("一下").unwrap_or(body);
+    let body = body.strip_prefix('把').unwrap_or(body);
+    let body = ["一下", "一点", "一些", "一页"].iter().find_map(|s| body.strip_suffix(s)).unwrap_or(body);
     Some(match body {
         "上" | "往上" | "向上" | "网上" | "上滚" | "上翻" | "上页" | "上一页" | "上滑" | "上滚动" | "往上滚" | "往上翻"
         | "往上看" | "往上滑" | "往上滚动" | "往上翻页" | "向上滚" | "向上翻" | "向上滑" | "向上滚动" | "向上翻页" | "网上滚"
         | "网上翻" => "up",
         "下" | "往下" | "向下" | "下滚" | "下翻" | "下页" | "下一页" | "下滑" | "下滚动" | "翻页" | "往下滚" | "往下翻"
         | "往下看" | "往下滑" | "往下滚动" | "往下翻页" | "向下滚" | "向下翻" | "向下滑" | "向下滚动" | "向下翻页" => "down",
-        "到顶" | "到顶部" | "滚到顶" | "滚到顶部" | "回到顶部" | "回顶部" | "最顶部" | "最上面" | "顶部" => "top",
-        "到底" | "到底部" | "滚到底" | "滚到底部" | "回到底部" | "回底部" | "最底部" | "最下面" | "底部" => "bottom",
+        "到顶" | "到顶部" | "滚到顶" | "滚到顶部" | "回到顶部" | "回顶部" | "最顶部" | "最上面" | "顶部" | "滚到最上面" | "翻到最上面"
+        | "回到最上面" | "到最上面" | "翻到顶" | "翻到顶部" | "回到顶" | "滚到最顶部" | "翻到最顶部" => "top",
+        "到底" | "到底部" | "滚到底" | "滚到底部" | "回到底部" | "回底部" | "最底部" | "最下面" | "底部" | "滚到最下面" | "翻到最下面"
+        | "回到最下面" | "到最下面" | "翻到底" | "翻到底部" | "滚到最底部" | "翻到最底部" => "bottom",
         _ => return None,
     })
 }
@@ -48,7 +51,7 @@ const CLICK_VERBS: &[&str] = &["点击", "点一下", "点开", "点", "打开",
 pub fn numbered_item(body: &str) -> Option<usize> {
     let verb = CLICK_VERBS.iter().find_map(|v| body.strip_prefix(v));
     let rest = verb.unwrap_or(body);
-    let rest = ["的聊天", "聊天", "会话", "的人", "人"].iter().find_map(|s| rest.strip_suffix(s)).unwrap_or(rest);
+    let rest = ["的聊天", "聊天", "会话", "绘画", "的人", "人"].iter().find_map(|s| rest.strip_suffix(s)).unwrap_or(rest);
     let nth = rest.strip_prefix('第');
     let core = nth.unwrap_or(rest);
     let counted = core.strip_suffix(['个', '号', '行', '条', '位']);

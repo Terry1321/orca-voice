@@ -9,7 +9,7 @@ const PUBLIC: &[(&[&str], &str)] = &[
     (&["必应", "bing"], "https://cn.bing.com/"),
     (&["谷歌", "google"], "https://www.google.com/"),
     // The others are how the recogniser spells it.
-    (&["github", "gitthub", "gthub", "dthub", "gitopub", "gitub"], "https://github.com/"),
+    (&["github", "gihub", "gitthub", "gthub", "dthub", "gitopub", "gitub"], "https://github.com/"),
     (&["gitee", "码云"], "https://gitee.com/"),
     (&["知乎"], "https://www.zhihu.com/"),
     (&["哔哩哔哩", "b站", "bilibili"], "https://www.bilibili.com/"),

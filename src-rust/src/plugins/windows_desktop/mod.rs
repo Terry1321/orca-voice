@@ -49,6 +49,7 @@ const TOOLS: &[ToolSpec] = &[
 
 const SHOW: &[&str] = &[
     "标号", "编号", "显示编号", "显示标号", "屏幕标号", "屏幕编号", "打标号", "打编号", "标上号", "标一下号", "显示数字",
+    "打开编号", "打开标号", "标上编号", "标上标号", "加上编号", "加编号", "显示屏幕编号", "显示序号", "给屏幕标号", "给屏幕编号",
 ];
 const HIDE: &[&str] =
     &["隐藏编号", "隐藏标号", "关闭编号", "关闭标号", "关掉编号", "去掉编号", "取消编号", "清除编号"];
@@ -144,11 +145,12 @@ impl AppPlugin for WindowsDesktopPlugin {
 }
 
 const LIST_NOUNS: &[&str] = &[
-    "左边人员列表", "左侧人员列表", "左边列表", "左侧列表", "人员列表", "会话列表", "聊天列表", "联系人列表", "列表", "人员",
+    "左边人员列表", "左侧人员列表", "左边列表", "左侧列表", "人员列表", "会话列表", "聊天列表", "联系人列表", "列表", "人员", "联系人",
 ];
 
 /// 「列表往下滚」 or 「往下滚列表」.
 pub fn list_direction(body: &str) -> Option<&'static str> {
+    let body = body.strip_prefix('把').unwrap_or(body);
     LIST_NOUNS
         .iter()
         .find_map(|n| body.strip_prefix(n).or_else(|| body.strip_suffix(n)))

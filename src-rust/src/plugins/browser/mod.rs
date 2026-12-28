@@ -53,7 +53,7 @@ const NEW_TAB: &[&str] = &[
 /// These name the web, so they work on every card. The bare ones could belong to a message in WeChat.
 const SEARCH_NAMED: &[&str] = &[
     "在浏览器里搜索", "在浏览器里搜", "在浏览器搜索", "在浏览器搜", "用浏览器搜索", "用浏览器搜", "浏览器搜索一下", "浏览器搜索",
-    "浏览器搜一下", "浏览器搜", "百度一下", "百度搜索", "百度搜一下", "百度搜", "网上搜索", "网上搜一下", "网上搜", "上网搜索", "上网搜",
+    "浏览器搜一下", "浏览器搜", "百度一下", "百度搜索", "百度搜一下", "百度搜", "用百度搜索", "用百度搜一下", "用百度搜", "网上搜索", "网上搜一下", "网上搜", "上网搜索", "上网搜",
 ];
 const SEARCH_BARE: &[&str] = &["搜索一下", "搜索", "搜一下", "搜搜", "搜"];
 const URL_HEADS: &[&str] = &["打开网址", "打开网站", "访问网址", "访问网站"];
@@ -87,7 +87,7 @@ fn plain(body: &str, ctx: &ScreenContext) -> Option<ToolCall> {
         return Some(ToolCall::new("switch_tab").with("to", to));
     }
     let here = ctx.state == READING_BROWSER;
-    if body == "语音搜索" || (here && SEARCH_BARE.contains(&body)) {
+    if matches!(body, "语音搜索" | "用语音搜索" | "开始语音搜索") || (here && SEARCH_BARE.contains(&body)) {
         return Some(ToolCall::new("voice_search"));
     }
     (here && ADDRESS.contains(&body)).then(|| ToolCall::new("focus_input"))
@@ -116,10 +116,13 @@ fn with_text(said: &Said, ctx: &ScreenContext) -> Option<Verdict> {
 
 /// 「打开 X」: a site by its exact name anywhere, or one of the user's bookmarks in the browser bar.
 fn open_something(said: &Said, ctx: &ScreenContext) -> Option<ToolCall> {
-    let name = after_any(&said.raw, &["打开"])?;
-    if ctx.catalog.sites.by_name(name).is_some() {
-        return Some(ToolCall::new("open_url").with("site", name));
+    let bare = |name: &str| ["网站", "官网", "网页"].iter().find_map(|s| name.strip_suffix(s)).unwrap_or(name).to_string();
+    if let Some(site) = after_any(&said.raw, &["打开", "访问", "去"]).map(bare) {
+        if ctx.catalog.sites.by_name(&site).is_some() {
+            return Some(ToolCall::new("open_url").with("site", site));
+        }
     }
+    let name = after_any(&said.raw, &["打开"])?;
     let fits = (2..=16).contains(&normalize(name).chars().count())
         && !name.starts_with(['第', '新'])
         && !["标签", "微信"].iter().any(|w| name.contains(w))

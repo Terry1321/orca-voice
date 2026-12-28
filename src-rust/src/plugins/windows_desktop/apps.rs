@@ -19,7 +19,7 @@ pub const DESKTOP_ID: &str = "desktop";
 const VETO_CHARS: &[char] = &[
     '别', '不', '没', '甭', '勿', '未', '莫', '休', '否', '吗', '么', '呢',
 ];
-const APP_VERBS: &[&str] = &["切换到", "打开", "切到", "切回", "换到", "切"];
+const APP_VERBS: &[&str] = &["切换到", "打开", "切到", "切回", "换到", "回到", "切"];
 const DESKTOP_VERBS: &[&str] = &["切换到", "回到", "切到", "切回", "显示", "切"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -79,7 +79,7 @@ pub fn builtin_targets() -> Vec<AppTarget> {
         AppTarget::builtin(
             "browser",
             "浏览器",
-            &["浏览器", "chrome", "谷歌浏览器"],
+            &["浏览器", "chrome", "谷歌浏览器", "chrome浏览器", "edge", "edge浏览器"],
             &["chrome", "msedge"],
         ),
         orca,

@@ -129,6 +129,21 @@ fn a2_the_confirm_key_is_for_the_address_bar_only() {
     assert!(order.windows(2).all(|w| at(compose, w[0]) < at(compose, w[1])));
 }
 
+/// Two scripts compile the UI; a file missing from either list breaks one of them.
+#[test]
+fn both_build_scripts_compile_every_ui_file() {
+    let mut files: Vec<String> = sources(&repo().join("src-ui"), &["cs"])
+        .into_iter()
+        .map(|(path, _)| format!("\"{}\"", path.file_name().expect("name").to_string_lossy()))
+        .collect();
+    files.sort_unstable();
+    for script in ["build.ps1", "src-ui/build.ps1"] {
+        let text = std::fs::read_to_string(repo().join(script)).expect(script);
+        let missing: Vec<_> = files.iter().filter(|f| !text.contains(f.as_str())).collect();
+        assert!(missing.is_empty(), "{script}: {missing:?}");
+    }
+}
+
 #[test]
 fn a3_layers_only_look_down() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

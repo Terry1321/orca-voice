@@ -110,7 +110,8 @@ pub fn ordinal_keyword_index(kw: &str) -> Option<usize> {
 /// (e.g. `个第一个`, `其第一个`, `嗯第一个`, `要第一个`, `啊第二个`, `一号`~`六号`).
 /// Strictly rejects negation/edit phrases and dual-number conflicts (e.g. `第一个还是第二个`).
 fn extract_unique_ordinal(norm: &str) -> Option<usize> {
-    if norm.chars().count() > 7 || has_negation_or_edit_intent(norm) {
+    // 「别点那个第二个」: the word that stops it may stand far from the verb.
+    if norm.chars().count() > 7 || has_negation_or_edit_intent(norm) || norm.contains(['别', '不', '没', '勿']) {
         return None;
     }
     const PATTERNS: &[(usize, &[&str])] = &[
@@ -736,10 +737,13 @@ pub fn parse_spoken_card_command_with_bots(
             return Some("切换机器人".to_string());
         }
         if matches!(state, "command_palette" | "reading_orca_chat")
-            && !has_negation_or_edit_intent(&norm)
+            && (!has_negation_or_edit_intent(&norm) || norm == "换一个机器人")
             && matches!(
-                norm.as_str(),
+                crate::host::strip_filler(&norm),
                 "切换机器人"
+                    | "换个机器人"
+                    | "换一个机器人"
+                    | "切个机器人"
                     | "换机器人"
                     | "切机器人"
                     | "切换页面"
