@@ -1,4 +1,4 @@
-use crate::audio::compute_rms;
+use crate::wake_audio::capture::compute_rms;
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 use std::fs;

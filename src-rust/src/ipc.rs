@@ -1,5 +1,5 @@
-use crate::app_switch::AppTarget;
-use crate::state_machine_control::AppControlRequest;
+use crate::plugins::windows_desktop::apps::AppTarget;
+use crate::session::control::AppControlRequest;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 pub const PROTOCOL_VERSION: u32 = 6;
-pub const CORE_VERSION: &str = "6.3.1";
+pub const CORE_VERSION: &str = "7.0.0";
 const CLIENT_QUEUE_CAPACITY: usize = 64;
 const LEVELS_WATERMARK: usize = 48;
 const CONTROL_HARD_LIMIT: usize = 128;
@@ -69,9 +69,16 @@ pub enum UiCommand {
     ScrollOrcaPage {
         direction: String,
     },
-    /// v6.3.1: button of the WeChat / browser bar ("next" | "prev" | "focus" | "up" | "down" | "bottom")
+    /// A button of the compact bar; see `Daemon::press_bar`.
     AppBarAction {
         action: String,
+    },
+    /// Buttons of the WeChat draft card: "send" | "fill" | "redo".
+    DraftAction {
+        action: String,
+        #[serde(default)]
+        text: String,
+        epoch: u64,
     },
     /// v6.1.2: Enter ChoosingBotToOpen (numbered 1..6 picker for in-place switch, NEVER Listening)
     EnterSwitchBotPicker,
@@ -87,6 +94,9 @@ pub enum UiCommand {
         bot_name: String,
         #[serde(default)]
         detail: String,
+        /// After `run_plan`: the program in front, "wechat" | "browser" | "screen" or empty.
+        #[serde(default)]
+        app: String,
     },
     RetrySpeak,
     ManualClose,
@@ -110,6 +120,14 @@ pub enum UiCommand {
         wake_hotkey: Option<String>,
         #[serde(default)]
         continuous_listen_sec: Option<u64>,
+        #[serde(default)]
+        asr_mode: Option<String>,
+        #[serde(default)]
+        asr_cloud_base_url: Option<String>,
+        #[serde(default)]
+        asr_cloud_model: Option<String>,
+        #[serde(default)]
+        asr_api_key: Option<String>,
     },
     FetchCloudModels {
         base_url: String,
@@ -317,6 +335,10 @@ pub struct SettingsSnapshotEvent {
     pub llm_loaded: bool,
     pub wake_hotkey: String,
     pub continuous_listen_sec: u64,
+    pub asr_mode: String,
+    pub asr_cloud_base_url: String,
+    pub asr_cloud_model: String,
+    pub has_asr_api_key: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -348,6 +370,32 @@ pub struct EnrollStatusEvent {
     pub kws_hits: usize,
     pub threshold: f32,
     pub median_rms: f32,
+}
+
+impl EnrollStatusEvent {
+    /// A line of text without a result.
+    pub fn note(active: bool, step: usize, hint: impl Into<String>) -> Self {
+        Self {
+            event: "enroll_status",
+            active,
+            step,
+            total: 3,
+            hint: hint.into(),
+            completed: false,
+            ok: true,
+            kws_hits: 0,
+            threshold: 0.0,
+            median_rms: 0.0,
+        }
+    }
+}
+
+/// Any body under an event name.
+#[derive(Debug, Serialize)]
+pub struct Tagged<'a, T: Serialize> {
+    pub event: &'static str,
+    #[serde(flatten)]
+    pub body: &'a T,
 }
 
 #[derive(Debug, Clone, Serialize)]

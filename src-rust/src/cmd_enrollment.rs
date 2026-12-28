@@ -1,5 +1,5 @@
-use crate::audio::compute_rms;
-use crate::command_parser::{
+use crate::wake_audio::capture::compute_rms;
+use crate::plugins::orca::cards::{
     extract_mentioned_digits, has_negation_or_edit_intent, has_open_window_prefix,
     is_command_allowed_in_state, ordinal_keyword_index,
 };

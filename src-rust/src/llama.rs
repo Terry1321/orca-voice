@@ -1,6 +1,6 @@
 use crate::config::AppConfig;
 use crate::logger;
-use crate::orca_cli::BotEntry;
+use crate::plugins::orca::cli::BotEntry;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::os::windows::process::CommandExt;
@@ -378,10 +378,10 @@ pub fn is_check_needs_you_intent(text: &str) -> bool {
     PATTERNS.iter().any(|p| norm.contains(p))
 }
 
-/// Delegates to `crate::command_parser::parse_spoken_card_command` (v6.0 modularized).
+/// Delegates to `crate::plugins::orca::cards::parse_spoken_card_command` (v6.0 modularized).
 #[allow(dead_code)]
 pub fn parse_spoken_card_command(text: &str, state: &str) -> Option<String> {
-    crate::command_parser::parse_spoken_card_command(text, state)
+    crate::plugins::orca::cards::parse_spoken_card_command(text, state)
 }
 
 /// 100% deterministic parser for `choosing_bot` state (ZERO LLM!).

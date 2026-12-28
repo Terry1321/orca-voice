@@ -1,0 +1,237 @@
+//! Order of planning: fixed phrases, then the user's own recordings, then (optional) a cloud model.
+//! A sentence refused by the first is never offered to the others.
+use super::policy::{Gate, PolicyGate, Source};
+use super::tool::{ActionPlan, RiskTier, ToolCall};
+use super::{normalize, Registry, Route, Said, Verdict};
+use crate::plugins::{Choice, DesktopStep, ScreenContext};
+use std::time::{Duration, Instant};
+
+/// After a lone 「别」 a sentence that starts within this time does nothing.
+const NEGATION_HOLD: Duration = Duration::from_millis(1500);
+const JOINERS: &[&str] = &["然后再", "然后", "接着", "之后", "再"];
+/// Where a second step may begin without a joining word.
+const SECOND_STARTS: &[&str] = &["打开第", "第", "点"];
+/// Only a sentence that asks for something may leave the computer.
+const CUES: &[&str] = &[
+    "打开", "切", "滚", "翻", "搜", "点", "标", "发", "回复", "找", "选", "输入", "收藏", "网", "关", "换", "看",
+];
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Decision {
+    Run { plan: ActionPlan, source: Source },
+    Reply(&'static str),
+    Hint(String),
+    /// Understood and deliberately without effect.
+    Refused(String),
+    /// Nobody understood it. `worth_asking`: it sounds like a request a cloud model could plan.
+    Unknown { worth_asking: bool },
+}
+
+pub struct HostCore {
+    pub registry: Registry,
+    hold_until: Option<Instant>,
+}
+
+/// Where an allowed plan goes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Layout {
+    /// A flow the session has, as its command.
+    Session(String),
+    /// `opens`: the card that belongs to the last step.
+    Desktop { steps: Vec<DesktopStep>, opens: Option<&'static str> },
+    Choose { prompt: String, options: Vec<Choice> },
+    Hint(String),
+}
+
+/// 「别」 / 「不要」 on its own: what follows after a short pause is probably still negated.
+pub fn is_lone_negation(text: &str) -> bool {
+    let norm = normalize(text);
+    norm.chars().count() <= 3 && norm.contains(['别', '不', '没', '甭', '勿', '莫'])
+}
+
+impl HostCore {
+    pub fn new(registry: Registry) -> Self {
+        Self { registry, hold_until: None }
+    }
+
+    /// One complete sentence. `template` names the phrase of the user's own recording that sounds like
+    /// it; it is only asked when the words said nothing.
+    pub fn decide(
+        &mut self,
+        text: &str,
+        started: Instant,
+        ended: Instant,
+        ctx: &ScreenContext,
+        template: impl FnOnce() -> Option<String>,
+    ) -> Decision {
+        let held = self.hold_until.take().is_some_and(|t| started <= t);
+        if is_lone_negation(text) {
+            self.hold_until = Some(ended + NEGATION_HOLD);
+        }
+        let verdict = self.understand(text, ctx);
+        if held && !matches!(verdict, Verdict::Reply(_)) {
+            return Decision::Refused("after_negation".to_string());
+        }
+        match verdict {
+            Verdict::NotMine => {}
+            Verdict::Unclear => return Decision::Unknown { worth_asking: worth_asking(text, ctx) },
+            other => return self.gate(other, Source::Rules, ctx),
+        }
+        if !ctx.is_vetoed(text) {
+            if let Some(phrase) = template() {
+                return self.gate(self.understand(&phrase, ctx), Source::Template, ctx);
+            }
+        }
+        Decision::Unknown { worth_asking: worth_asking(text, ctx) }
+    }
+
+    /// Any other source of a plan: a button or a cloud answer.
+    pub fn propose(&self, plan: ActionPlan, source: Source, ctx: &ScreenContext) -> Decision {
+        self.gate(Verdict::Do(plan), source, ctx)
+    }
+
+    /// Splits an allowed plan into what the session does and what the desktop executor does.
+    pub fn lay_out(&self, plan: &ActionPlan, ctx: &ScreenContext) -> Layout {
+        let alone = plan.steps.len() == 1;
+        let (mut steps, mut opens) = (Vec::new(), None);
+        for call in &plan.steps {
+            let here = opens.map_or(*ctx, |state| ctx.in_state(state));
+            match self.registry.route(call, &here, alone) {
+                Route::Desktop(step) => steps.push(step),
+                Route::Session(command) if alone => return Layout::Session(command),
+                Route::Session(_) => return Layout::Hint("请分成两句说".to_string()),
+                Route::Hint(hint) => return Layout::Hint(hint),
+                Route::Choose { prompt, options } => return Layout::Choose { prompt, options },
+            }
+            opens = self.registry.owner(&call.tool).and_then(|p| p.state_after(call)).or(opens);
+        }
+        Layout::Desktop { steps, opens }
+    }
+
+    fn gate(&self, verdict: Verdict, source: Source, ctx: &ScreenContext) -> Decision {
+        match verdict {
+            Verdict::Do(plan) => match PolicyGate::check(&self.registry, plan, source, ctx.state) {
+                Gate::Run(plan) | Gate::Confirm(plan) => Decision::Run { plan, source },
+                Gate::Refuse(why) => Decision::Refused(why),
+            },
+            Verdict::Reply(r) => Decision::Reply(r),
+            Verdict::Hint(h) => Decision::Hint(h),
+            Verdict::Refused => Decision::Refused("refused_by_grammar".to_string()),
+            Verdict::Unclear | Verdict::NotMine => Decision::Unknown { worth_asking: false },
+        }
+    }
+
+    pub fn understand(&self, text: &str, ctx: &ScreenContext) -> Verdict {
+        let verdict = self.understand_exactly(text, ctx);
+        if !matches!(verdict, Verdict::NotMine | Verdict::Unclear) {
+            return verdict;
+        }
+        let Some(repaired) = crate::plugins::mishearings::repair(&normalize(text), ctx.state) else {
+            return verdict;
+        };
+        // A guess about what was meant must never send anything.
+        match self.understand_exactly(&repaired, ctx) {
+            Verdict::Do(plan) if self.risk(&plan) == RiskTier::L2ExternalSend => verdict,
+            better @ (Verdict::Do(_) | Verdict::Reply(_)) => better,
+            _ => verdict,
+        }
+    }
+
+    fn risk(&self, plan: &ActionPlan) -> RiskTier {
+        let risks = plan.steps.iter().map(|s| self.registry.spec(&s.tool).map_or(RiskTier::L2ExternalSend, |t| t.risk));
+        risks.max().unwrap_or(RiskTier::L0Reversible)
+    }
+
+    fn understand_exactly(&self, text: &str, ctx: &ScreenContext) -> Verdict {
+        if let Some(plan) = self.two_steps(text, ctx) {
+            return Verdict::Do(plan);
+        }
+        self.ask_plugins(&Said::new(text), ctx, false)
+    }
+
+    fn ask_plugins(&self, said: &Said, ctx: &ScreenContext, step: bool) -> Verdict {
+        if said.norm.is_empty() {
+            return Verdict::NotMine;
+        }
+        let named = ctx.names_a_bot(&said.body);
+        let mut unclear = false;
+        for plugin in self.registry.plugins() {
+            let loose = plugin.matches_loosely();
+            if (named && !loose) || (loose && unclear) {
+                continue;
+            }
+            match plugin.understand(said, ctx, step) {
+                Verdict::NotMine => {}
+                Verdict::Unclear => unclear = true,
+                Verdict::Do(plan) if !step && !self.fits_here(&plan, ctx) => {}
+                other => return other,
+            }
+        }
+        if unclear { Verdict::Unclear } else { Verdict::NotMine }
+    }
+
+    fn fits_here(&self, plan: &ActionPlan, ctx: &ScreenContext) -> bool {
+        plan.steps.first().and_then(|s| self.registry.spec(&s.tool)).is_some_and(|t| t.states.contains(&ctx.state))
+    }
+
+    fn single_step(&self, text: &str, ctx: &ScreenContext) -> Option<ToolCall> {
+        match self.ask_plugins(&Said::new(text), ctx, true) {
+            Verdict::Do(plan) if plan.steps.len() == 1 && self.risk(&plan) == RiskTier::L0Reversible => {
+                plan.steps.into_iter().next()
+            }
+            _ => None,
+        }
+    }
+
+    /// 「列表往下滚然后打开第二个」. Both halves must be complete commands on their own.
+    fn two_steps(&self, text: &str, ctx: &ScreenContext) -> Option<ActionPlan> {
+        if !ctx.allows_desktop() || ctx.is_vetoed(text) {
+            return None;
+        }
+        let join = |left: &str, right: &str| {
+            let first = self.single_step(left, ctx)?;
+            let spec = self.registry.spec(&first.tool)?;
+            if !spec.may_lead || !spec.states.contains(&ctx.state) {
+                return None;
+            }
+            let next = self.registry.owner(&first.tool)?.state_after(&first).unwrap_or(ctx.state);
+            let second = self.single_step(right, &ctx.in_state(next))?;
+            self.registry.spec(&second.tool).filter(|t| t.may_follow)?;
+            Some(ActionPlan { steps: vec![first, second] })
+        };
+        let joined = JOINERS.iter().find_map(|j| text.split_once(j).and_then(|(l, r)| join(l, r)));
+        joined.or_else(|| {
+            let at = SECOND_STARTS.iter().find_map(|s| text.find(s).filter(|at| *at > 0))?;
+            join(&text[..at], &text[at..])
+        })
+    }
+}
+
+/// The optional cloud planner only sees short requests made on a card where tools exist.
+pub fn worth_asking(text: &str, ctx: &ScreenContext) -> bool {
+    let norm = normalize(text);
+    ctx.allows_desktop()
+        && (4..=40).contains(&norm.chars().count())
+        && CUES.iter().any(|c| norm.contains(c))
+        && !ctx.is_vetoed(text)
+}
+
+impl Decision {
+    /// For the log: never the words themselves.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Run { source, .. } => source.as_str(),
+            Self::Reply(_) => "reply",
+            Self::Hint(_) => "hint",
+            Self::Refused(_) => "refused",
+            Self::Unknown { .. } => "unknown",
+        }
+    }
+
+    pub fn tools(&self) -> Vec<&str> {
+        match self {
+            Self::Run { plan, .. } => plan.steps.iter().map(|s| s.tool.as_str()).collect(),
+            _ => Vec::new(),
+        }
+    }
+}

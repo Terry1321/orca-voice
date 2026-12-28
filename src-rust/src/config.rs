@@ -40,7 +40,6 @@ pub struct AppConfig {
     pub kws_joiner: String,
     pub kws_tokens: String,
     pub kws_wake_keywords: String,
-    pub kws_cmd_keywords: String,
     pub kws_score: f32,
     pub kws_threshold: f32,
 
@@ -52,6 +51,13 @@ pub struct AppConfig {
     pub sensevoice_model: String,
     pub sensevoice_tokens: String,
     pub sensevoice_idle_unload_sec: u64,
+    /// Optional other offline model (sherpa-onnx Paraformer); used instead of SenseVoice when set.
+    pub paraformer_model: String,
+    pub paraformer_tokens: String,
+    /// "auto" | "cloud_first" | "local_sensevoice"
+    pub asr_mode: String,
+    pub asr_cloud_base_url: String,
+    pub asr_cloud_model: String,
 
     /// "ctrl_alt_space" | "alt_shift_space" | "f9" | "disabled"
     pub wake_hotkey: String,
@@ -138,10 +144,6 @@ impl Default for AppConfig {
                 .join("keywords_wake.txt")
                 .to_string_lossy()
                 .to_string(),
-            kws_cmd_keywords: kws
-                .join("keywords_cmd.txt")
-                .to_string_lossy()
-                .to_string(),
             kws_score: 2.2,
             kws_threshold: 0.18,
 
@@ -162,6 +164,11 @@ impl Default for AppConfig {
             sensevoice_model: sv.join("model.int8.onnx").to_string_lossy().to_string(),
             sensevoice_tokens: sv.join("tokens.txt").to_string_lossy().to_string(),
             sensevoice_idle_unload_sec: 60,
+            paraformer_model: String::new(),
+            paraformer_tokens: String::new(),
+            asr_mode: "auto".to_string(),
+            asr_cloud_base_url: String::new(),
+            asr_cloud_model: String::new(),
 
             wake_hotkey: "ctrl_alt_space".to_string(),
 
@@ -283,6 +290,11 @@ impl AppConfig {
         Self::app_data_dir().join("api_key.dpapi")
     }
 
+    /// The speech service may belong to another account than the planner, so it has its own key.
+    pub fn asr_key_path() -> PathBuf {
+        Self::app_data_dir().join("asr_api_key.dpapi")
+    }
+
     pub fn save(&self) -> Result<(), String> {
         let _ = fs::create_dir_all(Self::app_data_dir());
         let pretty = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
@@ -386,114 +398,4 @@ impl AppConfig {
     pub fn is_high_risk(&self, bot_name: &str) -> bool {
         self.high_risk_bots.iter().any(|b| b == bot_name)
     }
-
-    /// v6.2.0: Resolve effective KWS command keywords path, safely merging optional local
-    /// `keywords_custom.txt` (in `%LOCALAPPDATA%\OrcaVoice` or `%ORCAVOICE_HOME%`) so personal
-    /// bot aliases never enter the open-source repository.
-    pub fn resolve_effective_cmd_keywords_path(&self) -> PathBuf {
-        let base = PathBuf::from(&self.kws_cmd_keywords);
-        let mut custom_paths = vec![Self::app_data_dir().join("keywords_custom.txt")];
-        let home_custom = Self::default_base_dir().join("keywords_custom.txt");
-        if home_custom != custom_paths[0] {
-            custom_paths.push(home_custom);
-        }
-        let merged_out = Self::app_data_dir().join("keywords_cmd.merged.txt");
-        let tokens_path = std::path::Path::new(&self.kws_tokens);
-        match build_merged_cmd_keywords_file(&base, &custom_paths, Some(tokens_path), &merged_out) {
-            Ok((path, added)) => {
-                if added > 0 {
-                    crate::logger::log_event(
-                        "keywords_custom_merged",
-                        serde_json::json!({ "custom_lines_added": added }),
-                    );
-                }
-                path
-            }
-            Err(_) => base,
-        }
-    }
-}
-
-/// Safely validate and merge optional local `keywords_custom.txt` files on top of `base_path`.
-/// Returns `(effective_path, valid_custom_lines_added)`.
-/// Skips comments, blank lines, duplicates, and any line with tokens missing from `tokens_path`
-/// so a typo in user's local file can NEVER break KWS startup.
-pub fn build_merged_cmd_keywords_file(
-    base_path: &std::path::Path,
-    custom_paths: &[PathBuf],
-    tokens_path: Option<&std::path::Path>,
-    merged_out_path: &std::path::Path,
-) -> Result<(PathBuf, usize), String> {
-    let existing_customs: Vec<&PathBuf> = custom_paths.iter().filter(|p| p.exists()).collect();
-    if existing_customs.is_empty() {
-        return Ok((base_path.to_path_buf(), 0));
-    }
-
-    let base_raw = fs::read_to_string(base_path)
-        .map_err(|e| format!("read base keywords {:?}: {}", base_path, e))?;
-    let mut merged_lines: Vec<String> = base_raw
-        .trim_start_matches('\u{feff}')
-        .lines()
-        .map(|l| l.trim().to_string())
-        .filter(|l| !l.is_empty())
-        .collect();
-
-    let valid_tokens: std::collections::HashSet<String> = tokens_path
-        .and_then(|tp| fs::read_to_string(tp).ok())
-        .map(|txt| {
-            txt.trim_start_matches('\u{feff}')
-                .lines()
-                .filter_map(|l| l.split_whitespace().next().map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let mut added = 0usize;
-    for cp in existing_customs {
-        let Ok(raw) = fs::read_to_string(cp) else {
-            continue;
-        };
-        for line in raw.trim_start_matches('\u{feff}').lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
-                continue;
-            }
-            let pinyin_tokens: Vec<&str> = trimmed
-                .split_whitespace()
-                .take_while(|t| !t.starts_with(':') && !t.starts_with('#') && !t.starts_with('@'))
-                .collect();
-            if pinyin_tokens.is_empty() {
-                continue;
-            }
-            if !valid_tokens.is_empty() && !pinyin_tokens.iter().all(|t| valid_tokens.contains(*t))
-            {
-                crate::logger::log_event(
-                    "keywords_custom_invalid_line_skipped",
-                    serde_json::json!({ "token_count": pinyin_tokens.len() }),
-                );
-                continue;
-            }
-            if !merged_lines.iter().any(|existing| existing == trimmed) {
-                merged_lines.push(trimmed.to_string());
-                added += 1;
-            }
-        }
-    }
-
-    if added == 0 {
-        return Ok((base_path.to_path_buf(), 0));
-    }
-    if let Some(parent) = merged_out_path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let content = format!("{}\n", merged_lines.join("\n"));
-    let tmp_path = merged_out_path.with_extension("txt.tmp");
-    fs::write(&tmp_path, content)
-        .map_err(|e| format!("write temp merged keywords {:?}: {}", tmp_path, e))?;
-    if merged_out_path.exists() {
-        let _ = fs::remove_file(merged_out_path);
-    }
-    fs::rename(&tmp_path, merged_out_path)
-        .map_err(|e| format!("commit merged keywords {:?}: {}", merged_out_path, e))?;
-    Ok((merged_out_path.to_path_buf(), added))
 }

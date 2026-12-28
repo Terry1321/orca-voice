@@ -1,6 +1,6 @@
 use crate::config::AppConfig;
 use crate::llama::RouterDecision;
-use crate::orca_cli::BotEntry;
+use crate::plugins::orca::cli::BotEntry;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::ffi::c_void;
@@ -136,18 +136,34 @@ fn parse_url(raw: &str) -> Result<ParsedUrl, String> {
     })
 }
 
-fn join_endpoint(base_url: &str, suffix: &str) -> String {
+pub fn join_endpoint(base_url: &str, suffix: &str) -> String {
     let b = base_url.trim().trim_end_matches('/');
     let s = suffix.trim_start_matches('/');
     format!("{}/{}", b, s)
 }
 
-/// Execute HTTP/HTTPS request via WinHTTP (never logs Authorization header!).
+pub struct HttpBody<'a> {
+    pub content_type: &'a str,
+    pub bytes: &'a [u8],
+}
+
 pub fn winhttp_request(
     method: &str,
     url: &str,
     api_key: Option<&str>,
     json_body: Option<&[u8]>,
+    timeout_ms: i32,
+) -> Result<(u16, String), String> {
+    let body = json_body.map(|bytes| HttpBody { content_type: "application/json", bytes });
+    winhttp_send(method, url, api_key, body, timeout_ms)
+}
+
+/// Execute HTTP/HTTPS request via WinHTTP (never logs Authorization header!).
+pub fn winhttp_send(
+    method: &str,
+    url: &str,
+    api_key: Option<&str>,
+    body: Option<HttpBody>,
     timeout_ms: i32,
 ) -> Result<(u16, String), String> {
     let parsed = parse_url(url)?;
@@ -205,7 +221,8 @@ pub fn winhttp_request(
     }
     let _h_req = WinHttpHandle(h_req_raw);
 
-    let mut hdrs = String::from("Content-Type: application/json\r\nAccept: application/json\r\n");
+    let content_type = body.as_ref().map_or("application/json", |b| b.content_type);
+    let mut hdrs = format!("Content-Type: {content_type}\r\nAccept: application/json\r\n");
     if let Some(k) = api_key {
         let kt = k.trim();
         if !kt.is_empty() {
@@ -224,8 +241,8 @@ pub fn winhttp_request(
         );
     }
 
-    let (body_ptr, body_len) = match json_body {
-        Some(b) if !b.is_empty() => (b.as_ptr() as *const c_void, b.len() as u32),
+    let (body_ptr, body_len) = match body {
+        Some(b) if !b.bytes.is_empty() => (b.bytes.as_ptr() as *const c_void, b.bytes.len() as u32),
         _ => (ptr::null(), 0u32),
     };
 
@@ -341,7 +358,7 @@ pub fn fetch_models(base_url: &str, api_key: Option<&str>) -> Result<Vec<String>
     Ok(ids)
 }
 
-fn sanitize_error_snippet(s: &str) -> String {
+pub fn sanitize_error_snippet(s: &str) -> String {
     let trimmed = s.trim().replace(['\n', '\r'], " ");
     trimmed.chars().take(140).collect()
 }
