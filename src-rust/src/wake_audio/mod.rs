@@ -152,6 +152,11 @@ impl AudioPipeline {
         self.segmenter.is_open()
     }
 
+    /// Something loud, voice or not, has sounded since the last sentence ended.
+    pub fn has_sounded_since(&self) -> bool {
+        self.segmenter.has_sounded_since()
+    }
+
     pub fn clear_dictation(&mut self) {
         self.dictation.clear();
     }

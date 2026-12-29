@@ -10,7 +10,7 @@ use crate::audio_front::{is_intact, peak_rms, OwnerCheck, CLEAN_BUDGET};
 use crate::config::AppConfig;
 use crate::daemon::voice::not_sent;
 use crate::host::hearing::OnCard;
-use crate::host::planner::HostCore;
+use crate::host::planner::{Decision, HostCore};
 use crate::host::tool::RiskTier;
 use crate::ipc::UiCommand;
 use crate::owner_voice::{self, consistency, Level, Owner, OwnerGate, SENTENCES, TOGETHER};
@@ -94,6 +94,68 @@ fn ce3_noise_that_can_have_covered_a_refusal_stops_the_message() {
         noisy(&out, &words) == Some(Noise::Hiss)
     };
     assert!(hiss(350) && !hiss(60), "a hiss, but not the 「s」 of 「送」");
+}
+
+/// 「确认发送，停」 and 「确认发送吗」 with a cough or a knock on the last word (Gate A R2, P1-1). Up to 480 ms after
+/// the last syllable began nothing but a voice used to count.
+#[test]
+fn ce3_a_covered_word_right_behind_the_sentence_stops_the_message() {
+    let words = tokens("确认发送", &[200, 340, 430, 520]);
+    let check = |parts: &[(usize, usize, f32)]| noisy(&sound(1400, parts), &words);
+    // It dies away and something sounds again, 180 to 420 ms after the last syllable began, short or long.
+    let fast = (200, 700, 0.1);
+    for (from, to, level) in [(740, 900, 0.15), (740, 900, 0.05), (780, 940, 0.1), (860, 940, 0.1), (900, 970, 0.04)] {
+        assert_eq!(check(&[fast, (from, to, level)]), Some(Noise::Tail), "{from} to {to} at {level}");
+    }
+    // It never dies away: 「吗」 follows without a pause, and the noise is as loud as the sentence or louder.
+    assert_eq!(check(&[(200, 720, 0.1), (720, 940, 0.13)]), Some(Noise::Tail));
+    // The user alone: sinking slowly, the pause inside 「送」, a faint click, a fan.
+    assert_eq!(check(&[(200, 760, 0.1), (760, 900, 0.05)]), None);
+    assert_eq!(check(&[(200, 540, 0.1), (600, 800, 0.1)]), None);
+    assert_eq!(check(&[fast, (800, 900, 0.01)]), None);
+    assert_eq!(check(&[fast, (0, 1400, 0.008)]), None);
+}
+
+/// 「确认发送……停」 with a longer pause: the sentence is over, and the covered 「停」 is no voice.
+#[test]
+fn ce3_a_sound_right_after_the_sentence_counts_as_speaking_again() {
+    let after = |frames: usize, level: f32| {
+        let (mut cut, now) = (Segmenter::default(), Instant::now());
+        let mut push = |n: usize, voice: bool, level: f32| (0..n).filter_map(|_| cut.push(&[level; 512], voice, level, now)).count();
+        assert_eq!(push(40, false, 0.0001) + push(20, true, 0.05) + push(12, false, 0.0001), 1);
+        push(frames, false, level);
+        cut.has_sounded_since()
+    };
+    assert!(!after(0, 0.0) && !after(20, 0.0002) && !after(20, 0.005), "a quiet room, and a faint sound");
+    assert!(!after(2, 0.05), "a key click");
+    assert!(after(4, 0.05) && after(6, 0.01) && after(20, 0.05));
+    let voice = include_str!("../daemon/voice.rs");
+    let at = |part: &str| voice.find(part).unwrap_or_else(|| panic!("{part} is gone"));
+    assert!(at("self.pipeline.has_sounded_since()") < at("self.carry_out(decision"));
+}
+
+/// Only noise in front: the hint names it and the button, or the user goes on repeating (Gate A R2, P2-B).
+#[test]
+fn ce3_the_hint_tells_noise_from_words() {
+    let desk = Desk::new(SwitchCatalog::default());
+    let ctx = desk.ctx(SEND_CARDS[0]);
+    let hint = |host: &mut HostCore, at: Instant| match host.decide("确认发送", at, at, &ctx, || None) {
+        Decision::Hint(hint) => hint,
+        other => panic!("{other:?}"),
+    };
+    let (mut host, now) = (HostCore::new(registry()), Instant::now());
+    for _ in 0..2 {
+        host.after_sound(now);
+        let said = hint(&mut host, now);
+        assert!(said.contains("声音") && said.contains("安静") && said.contains("点按钮"), "{said}");
+    }
+    // Words that may have been a refusal weigh more, whichever came first.
+    host.passed_over(Some("相下路"), now, &ctx);
+    host.after_sound(now);
+    assert!(hint(&mut host, now).contains("不像是要发"));
+    host.passed_over(Some("不要"), now, &ctx);
+    host.after_sound(now + Duration::from_secs(60));
+    assert!(hint(&mut host, now + Duration::from_secs(60)).contains("不像是要发"));
 }
 
 /// A bang on 「不」 that lasts longer than what is kept from before a sentence is missing from the sentence.

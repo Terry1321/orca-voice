@@ -23,6 +23,9 @@ const TAIL_FRAMES: u32 = 4;
 const TAIL_SHARE: f32 = 0.1;
 /// Quiet frames inside a word (the closure of a 「第」 or 「确」) do not end it.
 const ONSET_GAP_FRAMES: usize = 2;
+/// What sounds after a sentence, this loud compared with it and for this many frames, can have covered a 「停」.
+const AFTER_SHARE: f32 = 0.15;
+const AFTER_FRAMES: u32 = 3;
 /// 256ms in front of a sentence, more only if speech began earlier: added silence makes the recogniser worse.
 pub const LEAD_FRAMES: usize = 8;
 
@@ -103,6 +106,9 @@ pub struct Segmenter {
     open: Option<Open>,
     room_rms: f32,
     sounds: Sounds,
+    /// How loud the last sentence was, and the loud frames since it ended.
+    last_peak: f32,
+    after: u32,
 }
 
 impl Default for Segmenter {
@@ -115,6 +121,8 @@ impl Default for Segmenter {
             open: None,
             room_rms: 0.00012,
             sounds: Sounds::default(),
+            last_peak: 0.0,
+            after: 0,
         }
     }
 }
@@ -125,6 +133,7 @@ impl Segmenter {
         self.preroll.clear();
         self.open = None;
         self.sounds = Sounds::default();
+        (self.last_peak, self.after) = (0.0, 0);
         (self.guard, self.guard_peak, self.guard_quiet) = (false, 0.0, 0);
     }
 
@@ -178,6 +187,11 @@ impl Segmenter {
         self.open.is_some()
     }
 
+    /// Something loud, voice or not, has sounded since the last sentence ended.
+    pub fn has_sounded_since(&self) -> bool {
+        self.after >= AFTER_FRAMES
+    }
+
     /// The detector alone also fires on hum; a voice is louder than the room.
     fn is_voice(&self, vad_speech: bool, rms: f32) -> bool {
         vad_speech && rms >= (self.room_rms * 1.45).clamp(0.00008, 0.00045)
@@ -192,6 +206,7 @@ impl Segmenter {
 
     pub fn push(&mut self, frame: &[f32], vad_speech: bool, rms: f32, now: Instant) -> Option<Sentence> {
         let voice = self.is_voice(vad_speech, rms);
+        self.after += u32::from(self.last_peak > 0.0 && rms >= self.last_peak * AFTER_SHARE);
         let Some(open) = &mut self.open else {
             self.sounds.follow(self.is_loud(rms));
             if voice {
@@ -228,6 +243,7 @@ impl Segmenter {
             self.sounds.since = Some(END_SILENCE_FRAMES);
             return None;
         }
+        (self.last_peak, self.after) = (done.peak_rms, 0);
         Some(Sentence {
             pcm: done.pcm,
             peak_rms: done.peak_rms,

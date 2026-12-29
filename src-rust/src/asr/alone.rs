@@ -54,6 +54,13 @@ const HISS_MS: usize = 150;
 /// sentences reach 9.3 at the start and 3.6 at the end, where a voice sinks.
 const FIRST_LOUDER_DB: f32 = 10.5;
 const LAST_LOUDER_DB: f32 = 4.5;
+/// The last syllable has sounded this long after it began; the pause inside a slow 「送」 is over by 100 ms.
+const LAST_SOUNDED_MS: i32 = 140;
+/// It is over when the sound has sunk this far. What then comes up again is not part of it.
+const SUNK_DB: f32 = 10.0;
+/// A last syllable sinks: this long after its beginning it is no longer this much louder than the whole sentence.
+const LAST_SINKS_MS: i32 = 300;
+const STILL_LOUD_DB: f32 = 1.0;
 const FRAME: usize = 512;
 const VOICE_THRESHOLD: f32 = 0.3;
 
@@ -193,6 +200,8 @@ fn hiss_ms(pcm: &[f32]) -> usize {
 pub enum Noise {
     /// In front of the sentence or behind it.
     Around,
+    /// After the last syllable had died away, or on top of its end.
+    Tail,
     /// On the first or on the last syllable.
     OnSyllable,
     Hiss,
@@ -206,11 +215,32 @@ pub fn noisy(pcm: &[f32], tokens: &[Token]) -> Option<Noise> {
         if loudest_db(between(pcm, 0, first - EDGE_MS)).max(loudest_db(behind)) > floor {
             return Some(Noise::Around);
         }
+        if tail_is_covered(pcm, last, floor) {
+            return Some(Noise::Tail);
+        }
     }
     if stands_out(pcm, &spoken) {
         return Some(Noise::OnSyllable);
     }
     (hiss_ms(pcm) >= HISS_MS).then_some(Noise::Hiss)
+}
+
+/// Something loud sounds where a 「停」 or a 「吗」 behind the last syllable would be, voice or not.
+fn tail_is_covered(pcm: &[f32], last: i32, floor: f32) -> bool {
+    let levels: Vec<f32> = between(pcm, last, (pcm.len() / 16) as i32).windows(480).step_by(160).map(level_db).collect();
+    let (sounded, sinks) = ((LAST_SOUNDED_MS / 10) as usize, (LAST_SINKS_MS / 10) as usize);
+    let mut peak = levels.iter().take(sounded).copied().fold(-120.0, f32::max);
+    let mut lowest = peak;
+    for &level in levels.iter().skip(sounded) {
+        if lowest < peak - SUNK_DB && level > lowest + SUNK_DB && level > floor {
+            return true;
+        }
+        if level > peak {
+            (peak, lowest) = (level, level);
+        }
+        lowest = lowest.min(level);
+    }
+    levels.iter().skip(sinks).any(|level| *level > floor - NOISE_DB + STILL_LOUD_DB)
 }
 
 /// The first or the last syllable is far louder than the rest: something else sounds with it.

@@ -131,7 +131,7 @@ impl Listener {
             if let AudioAction::Sentence(s) = step.action {
                 out.push((s, false));
             } else if let Some((s, resumed)) = out.last_mut() {
-                *resumed |= self.pipe.is_hearing() && self.now.saturating_duration_since(s.ended) < TAKE_BACK;
+                *resumed |= (self.pipe.is_hearing() || self.pipe.has_sounded_since()) && self.now.saturating_duration_since(s.ended) < TAKE_BACK;
             }
         }
         out

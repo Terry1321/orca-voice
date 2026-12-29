@@ -25,7 +25,8 @@ const TAKE_BACK: &[&str] = &[
 /// Said on their own before 「确认发送」 they are no reason to doubt it. Nothing of one syllable: 「停」 with a knock
 /// on it is read as 「行」.
 const AGREE: &[&str] = &["好的", "好了", "可以"];
-const SAY_AGAIN: &str = "刚才的话不像是要发，没有发送。要发请再说一次「确认发送」";
+const SAY_AGAIN: &str = "刚才的话不像是要发，没有发送。要发请再说一次「确认发送」，或点按钮";
+const SOUND_BEFORE: &str = "前面有听不清的声音，没有发送。安静时再说一次「确认发送」，或点按钮";
 const JOINERS: &[&str] = &["然后再", "然后", "接着", "之后", "再"];
 /// Where a second step may begin without a joining word.
 const SECOND_STARTS: &[&str] = &["打开第", "第", "点"];
@@ -53,6 +54,8 @@ pub struct HostCore {
     /// The user took the message on this card back, or said something nobody understood just before.
     taken_back: bool,
     doubt_until: Option<Instant>,
+    /// The doubt is only a sound nobody could read, and no words.
+    sound_only: bool,
 }
 
 /// When a sentence was said, and whether it was loud enough to be somebody speaking to this computer.
@@ -102,7 +105,7 @@ fn takes_back(norm: &str) -> bool {
 
 impl HostCore {
     pub fn new(registry: Registry) -> Self {
-        Self { registry, hold: None, negated_by: 0, taken_back: false, doubt_until: None }
+        Self { registry, hold: None, negated_by: 0, taken_back: false, doubt_until: None, sound_only: false }
     }
 
     /// Another message is on the card now; what was said about the last one no longer counts.
@@ -113,7 +116,15 @@ impl HostCore {
 
     /// A sound too short to be read came right before the sentence that is decided next.
     pub fn after_sound(&mut self, started: Instant) {
+        // Words said just before weigh more than a sound.
+        self.sound_only = self.doubt_until.is_none_or(|t| started > t);
         self.doubt_until = Some(started);
+    }
+
+    /// Words nobody understood may have been a refusal.
+    fn doubt_words(&mut self, ended: Instant) {
+        self.sound_only = false;
+        self.doubt_until = Some(ended + NEGATION_HOLD);
     }
 
     /// A sentence that is not acted on: it was read too late (`text`), or nothing could be read (`None`).
@@ -129,7 +140,7 @@ impl HostCore {
         }
         match self.understand(text, ctx) {
             Verdict::Do(plan) if self.risk(&plan) == RiskTier::L2ExternalSend => return false,
-            Verdict::NotMine | Verdict::Unclear => self.doubt_until = Some(ended + NEGATION_HOLD),
+            Verdict::NotMine | Verdict::Unclear => self.doubt_words(ended),
             // 「重说」, 「关闭」: something else was wanted than sending.
             _ => self.taken_back = true,
         }
@@ -174,14 +185,17 @@ impl HostCore {
         }
         if matches!(&verdict, Verdict::Do(plan) if self.risk(plan) == RiskTier::L2ExternalSend) {
             let doubted = self.doubt_until.take().is_some_and(|t| started <= t);
-            if std::mem::take(&mut self.taken_back) || doubted || held.is_some() {
-                return Decision::Hint(SAY_AGAIN.to_string());
+            let taken_back = std::mem::take(&mut self.taken_back);
+            if taken_back || doubted || held.is_some() {
+                let only_a_sound = self.sound_only && !taken_back && held.is_none();
+                let why = if only_a_sound { SOUND_BEFORE } else { SAY_AGAIN };
+                return Decision::Hint(why.to_string());
             }
         } else if self.can_send(ctx.state) {
             let norm = normalize(text);
             self.taken_back |= takes_back(&norm);
             if lost && !AGREE.contains(&norm.as_str()) {
-                self.doubt_until = Some(ended + NEGATION_HOLD);
+                self.doubt_words(ended);
             }
         }
         if let Some(chars) = held.filter(|_| !matches!(verdict, Verdict::Reply(_))) {

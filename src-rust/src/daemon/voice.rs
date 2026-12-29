@@ -311,6 +311,10 @@ impl Daemon {
             logger::log_event("send_superseded", json!({ "state": state }));
             return self.caption(text, "你又开口了，没有发送。要发请再说「确认发送」", -2);
         }
+        if self.host.sends(&decision) && self.pipeline.has_sounded_since() {
+            logger::log_event("send_then_noise", json!({ "state": state }));
+            return self.caption(text, not_sent(Some(Around::Noise)), -2);
+        }
         // The last gate of every spoken send, wherever the decision came from.
         if self.host.sends(&decision) && around != Some(Around::Nothing) {
             logger::log_event("send_not_alone", json!({ "state": state, "why": around.map(|a| format!("{a:?}")) }));
