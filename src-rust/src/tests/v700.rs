@@ -188,7 +188,8 @@ fn a_message_taken_back_is_not_sent_by_the_next_word() {
                 assert!(say(&mut host, "确认发送", 3.0 + pause), "asked for twice after {word}, {state}");
             }
         }
-        for yes in ["好的", "嗯", "行。"] {
+        // One syllable may be a 「停」 with a knock on it (v7.1.0).
+        for yes in ["好的", "好了", "可以。"] {
             host.new_card();
             assert!(!say(&mut host, yes, 0.0) && say(&mut host, "确认发送", 1.0), "{yes}, {state}");
         }

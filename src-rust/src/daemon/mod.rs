@@ -342,7 +342,7 @@ impl Daemon {
     fn settle(&mut self) {
         self.pipeline.clear_dictation();
         self.host.new_card();
-        self.owner_gate.forget();
+        self.owner_gate.new_card();
         self.card_since = Instant::now();
         if self.sm.state == VoiceState::Standby {
             self.pending_listen = None;

@@ -29,7 +29,8 @@ const TOOLS: &[ToolSpec] = &[
         L0,
         &[ArgSpec::new("direction", "方向", DIRECTIONS)],
         &[PALETTE, READING_ORCA],
-    ),
+    )
+    .only_looks(),
     ToolSpec::new("orca_send_draft", "把预览的正文发给选定的机器人", L2, &[], &["preview_confirm"]),
     ToolSpec::new("needs_you_send_reply", "把预览的批复发出去", L2, &[], &["confirming_needs_you_reply"]),
 ];

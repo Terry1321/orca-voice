@@ -22,8 +22,9 @@ const TAKE_BACK: &[&str] = &[
     "不", "别", "没", "甭", "勿", "莫", "免", "停", "等", "慢", "先", "无需", "无须", "拒绝", "禁止", "算了", "撤回", "取消",
     "稍后", "待会", "晚点", "以后", "明天", "回头", "忘了",
 ];
-/// Said on their own before 「确认发送」 they are no reason to doubt it.
-const AGREE: &[&str] = &["好", "好的", "好了", "嗯", "行", "对", "可以"];
+/// Said on their own before 「确认发送」 they are no reason to doubt it. Nothing of one syllable: 「停」 with a knock
+/// on it is read as 「行」.
+const AGREE: &[&str] = &["好的", "好了", "可以"];
 const SAY_AGAIN: &str = "刚才的话不像是要发，没有发送。要发请再说一次「确认发送」";
 const JOINERS: &[&str] = &["然后再", "然后", "接着", "之后", "再"];
 /// Where a second step may begin without a joining word.

@@ -18,7 +18,7 @@ namespace OrcaVoiceV5 {
             panel.Children.Add(MakeFieldLabel("嘈杂环境与主人声音（默认全部关闭，保存后生效）"));
             _rescueSwitch = VoiceSwitch(panel, "听不懂时降噪再听一次", "只在原声没听懂时用，只执行翻页、切换这类口令，绝不用来发消息。");
             _ownerFocusSwitch = VoiceSwitch(panel, "旁边有人说话时，只听主人", "需要先录主人声音。听不懂时多等约半秒，占约 270 MB 内存，待机时释放。");
-            _voiceprintSwitch = VoiceSwitch(panel, "只有主人的声音能「确认发送」", "拿不准会请你再说一次。点按钮发送不受影响。录音回放可能骗过它，不能当门锁用。");
+            _voiceprintSwitch = VoiceSwitch(panel, "试验：尽量只认主人的声音说「确认发送」", "拿不准会请你再说一次，仍不像就只能点按钮。声音相近的人或录音回放可能骗过它，不能当门锁用。");
 
             _levelLooseBtn = LevelButton("宽松", "loose");
             _levelStandardBtn = LevelButton("标准", "standard");

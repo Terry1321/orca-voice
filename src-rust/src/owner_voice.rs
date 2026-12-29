@@ -49,6 +49,9 @@ impl Level {
 pub const STRANGER: f32 = 0.25;
 /// A shorter sentence holds too little of a voice to be sure at once.
 pub const SURE_MS: u64 = 800;
+/// Two doubtful sentences together have to be this much surer than one good sentence. Measured on 20 real
+/// people: with it a stranger gets through one card in 1.5% of the cases, two tries included.
+pub const TOGETHER_EXTRA: f32 = 0.05;
 /// Two sentences count together only this close to each other.
 pub const TOGETHER: Duration = Duration::from_secs(15);
 
@@ -60,16 +63,23 @@ pub enum Owner {
     No,
 }
 
-/// Remembers the first of two doubtful confirmations on one card.
+/// Remembers the first of two doubtful confirmations on one card. There is no third: after a refusal only the
+/// button sends this card, or anybody could go on trying until one sentence happens to fit.
 #[derive(Default)]
 pub struct OwnerGate {
     first: Option<(Voice, Instant)>,
+    refused: bool,
 }
 
 impl OwnerGate {
-    /// Another card, an edited draft, another command or a refusal: the next one starts afresh.
+    /// Another command or a refusal: the doubtful sentence before it no longer counts.
     pub fn forget(&mut self) {
         self.first = None;
+    }
+
+    /// Another card or an edited draft: everything starts afresh.
+    pub fn new_card(&mut self) {
+        *self = Self::default();
     }
 
     /// For a valid, spoken confirmation only.
@@ -79,21 +89,31 @@ impl OwnerGate {
             OwnerCheck::Failed => return Owner::SayAgain,
             OwnerCheck::Heard { voice, owner } => (voice, owner),
         };
+        if self.refused {
+            return Owner::No;
+        }
         let score = likeness(voice, owner);
         let first = self.first.take().filter(|(_, at)| now.saturating_duration_since(*at) <= TOGETHER);
         // Also when the score is not a number.
         if score.is_nan() || score < STRANGER {
+            self.refused = true;
             return Owner::No;
         }
-        if score >= level.threshold() && speech_ms >= SURE_MS {
-            return Owner::Yes;
-        }
         let Some((before, _)) = first else {
+            if score >= level.threshold() && speech_ms >= SURE_MS {
+                return Owner::Yes;
+            }
             self.first = Some((voice.clone(), now));
             return Owner::SayAgain;
         };
+        // Both have to be one person's: the middle of two different voices is closer to a third than either.
+        let one_person = likeness(&before, voice) >= level.threshold();
         let together = mean(&[before, voice.clone()]).map_or(-1.0, |both| likeness(&both, owner));
-        if together >= level.threshold() { Owner::Yes } else { Owner::No }
+        if one_person && together >= level.threshold() + TOGETHER_EXTRA {
+            return Owner::Yes;
+        }
+        self.refused = true;
+        Owner::No
     }
 }
 

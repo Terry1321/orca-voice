@@ -25,7 +25,7 @@ const DIRECTION: ArgSpec = ArgSpec::new("direction", "方向", DIRECTIONS);
 const CONFIRM: &str = "wechat_dictate_and_send";
 
 const TOOLS: &[ToolSpec] = &[
-    ToolSpec::new("wechat_list_scroll", "滚动微信左侧的聊天列表", L0, &[DIRECTION], DESK).leads().follows(),
+    ToolSpec::new("wechat_list_scroll", "滚动微信左侧的聊天列表", L0, &[DIRECTION], DESK).only_looks().leads().follows(),
     ToolSpec::new(
         "wechat_open_visible_row",
         "打开微信列表里当前从上往下数的第几个聊天",
@@ -41,7 +41,7 @@ const TOOLS: &[ToolSpec] = &[
         &[ArgSpec::new("name", "联系人或群的名字", ArgKind::Line { max: 64 })],
         DESK,
     ),
-    ToolSpec::new("wechat_chat_scroll", "滚动微信右侧的聊天内容", L0, &[DIRECTION], DESK).follows(),
+    ToolSpec::new("wechat_chat_scroll", "滚动微信右侧的聊天内容", L0, &[DIRECTION], DESK).only_looks().follows(),
     ToolSpec::new("wechat_focus_input", "把光标放进微信输入框，不输入任何内容", L0, &[], DESK).follows(),
     ToolSpec::new(
         CONFIRM,

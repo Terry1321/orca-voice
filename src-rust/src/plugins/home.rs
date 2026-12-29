@@ -15,14 +15,16 @@ const TOOLS: &[ToolSpec] = &[
         L0,
         &[],
         &[PALETTE, CHOOSING, READING_ORCA, READING_WECHAT, READING_BROWSER, READING_SCREEN, PICKER, REVIEWING],
-    ),
+    )
+    .only_looks(),
     ToolSpec::new(
         "go_home",
         "回到小冰的主菜单",
         L0,
         &[],
         &[PALETTE, READING_ORCA, READING_WECHAT, READING_BROWSER, READING_SCREEN, PICKER, REVIEWING],
-    ),
+    )
+    .only_looks(),
 ];
 
 const NEEDS_YOU: &[&str] = &[

@@ -1,4 +1,5 @@
 //! One background thread that turns sentences into text, strictly in the order they were spoken.
+use super::alone::Around;
 use super::language::Spoken;
 use super::{AsrOutput, AsrRequest, AsrRouter};
 use crate::logger;
@@ -7,6 +8,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
+/// A sentence that sends is handed on no sooner than this after it ended. Whoever takes it back at once
+/// (「确认发送……停」) is heard by then (`daemon::voice::is_superseded`).
+pub const TAKE_BACK: Duration = Duration::from_millis(600);
 /// An answer later than this would surprise the user. A cold model needs up to about five seconds.
 const MAX_AGE: Duration = Duration::from_secs(8);
 
@@ -61,6 +65,9 @@ impl<T: Send + 'static> AsrWorker<T> {
                 }
                 let request = AsrRequest { pcm_16k: &job.pcm, hotwords: &job.hotwords, context_hint: job.context_hint, language: job.language };
                 let result = read(&mut router, &job.tag, &request);
+                if result.as_ref().is_ok_and(|o| o.around == Some(Around::Nothing)) {
+                    std::thread::sleep(TAKE_BACK.saturating_sub(queued.elapsed()));
+                }
                 let late = !job.patient && queued.elapsed() > MAX_AGE;
                 logger::log_event(
                     "sentence_transcribed",
@@ -69,7 +76,7 @@ impl<T: Send + 'static> AsrWorker<T> {
                         "decode_ms": result.as_ref().map_or(0, |o| o.elapsed_ms),
                         "total_ms": queued.elapsed().as_millis() as u64,
                         "second": result.as_ref().is_ok_and(|o| o.second.is_some()),
-                        "alone": result.as_ref().ok().and_then(|o| o.alone),
+                        "around": result.as_ref().ok().and_then(|o| o.around).map(|a| format!("{a:?}")),
                         "audio_ms": job.pcm.len() / 16,
                         "error": result.as_ref().err(),
                         "late": late,

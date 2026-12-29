@@ -12,7 +12,7 @@ use crate::audio_front::{OwnerCheck, VoiceFront};
 use crate::config::AppConfig;
 use crate::logger;
 use crate::sherpa_ffi::SherpaLib;
-use alone::AloneCheck;
+use alone::{AloneCheck, Around};
 use cloud::CloudAsr;
 use language::{Spoken, MAX_SECOND_SAMPLES};
 use local::LocalAsr;
@@ -56,6 +56,8 @@ pub trait Meaning {
     fn again(&self, first: &str) -> Again;
     /// Neither reading means anything, and the settings allow one more try with less noise.
     fn needs_rescue(&self, first: &str, second: Option<&str>) -> bool;
+    /// It sends, but a single syllable stands in front, where a refusal would.
+    fn has_short_opener(&self, text: &str) -> bool;
 }
 
 /// A third reading, of cleaned sound. It may only ever lead to harmless commands (`host::hearing`).
@@ -73,9 +75,9 @@ pub struct AsrOutput {
     /// The same sound read as Cantonese, when that was asked for (`host::hearing`).
     pub second: Option<Result<String, String>>,
     pub tokens: Vec<Token>,
-    /// The sound holds the words of a sending sentence and nothing else (`AsrRouter::proven`). `None`: nothing
-    /// in it sends.
-    pub alone: Option<bool>,
+    /// What the sound holds besides the words of a sending sentence (`AsrRouter::around`). `None`: nothing in it
+    /// sends.
+    pub around: Option<Around>,
     /// Whose voice it is, for a sentence that may send.
     pub owner: OwnerCheck,
     pub rescued: Option<Rescued>,
@@ -157,15 +159,15 @@ impl AsrRouter {
         let second = (twice && self.hears_cantonese())
             .then(|| self.transcribe_local(&AsrRequest { language: Spoken::Cantonese, ..*request }));
         first.elapsed_ms += second.as_ref().and_then(|s| s.as_ref().ok()).map_or(0, |o| o.elapsed_ms);
-        first.alone = match (again, &second) {
-            (Again::Sends, _) => Some(self.proven(request, &first, card)),
+        first.around = match (again, &second) {
+            (Again::Sends, _) => Some(self.around(request, &first, card)),
             (_, Some(Ok(second))) if card.again(&second.text) == Again::Sends => {
-                Some(self.proven(&AsrRequest { language: Spoken::Cantonese, ..*request }, second, card))
+                Some(self.around(&AsrRequest { language: Spoken::Cantonese, ..*request }, second, card))
             }
             _ => None,
         };
         first.second = second.map(|s| s.map(|o| o.text));
-        if first.alone == Some(true) {
+        if first.around == Some(Around::Nothing) {
             first.owner = self.front.owner_check(request.pcm_16k);
         }
         let short = request.pcm_16k.len() <= MAX_SECOND_SAMPLES;
@@ -185,33 +187,42 @@ impl AsrRouter {
         Some(Rescued { text: read.text, by })
     }
 
-    /// Whether the sound really holds the words of `read` and nothing else, before they may send. Two looks at
-    /// it that do not share the weakness of a second language: every voice in it is explained by a character
-    /// (`alone`), and unless the room is quiet, read a little slower, which gives a swallowed 「不」 or 「吗」 more
-    /// room, it still sends.
-    fn proven(&mut self, request: &AsrRequest, read: &AsrOutput, card: &dyn Meaning) -> bool {
+    /// What the sound holds besides the words of `read`, before they may send. Looks at it that do not share the
+    /// weakness of a second language: every voice in it is explained by a character, no noise is loud enough to
+    /// have covered one (`alone`), and read a little slower, which gives a swallowed 「不」 or 「吗」 more room, it
+    /// still sends. In a quiet room it is enough that nothing more is read then.
+    fn around(&mut self, request: &AsrRequest, read: &AsrOutput, card: &dyn Meaning) -> Around {
         let of_cloud = read.provider == cloud::PROVIDER;
         // The cloud says nothing about times, so the local reading has to agree and lends its own.
         let local = if of_cloud { self.transcribe_local(request).ok() } else { None };
         let timed = local.as_ref().unwrap_or(read);
         if of_cloud && bench::comparable(&timed.text) != bench::comparable(&read.text) {
-            return false;
+            return Around::Voice;
         }
+        let characters = timed.tokens.len();
         if let Some(extra) = self.alone.extra(request.pcm_16k, &timed.tokens, &timed.text) {
-            logger::log_event("other_voice", json!({ "where": format!("{extra:?}"), "characters": timed.tokens.len() }));
-            return false;
+            logger::log_event("other_voice", json!({ "where": format!("{extra:?}"), "characters": characters }));
+            return Around::Voice;
         }
-        if alone::is_quiet_around(request.pcm_16k, &timed.tokens) {
-            return true;
+        if let Some(noise) = alone::noisy(request.pcm_16k, &timed.tokens) {
+            logger::log_event("send_in_noise", json!({ "where": format!("{noise:?}"), "characters": characters }));
+            return Around::Noise;
         }
+        if card.has_short_opener(&timed.text) {
+            logger::log_event("send_after_opener", json!({ "characters": characters }));
+            return Around::Opener;
+        }
+        let quiet = alone::is_quiet_around(request.pcm_16k, &timed.tokens);
         let slower = alone::slower(request.pcm_16k);
-        let same = self
-            .transcribe_local(&AsrRequest { pcm_16k: &slower, ..*request })
-            .is_ok_and(|slow| card.again(&slow.text) == Again::Sends);
-        if !same {
-            logger::log_event("send_reading_unsteady", json!({ "characters": timed.tokens.len() }));
+        let length = |text: &str| bench::comparable(text).chars().count();
+        let same = self.transcribe_local(&AsrRequest { pcm_16k: &slower, ..*request }).is_ok_and(|slow| {
+            length(&slow.text) <= length(&timed.text) && (quiet || card.again(&slow.text) == Again::Sends)
+        });
+        if same {
+            return Around::Nothing;
         }
-        same
+        logger::log_event("send_reading_unsteady", json!({ "characters": characters }));
+        Around::Voice
     }
 
     fn transcribe_local(&self, request: &AsrRequest) -> Result<AsrOutput, String> {

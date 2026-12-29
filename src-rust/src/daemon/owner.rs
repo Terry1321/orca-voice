@@ -209,7 +209,7 @@ impl Daemon {
                 logger::log_event("owner_voice_cleared", json!({ "ok": gone.is_ok() }));
                 if gone.is_ok() {
                     self.owner_takes = Arc::default();
-                    self.owner_gate.forget();
+                    self.owner_gate.new_card();
                     self.configure_front();
                 }
                 let hint = if gone.is_ok() { "已删除主人声音，语音发送不再核对声音" } else { "没有删除成功，请重试" };
@@ -312,7 +312,7 @@ impl Daemon {
                 self.owner_sess.stop();
                 if saved.is_ok() {
                     self.owner_takes = Arc::new(takes);
-                    self.owner_gate.forget();
+                    self.owner_gate.new_card();
                     self.configure_front();
                 }
                 self.leave_enrolling("owner_voice_saved");

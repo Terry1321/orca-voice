@@ -39,6 +39,8 @@ const CHECKS: &[(&str, Check)] = &[
     ("--e2e-v710-send", eval::v710::run_send),
     ("--e2e-v710-rescue", eval::v710::run_rescue),
     ("--e2e-v710-owner", eval::v710::run_owner),
+    ("--e2e-v710-masked", eval::v710_masked::run_masked),
+    ("--e2e-v710-people", eval::v710_masked::run_people),
     ("--bench-asr", asr::bench::run),
     ("--e2e-gate3-chaos", eval::chaos::run_gate3_chaos),
     ("--e2e-v61-open-live", eval::chaos::run_v61_open_live),

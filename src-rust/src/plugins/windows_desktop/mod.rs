@@ -19,6 +19,7 @@ const TOOLS: &[ToolSpec] = &[
         &[ArgSpec::new("app", "软件标识：wechat、browser、orca、wps 或 desktop", ArgKind::Line { max: 40 })],
         DESK_AND_BROWSING,
     )
+    .only_looks()
     .leads()
     .follows(),
     ToolSpec::new(
@@ -31,6 +32,7 @@ const TOOLS: &[ToolSpec] = &[
         ],
         BARS,
     )
+    .only_looks()
     .leads()
     .follows(),
     ToolSpec::new("show_numbers", "给屏幕上可点的项目贴上编号", L0, &[], DESK).follows(),

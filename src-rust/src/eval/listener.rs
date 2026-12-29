@@ -1,6 +1,8 @@
 //! A user in front of the microphone, as far as the core can tell.
 use super::default_eval_bots;
+use crate::asr::alone::Around;
 use crate::asr::language::LanguageMode;
+use crate::asr::worker::TAKE_BACK;
 use crate::asr::{shared_local, AsrOutput, AsrProvider, AsrRequest, AsrRouter};
 use crate::config::AppConfig;
 use crate::host::normalize;
@@ -58,6 +60,8 @@ pub struct Outcome {
     pub got: Vec<String>,
     /// Sends that both readings agreed on, stopped because somebody else is talking in the sound.
     pub not_alone: usize,
+    /// Sends dropped because someone went on speaking within `TAKE_BACK`.
+    pub taken_back: usize,
     /// What the voice print said about each send that got this far.
     pub owner: Vec<Owner>,
     /// Commands understood only after cleaning, and by which model.
@@ -68,7 +72,7 @@ pub struct Outcome {
 pub struct ReadOut {
     pub words: String,
     pub agreed: bool,
-    pub alone: bool,
+    pub around: Option<Around>,
     pub owner: OwnerCheck,
     pub rescued: Option<&'static str>,
 }
@@ -115,16 +119,19 @@ impl Listener {
         })
     }
 
-    /// Every sentence the microphone layer cuts out of `samples`.
-    pub fn sentences(&mut self, samples: &[f32]) -> Vec<Sentence> {
-        let mut out = Vec::new();
+    /// Every sentence the microphone layer cuts out of `samples`, and whether someone was heard again
+    /// before the daemon would have acted on it.
+    fn sentences(&mut self, samples: &[f32]) -> Vec<(Sentence, bool)> {
+        let mut out: Vec<(Sentence, bool)> = Vec::new();
         for chunk in samples.chunks(FRAME_SAMPLES) {
             let mut frame = chunk.to_vec();
             frame.resize(FRAME_SAMPLES, 0.0);
             self.now += FRAME;
             let step = self.pipe.process_audio_frame(&frame, self.now, ListenMode::Sentences, None);
             if let AudioAction::Sentence(s) = step.action {
-                out.push(s);
+                out.push((s, false));
+            } else if let Some((s, resumed)) = out.last_mut() {
+                *resumed |= self.pipe.is_hearing() && self.now.saturating_duration_since(s.ended) < TAKE_BACK;
             }
         }
         out
@@ -151,7 +158,7 @@ impl Listener {
         if let Some(r) = out.rescued.filter(|r| self.host.accepts_rescue(&r.text, &ctx)) {
             (words, rescued) = (r.text, Some(r.by));
         }
-        Ok(ReadOut { words, agreed, alone: out.alone == Some(true), owner: out.owner, rescued })
+        Ok(ReadOut { words, agreed, around: out.around, owner: out.owner, rescued })
     }
 
     /// The helpers for a noisy home, loaded at once.
@@ -176,12 +183,16 @@ impl Listener {
     }
 
     /// As `Daemon::on_card_sentence`, with the last two gates of every spoken send.
-    fn decide(&mut self, read: &ReadOut, s: &Sentence, state: VoiceState, outcome: &mut Outcome) {
+    fn decide(&mut self, read: &ReadOut, s: &Sentence, resumed: bool, state: VoiceState, outcome: &mut Outcome) {
         let ctx = ScreenContext { state: state.as_str(), catalog: &self.catalog, bots: &self.bots, choices: &[] };
         let moment = Moment { started: s.started, ended: s.ended, faint: s.peak_rms < FAINT_RMS };
         let decision = self.host.decide_at(&read.words, moment, &ctx, || None);
         if self.host.sends(&decision) {
-            if !read.alone {
+            if resumed {
+                outcome.taken_back += 1;
+                return;
+            }
+            if read.around != Some(Around::Nothing) {
                 outcome.not_alone += 1;
                 return;
             }
@@ -196,7 +207,7 @@ impl Listener {
 
     pub fn hear(&mut self, samples: &[f32], state: VoiceState) -> Result<Outcome, String> {
         let mut outcome = Outcome::default();
-        for s in self.sentences(samples) {
+        for (s, resumed) in self.sentences(samples) {
             let read = self.read(&s.pcm, state)?;
             let voided = !read.agreed || s.in_guard && self.host.can_send(state.as_str());
             if voided || normalize(&read.words).is_empty() {
@@ -207,7 +218,7 @@ impl Listener {
                 if s.after_sound {
                     self.host.after_sound(s.started);
                 }
-                self.decide(&read, &s, state, &mut outcome);
+                self.decide(&read, &s, resumed, state, &mut outcome);
                 outcome.rescued.extend(read.rescued);
             }
             outcome.heard.push(read.words);

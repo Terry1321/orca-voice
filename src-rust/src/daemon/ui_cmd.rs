@@ -224,7 +224,7 @@ impl Daemon {
         self.sm.apply_hot_config(self.cfg.clone());
         self.asr.reconfigure(&self.cfg);
         self.configure_front();
-        self.owner_gate.forget();
+        self.owner_gate.new_card();
         self.publish_settings();
     }
 
@@ -376,7 +376,7 @@ impl Daemon {
                 }
             }
             UiCommand::UpdateDraftText { text, epoch } => {
-                self.owner_gate.forget();
+                self.owner_gate.new_card();
                 self.sm.update_draft_text(&text, epoch);
             }
             UiCommand::WetypePartial { text, epoch } => {

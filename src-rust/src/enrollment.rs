@@ -109,7 +109,7 @@ fn mel_filterbank() -> &'static Vec<Vec<(usize, f32)>> {
 }
 
 /// Pure Rust in-place radix-2 Cooley-Tukey FFT (N=512, zero external crates).
-fn fft_512(re: &mut [f32; FFT_SIZE], im: &mut [f32; FFT_SIZE]) {
+pub(crate) fn fft_512(re: &mut [f32; FFT_SIZE], im: &mut [f32; FFT_SIZE]) {
     let n = FFT_SIZE;
     let mut j = 0usize;
     for i in 1..n {

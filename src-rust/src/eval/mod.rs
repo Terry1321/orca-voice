@@ -11,6 +11,7 @@ pub mod v700;
 pub mod v701;
 pub mod v701_yue;
 pub mod v710;
+pub mod v710_masked;
 
 use crate::config::AppConfig;
 use crate::plugins::orca::cli::BotEntry;

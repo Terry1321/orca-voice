@@ -1,15 +1,17 @@
 //! v7.1.0: other people talking, a crying child, the owner's voice, and models that are missing or damaged.
 //! Case numbers are those of the contract (CE-1 to CE-12).
 use super::support::Desk;
-use crate::asr::alone::{is_quiet_around, slower, unexplained, Extra};
+use crate::asr::alone::{is_quiet_around, noisy, slower, unexplained, Around, Extra, Noise};
 use crate::asr::{Again, Meaning, Token};
 use crate::audio_front::denoise_ffi::{DenoisedAudio, DenoiserConfig};
 use crate::audio_front::models::{files_of, present, sha256_of, verified, Kind, Problem};
 use crate::audio_front::speaker_ffi::{likeness, mean, unit, SpeakerConfig, Voice};
 use crate::audio_front::{is_intact, peak_rms, OwnerCheck, CLEAN_BUDGET};
 use crate::config::AppConfig;
+use crate::daemon::voice::not_sent;
 use crate::host::hearing::OnCard;
 use crate::host::planner::HostCore;
+use crate::host::tool::RiskTier;
 use crate::ipc::UiCommand;
 use crate::owner_voice::{self, consistency, Level, Owner, OwnerGate, SENTENCES, TOGETHER};
 use crate::plugins::registry;
@@ -52,10 +54,11 @@ fn ce3_a_voice_no_character_accounts_for_stops_the_message() {
     let check = |parts: &[(usize, usize, f32)], voiced: fn(&[f32]) -> usize| {
         unexplained(&sound(2200, parts), &words, "确认发送", voiced)
     };
-    // The user alone, and with a quiet room or something loud that is no voice around it.
+    // The user alone, and in a quiet room. What is loud and no voice is found by `noisy`.
     assert_eq!(check(&[speech], any_voice), None);
     assert_eq!(check(&[(0, 2200, 0.02), speech], any_voice), None);
-    assert_eq!(check(&[(0, 2200, 0.09), speech], |_| 0), None, "crying is no voice");
+    let crying = [(0, 2200, 0.09), speech];
+    assert!(check(&crying, |_| 0).is_none() && noisy(&sound(2200, &crying), &words).is_some());
     // Only a quiet room spares it the slower reading.
     assert!(is_quiet_around(&sound(2200, &[(0, 2200, 0.002), speech]), &words));
     assert!(!is_quiet_around(&sound(2200, &[(0, 2200, 0.02), speech]), &words) && !is_quiet_around(&[0.1; 16000], &[]));
@@ -65,6 +68,50 @@ fn ce3_a_voice_no_character_accounts_for_stops_the_message() {
     assert_eq!(check(&[speech, (1500, 1800, 0.1)], any_voice), Some(Extra::After));
     // Somebody else all the way through.
     assert!(check(&[(0, 2200, 0.1), (480, 1400, 0.05)], any_voice).is_some());
+}
+
+/// Crying, a slammed door or a hiss covered 「停」 and 「等一下」, and the rest was sent (Gate A R1, P1-1).
+#[test]
+fn ce3_noise_that_can_have_covered_a_refusal_stops_the_message() {
+    let words = tokens("确认发送", &[700, 880, 1060, 1240]);
+    let speech = (680, 1500, 0.1);
+    let loud = |parts: &[(usize, usize, f32)]| noisy(&sound(2600, parts), &words).is_some();
+    assert!(!loud(&[speech]) && !loud(&[(0, 2600, 0.01), speech]), "alone, and with a fan running");
+    assert!(loud(&[(300, 640, 0.1), speech]) && loud(&[(0, 200, 0.05), speech]), "in front");
+    assert!(loud(&[speech, (1800, 2100, 0.05)]) && loud(&[(0, 2600, 0.04), speech]), "behind, and all the way");
+    assert!(!loud(&[speech, (1500, 1640, 0.1)]), "a last syllable held long");
+    let cut = tokens("确认发送", &[40, 360, 540, 720]);
+    assert_eq!(noisy(&sound(1600, &[(0, 300, 0.05), (330, 1000, 0.1)]), &cut), Some(Noise::CutOff), "it began before the recording did");
+    assert_eq!(noisy(&sound(1600, &[(64, 1000, 0.1)]), &cut), None);
+    // A shriek on 「不」 or 「吗」, as close to the words as another syllable.
+    assert!(loud(&[(680, 880, 0.3), speech]) && loud(&[speech, (1440, 1640, 0.2)]), "on the first or the last");
+    // A hiss lies on the words themselves, where nothing around them is loud.
+    let hiss = |ms: usize| {
+        let mut out = sound(2600, &[speech]);
+        let mut x = 7u32;
+        for s in &mut out[700 * 16..(700 + ms) * 16] {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *s += (x as f32 / u32::MAX as f32 - 0.5) * 0.6;
+        }
+        noisy(&out, &words) == Some(Noise::Hiss)
+    };
+    assert!(hiss(350) && !hiss(60), "a hiss, but not the 「s」 of 「送」");
+}
+
+/// What covers one syllable leaves another: 「停」 became 「请」, 「不要」 became 「好」.
+#[test]
+fn ce3_a_single_syllable_in_front_has_to_be_said_without() {
+    let desk = Desk::new(SwitchCatalog::default());
+    let host = HostCore::new(registry());
+    for state in SEND_CARDS {
+        let card = OnCard { host: &host, ctx: desk.ctx(state), both: true, rescue: false };
+        for text in ["请确认发送", "好，确认发送。", "嗯，确定发送"] {
+            assert!(card.again(text) == Again::Sends && card.has_short_opener(text), "{text}");
+        }
+        assert!(!card.has_short_opener("确认发送。") && !card.has_short_opener("好的，确认发送"));
+    }
+    assert!(not_sent(Some(Around::Noise)).contains("有噪声") && not_sent(Some(Around::Opener)).contains("请只说"));
+    assert!(not_sent(Some(Around::Voice)).contains("别的声音") && not_sent(None).contains("没有发送"));
 }
 
 #[test]
@@ -94,7 +141,7 @@ fn ce3_ce4_no_spoken_send_gets_past_the_last_gates() {
     let voice = include_str!("../daemon/voice.rs").replace('\r', "");
     let body = voice.split("fn on_card_sentence").nth(1).expect("the handler").split("\n    }\n").next().expect("its end");
     let at = |part: &str| body.find(part).unwrap_or_else(|| panic!("{part} is gone"));
-    assert!(at("alone != Some(true)") < at("self.owner_agrees(") && at("self.owner_agrees(") < at("self.carry_out("));
+    assert!(at("around != Some(Around::Nothing)") < at("self.owner_agrees(") && at("self.owner_agrees(") < at("self.carry_out("));
     assert_eq!(body.matches("self.carry_out(").count(), 1);
 }
 
@@ -115,6 +162,33 @@ fn ce2_a_cleaned_reading_only_ever_leads_to_harmless_commands() {
         }
     }
     for (text, state) in [("往下滚", "reading_orca_chat"), ("打开微信", "reading_browser"), ("返回主页", "reading_wechat")] {
+        assert!(host.accepts_rescue(text, &desk.ctx(state)), "{text} @ {state}");
+    }
+}
+
+/// Noise removal made 「关掉」 out of 「打开微信」 and 「往上滚」. What it invents must never close, click or pick.
+#[test]
+fn ce2_a_cleaned_reading_never_closes_clicks_or_picks() {
+    let desk = Desk::new(SwitchCatalog::default());
+    let host = HostCore::new(registry());
+    let every: Vec<&str> = BROWSING.iter().chain(&SEND_CARDS).copied()
+        .chain(["standby", "choosing_bot", "choosing_bot_to_open", "reviewing_needs_you", "toast"]).collect();
+    for state in every {
+        for text in [
+            "关闭", "关掉", "往上滚关掉", "网机关掉", "信息关掉", "退出小冰", "隐藏", "取消", "算了", "关闭窗口",
+            "关闭当前标签", "关闭标签", "关闭第三个标签", "关闭第三个", "恢复标签", "关闭当前文档", "关闭文档",
+            "点3", "点第三个", "点五", "第三个", "第一个", "3号", "打开窗口", "回复", "重选", "输入框", "说话", "新标签页",
+        ] {
+            assert!(!host.accepts_rescue(text, &desk.ctx(state)), "{text} @ {state}");
+        }
+    }
+    let looking: Vec<&str> = host.registry.specs().filter(|t| t.only_looks).map(|t| t.name).collect();
+    assert_eq!(looking.len(), 7, "{looking:?}");
+    assert!(host.registry.specs().all(|t| !t.only_looks || t.risk == RiskTier::L0Reversible && !t.by_user_only));
+    for (text, state) in [
+        ("往下滚", "reading_browser"), ("到底部", "reading_screen"), ("往上滚", "reading_wechat"), ("到顶部", "reviewing_needs_you"),
+        ("有什么需要我的", "reading_browser"), ("返回主页", "reading_screen"), ("打开浏览器", "reading_wechat"),
+    ] {
         assert!(host.accepts_rescue(text, &desk.ctx(state)), "{text} @ {state}");
     }
 }
@@ -158,6 +232,16 @@ fn heard(score: f32, side: usize) -> OwnerCheck {
     OwnerCheck::Heard { voice: voice_at(score, side), owner: Arc::new(voice_at(1.0, 1)) }
 }
 
+/// A voice at `score` from the owner that is `alike` to the one `heard(0.36, 1)` says.
+fn near(score: f32, alike: f32) -> OwnerCheck {
+    let first = voice_at(0.36, 1);
+    let mut v = vec![0.0; 8];
+    v[0] = score;
+    v[1] = (alike - score * first[0]) / first[1];
+    v[2] = (1.0 - v[0] * v[0] - v[1] * v[1]).sqrt();
+    OwnerCheck::Heard { voice: v, owner: Arc::new(voice_at(1.0, 1)) }
+}
+
 #[test]
 fn ce4_a_stranger_never_confirms() {
     let now = Instant::now();
@@ -165,6 +249,7 @@ fn ce4_a_stranger_never_confirms() {
         let mut gate = OwnerGate::default();
         for (i, score) in [0.24, 0.0, -0.5, f32::NAN].into_iter().enumerate() {
             assert_eq!(gate.judge(&heard(score, 1), 1200, level, now), Owner::No, "{i} {level:?}");
+            gate.new_card();
         }
         assert_eq!(gate.judge(&heard(level.threshold() + 0.01, 1), 1200, level, now), Owner::Yes);
     }
@@ -176,8 +261,18 @@ fn ce5_a_stranger_cannot_finish_what_the_owner_began() {
     let mut gate = OwnerGate::default();
     assert_eq!(gate.judge(&heard(0.9, 1), 600, Level::Standard, now), Owner::SayAgain, "too short to be sure");
     assert_eq!(gate.judge(&heard(0.2, 2), 1200, Level::Standard, now), Owner::No);
-    // The first one is gone with it.
-    assert_eq!(gate.judge(&heard(0.35, 1), 1200, Level::Standard, now), Owner::SayAgain);
+    // Refused once, only the button sends this card; neither another try nor another command changes that.
+    gate.forget();
+    assert_eq!(gate.judge(&heard(0.9, 1), 1200, Level::Standard, now), Owner::No);
+    gate.new_card();
+    assert_eq!(gate.judge(&heard(0.9, 1), 1200, Level::Standard, now), Owner::Yes);
+    // The owner was in doubt and somebody else, just as doubtful, goes on: their middle is close to the owner
+    // only because they differ.
+    for second in [0.30, 0.38, 0.39, 0.45] {
+        gate.new_card();
+        assert_eq!(gate.judge(&heard(0.38, 1), 1200, Level::Standard, now), Owner::SayAgain);
+        assert_eq!(gate.judge(&heard(second, 2), 1200, Level::Standard, now), Owner::No, "{second}");
+    }
 }
 
 #[test]
@@ -186,11 +281,17 @@ fn ce6_a_doubtful_owner_is_asked_once_more_and_both_count_together() {
     let later = now + Duration::from_secs(5);
     let mut gate = OwnerGate::default();
     assert_eq!(gate.judge(&heard(0.36, 1), 600, Level::Standard, now), Owner::SayAgain);
-    assert_eq!(gate.judge(&heard(0.38, 2), 600, Level::Standard, later), Owner::Yes, "together they are sure");
+    assert_eq!(gate.judge(&near(0.44, 0.42), 600, Level::Standard, later), Owner::Yes, "together they are sure");
+    // A good sentence after a doubtful one still has to be the same person's.
+    gate.new_card();
+    assert_eq!(gate.judge(&heard(0.36, 1), 600, Level::Standard, now), Owner::SayAgain);
+    assert_eq!(gate.judge(&heard(0.45, 2), 1200, Level::Standard, later), Owner::No);
+    gate.new_card();
     // Twice the same doubtful sound proves no more than once.
     assert_eq!(gate.judge(&heard(0.36, 1), 600, Level::Standard, now), Owner::SayAgain);
     assert_eq!(gate.judge(&heard(0.36, 1), 600, Level::Standard, later), Owner::No);
-    // Too long ago, another card or an edited draft: it starts afresh.
+    // Too long ago, another command, another card or an edited draft: it starts afresh.
+    gate.new_card();
     assert_eq!(gate.judge(&heard(0.36, 1), 600, Level::Standard, now), Owner::SayAgain);
     assert_eq!(gate.judge(&heard(0.38, 2), 600, Level::Standard, now + TOGETHER * 2), Owner::SayAgain);
     gate.forget();
@@ -331,6 +432,17 @@ fn an_older_window_changes_none_of_the_new_settings() {
 }
 
 // --- standby, privacy, layers, WeChat ---
+
+/// Changing a switch while a model is loading or cleaning must not hold up the main loop.
+#[test]
+fn changed_settings_never_wait_for_a_model() {
+    let front = code(include_str!("../audio_front/mod.rs"));
+    let part = |from: &str| front.split(from).nth(1).and_then(|t| t.split("\n    }").next()).unwrap_or("").to_string();
+    for name in ["fn retire(", "fn tidy(", "fn unload(", "pub fn configure(", "pub fn unload_if_idle("] {
+        let body = part(name);
+        assert!(!body.is_empty() && !body.contains("locked(&self.model)") && !body.contains(".hold"), "{name}");
+    }
+}
 
 fn code(text: &str) -> String {
     text.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n")

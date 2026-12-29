@@ -196,7 +196,8 @@ impl Segmenter {
             if voice {
                 let after_sound = std::mem::take(&mut self.sounds).since.is_some();
                 let (onset, start, in_guard) = self.onset();
-                let lead = if start > LEAD_FRAMES { start + ONSET_GAP_FRAMES } else { LEAD_FRAMES };
+                // What begins loud was cut off (`asr::alone`), so the quiet right before always comes with it.
+                let lead = LEAD_FRAMES.max(if start > 0 { start + ONSET_GAP_FRAMES } else { 0 });
                 self.preroll.drain(..self.preroll.len().saturating_sub(lead));
                 let mut pcm: Vec<f32> = Vec::with_capacity(16000 * 3);
                 self.preroll.drain(..).for_each(|kept| pcm.extend(kept.pcm));

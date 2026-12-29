@@ -59,6 +59,10 @@ impl Meaning for OnCard<'_> {
         };
         self.rescue && !self.host.can_send(self.ctx.state) && lost(first) && second.is_none_or(lost)
     }
+
+    fn has_short_opener(&self, text: &str) -> bool {
+        normalize(text).chars().count() == SEND_CHARS + 1
+    }
 }
 
 /// The user says no, in either language.
@@ -66,16 +70,22 @@ fn refuses(text: &str) -> bool {
     is_lone_negation(text) || cantonese::refuses(&normalize(text)) || has_negation_or_edit_intent(text)
 }
 
+/// The answers to a card that a reading of cleaned sound may give. Noise removal invents words, and nothing
+/// invented may close, click, pick, write or send.
+const RESCUE_REPLIES: &[&str] = &["往上滚", "往下滚", "往上翻", "往下翻", "滚到顶部", "滚到底部"];
+
 impl HostCore {
-    /// What a reading of cleaned sound may lead to: a harmless command without words of its own, on a card that
-    /// cannot send. Noise removal invents words, so nothing else is believed.
+    /// What a reading of cleaned sound may lead to, on a card that cannot send: looking somewhere
+    /// else (`ToolSpec::only_looks`). Every other tool is refused, new ones included.
     pub fn accepts_rescue(&self, text: &str, ctx: &ScreenContext) -> bool {
         if self.can_send(ctx.state) || refuses(text) || self.holds_free_text(text, ctx) {
             return false;
         }
         match self.understand(text, ctx) {
-            Verdict::Do(plan) => self.risk(&plan) == RiskTier::L0Reversible,
-            Verdict::Reply(_) => true,
+            Verdict::Do(plan) => {
+                self.risk(&plan) == RiskTier::L0Reversible && plan.steps.iter().all(|s| self.registry.spec(&s.tool).is_some_and(|t| t.only_looks))
+            }
+            Verdict::Reply(reply) => RESCUE_REPLIES.contains(&reply),
             _ => false,
         }
     }

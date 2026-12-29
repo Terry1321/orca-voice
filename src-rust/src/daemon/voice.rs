@@ -3,6 +3,7 @@ use super::bg::{
     describe_cmd_receipt, resolve_api_key_for_probe, spawn_async_send, spawn_plan, spawn_send_needs_you_reply,
 };
 use super::{Daemon, PendingListen, PALETTE_RECEIPT};
+use crate::asr::alone::Around;
 use crate::asr::language::Spoken;
 use crate::asr::worker::AsrJob;
 use crate::asr::language::LanguageMode;
@@ -43,7 +44,14 @@ const MAX_HOTWORDS: usize = 60;
 pub const FAINT_RMS: f32 = 0.015;
 const SAY_IT_FULLY: &str = "没听清，请完整说：确认发送";
 const SAID_TOO_EARLY: &str = "刚才说早了，请再说一次：确认发送";
-const NOT_ALONE: &str = "旁边有别的声音，没有发送。请再说一次「确认发送」，或点按钮";
+/// Why a spoken 「确认发送」 was not enough.
+pub fn not_sent(around: Option<Around>) -> &'static str {
+    match around {
+        Some(Around::Noise) => "有噪声，没有发送。安静时再说一次「确认发送」，或点按钮",
+        Some(Around::Opener) => "没有发送。请只说「确认发送」四个字，或点按钮",
+        _ => "旁边有别的声音，没有发送。请再说一次「确认发送」，或点按钮",
+    }
+}
 const CLOUD_MISSED: &str = "云端识别没回应，已用本机";
 
 /// A sentence on its way through the recogniser, with the moment it belongs to.
@@ -170,13 +178,13 @@ impl Daemon {
         if is_superseded(heard.ended.elapsed(), self.spoke_again(&heard), false) {
             return self.pass_over(&heard, "sentence_superseded", result.as_ref().ok().map(|out| out.text.as_str()));
         }
-        let (text, second, engine, alone, owner, rescued) = match result {
+        let (text, second, engine, around, owner, rescued) = match result {
             Ok(out) => {
                 let missed = AsrMode::parse(&self.cfg.asr_mode) == AsrMode::CloudFirst && out.provider != cloud::PROVIDER;
                 if missed && !std::mem::replace(&mut self.cloud_miss_told, true) {
                     self.notice.set(Some(CLOUD_MISSED));
                 }
-                (out.text, out.second, out.provider, out.alone, out.owner, out.rescued)
+                (out.text, out.second, out.provider, out.around, out.owner, out.rescued)
             }
             Err(e) => {
                 logger::log_event("sentence_failed", json!({ "error": e }));
@@ -220,7 +228,7 @@ impl Daemon {
                     self.settle_and_publish();
                 }
             }
-            _ => self.on_card_sentence(&heard, &text, alone, &owner),
+            _ => self.on_card_sentence(&heard, &text, around, &owner),
         }
     }
 
@@ -268,7 +276,7 @@ impl Daemon {
         heard.utterance != self.utterance || self.pipeline.is_hearing()
     }
 
-    fn on_card_sentence(&mut self, heard: &Heard, text: &str, alone: Option<bool>, owner: &OwnerCheck) {
+    fn on_card_sentence(&mut self, heard: &Heard, text: &str, around: Option<Around>, owner: &OwnerCheck) {
         let norm = normalize(text);
         // One syllable from the far end of the room is more likely not a command at all.
         let faint = matches!(norm.as_str(), "上" | "下") && heard.peak_rms < CMD_DTW_MIN_RMS;
@@ -304,9 +312,9 @@ impl Daemon {
             return self.caption(text, "你又开口了，没有发送。要发请再说「确认发送」", -2);
         }
         // The last gate of every spoken send, wherever the decision came from.
-        if self.host.sends(&decision) && alone != Some(true) {
-            logger::log_event("send_not_alone", json!({ "state": state, "checked": alone.is_some() }));
-            return self.caption(text, NOT_ALONE, -2);
+        if self.host.sends(&decision) && around != Some(Around::Nothing) {
+            logger::log_event("send_not_alone", json!({ "state": state, "why": around.map(|a| format!("{a:?}")) }));
+            return self.caption(text, not_sent(around), -2);
         }
         if !self.host.sends(&decision) {
             self.owner_gate.forget();

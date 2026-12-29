@@ -15,7 +15,7 @@ use models::{Kind, Problem};
 use serde_json::json;
 use speaker_ffi::{mean, SpeakerModel, Voice};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -84,15 +84,23 @@ pub enum OwnerCheck {
     Heard { voice: Voice, owner: Arc<Voice> },
 }
 
+/// A model and the settings it was loaded for.
+struct Kept<T> {
+    version: u64,
+    model: T,
+}
+
 struct Slot<T> {
-    model: Mutex<Option<T>>,
+    model: Mutex<Option<Kept<T>>>,
     /// The last thing that went wrong or right while loading.
     state: Mutex<State>,
+    /// Counts the changes that make a loaded model useless: switched off, or another owner.
+    version: AtomicU64,
 }
 
 impl<T> Default for Slot<T> {
     fn default() -> Self {
-        Self { model: Mutex::new(None), state: Mutex::new(State::Available) }
+        Self { model: Mutex::new(None), state: Mutex::new(State::Available), version: AtomicU64::new(0) }
     }
 }
 
@@ -105,15 +113,24 @@ impl<T> Slot<T> {
         *locked(&self.state)
     }
 
-    /// The model, loaded now if need be. `None` when it cannot be used.
-    fn hold(&self, kind: Kind, load: impl FnOnce() -> Result<T, State>) -> Option<MutexGuard<'_, Option<T>>> {
+    fn version(&self) -> u64 {
+        self.version.load(Ordering::SeqCst)
+    }
+
+    /// The model for the settings of `version`, loaded now if need be. `None` when it cannot be used, and when
+    /// the settings changed meanwhile: a model that arrives too late is not kept.
+    fn hold(&self, kind: Kind, version: u64, load: impl FnOnce() -> Result<T, State>) -> Option<MutexGuard<'_, Option<Kept<T>>>> {
         let mut model = locked(&self.model);
+        self.drop_outdated(&mut model);
+        if version != self.version() {
+            return None;
+        }
         if model.is_none() {
             *locked(&self.state) = State::Loading;
             let started = Instant::now();
             let state = match load() {
                 Ok(m) => {
-                    *model = Some(m);
+                    *model = Some(Kept { version, model: m });
                     State::Ready
                 }
                 Err(state) => state,
@@ -121,13 +138,37 @@ impl<T> Slot<T> {
             *locked(&self.state) = state;
             let ms = started.elapsed().as_millis() as u64;
             logger::log_event("voice_model", json!({ "model": kind.id(), "state": state.as_str(), "ms": ms }));
+            self.drop_outdated(&mut model);
         }
         model.is_some().then_some(model)
     }
 
-    fn drop_model(&self) {
-        *locked(&self.model) = None;
-        *locked(&self.state) = State::Available;
+    fn drop_outdated(&self, model: &mut Option<Kept<T>>) {
+        if model.as_ref().is_some_and(|m| m.version != self.version()) {
+            *model = None;
+            *locked(&self.state) = State::Available;
+        }
+    }
+
+    /// Never waits: a model that is being loaded or used is dropped by whoever holds it (`drop_outdated`).
+    fn retire(&self) {
+        self.version.fetch_add(1, Ordering::SeqCst);
+        self.tidy();
+    }
+
+    fn tidy(&self) {
+        if let Ok(mut model) = self.model.try_lock() {
+            self.drop_outdated(&mut model);
+        }
+    }
+
+    /// Out of the memory until the next card, unless it is in use right now.
+    fn unload(&self) {
+        if let Ok(mut model) = self.model.try_lock() {
+            if model.take().is_some() {
+                *locked(&self.state) = State::Available;
+            }
+        }
     }
 }
 
@@ -161,6 +202,13 @@ pub fn is_intact(before: &[f32], after: &[f32]) -> bool {
     peak_rms(after) >= MIN_KEPT * peak_rms(before)
 }
 
+struct Asked {
+    wants: Wants,
+    noise: u64,
+    focus: u64,
+    speaker: u64,
+}
+
 impl VoiceFront {
     pub fn new(lib: Arc<SherpaLib>, models_dir: impl Into<PathBuf>, idle: Duration) -> Self {
         Self(Arc::new(Shared {
@@ -177,23 +225,32 @@ impl VoiceFront {
         }))
     }
 
-    fn wants(&self) -> Wants {
-        locked(&self.0.wants).clone()
+    /// The settings together with the versions that belong to them.
+    fn asked(&self) -> Asked {
+        let wants = locked(&self.0.wants);
+        Asked {
+            wants: wants.clone(),
+            noise: self.0.noise.version(),
+            focus: self.0.focus.version(),
+            speaker: self.0.speaker.version(),
+        }
     }
 
-    /// Takes over changed settings or another enrolment. Models no longer wanted leave the memory.
-    pub fn configure(&self, wants: Wants) {
-        let old = std::mem::replace(&mut *locked(&self.0.wants), wants.clone());
-        let other_owner = !Arc::ptr_eq(&old.takes, &wants.takes);
-        if !wants.noise {
-            self.0.noise.drop_model();
+    /// Takes over changed settings or another enrolment. Models no longer wanted leave the memory, at once or
+    /// when they are done. Called by the main loop, so it waits for nothing.
+    pub fn configure(&self, new: Wants) {
+        let mut wants = locked(&self.0.wants);
+        let other_owner = !Arc::ptr_eq(&wants.takes, &new.takes);
+        if !new.noise {
+            self.0.noise.retire();
         }
-        if !wants.focus || other_owner {
-            self.0.focus.drop_model();
+        if !new.focus || other_owner {
+            self.0.focus.retire();
         }
-        if !wants.speaker || other_owner {
-            self.0.speaker.drop_model();
+        if !new.speaker || other_owner {
+            self.0.speaker.retire();
         }
+        *wants = new;
     }
 
     /// For the settings: how a model stands, without loading it.
@@ -213,15 +270,15 @@ impl VoiceFront {
         }
     }
 
-    fn hold_noise(&self) -> Option<MutexGuard<'_, Option<Denoiser>>> {
-        self.0.noise.hold(Kind::Denoiser, || {
+    fn hold_noise(&self, version: u64) -> Option<MutexGuard<'_, Option<Kept<Denoiser>>>> {
+        self.0.noise.hold(Kind::Denoiser, version, || {
             let files = models::verified(&self.0.models_dir, Kind::Denoiser)?;
             Denoiser::new(Arc::clone(&self.0.lib), &Cleaner::Noise { model: &files[0] }, 1).map_err(failed)
         })
     }
 
-    fn hold_focus(&self, takes: &[Vec<f32>]) -> Option<MutexGuard<'_, Option<Denoiser>>> {
-        self.0.focus.hold(Kind::OwnerFocus, || {
+    fn hold_focus(&self, version: u64, takes: &[Vec<f32>]) -> Option<MutexGuard<'_, Option<Kept<Denoiser>>>> {
+        self.0.focus.hold(Kind::OwnerFocus, version, || {
             let files = models::verified(&self.0.models_dir, Kind::OwnerFocus)?;
             let mut sample = takes.concat();
             sample.truncate(SAMPLE_MAX);
@@ -232,8 +289,8 @@ impl VoiceFront {
         })
     }
 
-    fn hold_speaker(&self, takes: &[Vec<f32>]) -> Option<MutexGuard<'_, Option<OwnerModel>>> {
-        self.0.speaker.hold(Kind::Speaker, || {
+    fn hold_speaker(&self, version: u64, takes: &[Vec<f32>]) -> Option<MutexGuard<'_, Option<Kept<OwnerModel>>>> {
+        self.0.speaker.hold(Kind::Speaker, version, || {
             let files = models::verified(&self.0.models_dir, Kind::Speaker)?;
             let mut model = SpeakerModel::new(Arc::clone(&self.0.lib), &files[0]).map_err(failed)?;
             let voices: Vec<Voice> = takes.iter().filter_map(|t| model.voice_of(t).ok()).collect();
@@ -244,7 +301,7 @@ impl VoiceFront {
     /// When a card opens: loads what the settings ask for, without anybody waiting for it.
     pub fn warm(&self) {
         *locked(&self.0.last_used) = Instant::now();
-        let wants = self.wants();
+        let Asked { wants, noise, focus, speaker } = self.asked();
         let enrolled = !wants.takes.is_empty();
         if !(wants.noise || enrolled && (wants.focus || wants.speaker)) || self.0.warming.swap(true, Ordering::SeqCst) {
             return;
@@ -252,13 +309,13 @@ impl VoiceFront {
         let me = self.clone();
         std::thread::spawn(move || {
             if wants.speaker && enrolled {
-                drop(me.hold_speaker(&wants.takes));
+                drop(me.hold_speaker(speaker, &wants.takes));
             }
             if wants.noise {
-                drop(me.hold_noise());
+                drop(me.hold_noise(noise));
             }
             if wants.focus && enrolled {
-                drop(me.hold_focus(&wants.takes));
+                drop(me.hold_focus(focus, &wants.takes));
             }
             me.0.warming.store(false, Ordering::SeqCst);
         });
@@ -269,32 +326,29 @@ impl VoiceFront {
     }
 
     pub fn unload_if_idle(&self) {
+        self.0.noise.tidy();
+        self.0.focus.tidy();
+        self.0.speaker.tidy();
         if locked(&self.0.last_used).elapsed() < self.0.idle || self.0.warming.load(Ordering::SeqCst) {
             return;
         }
-        if self.0.noise.state() == State::Ready {
-            self.0.noise.drop_model();
-        }
-        if self.0.focus.state() == State::Ready {
-            self.0.focus.drop_model();
-        }
-        if self.0.speaker.state() == State::Ready {
-            self.0.speaker.drop_model();
-        }
+        self.0.noise.unload();
+        self.0.focus.unload();
+        self.0.speaker.unload();
     }
 
     /// One more try at a sentence nobody understood: with only the owner's voice in it, else with less noise.
     /// Returns within `CLEAN_BUDGET`; `None` leaves things as they were.
     pub fn rescue(&self, pcm: &[f32]) -> Option<(Vec<f32>, &'static str)> {
-        let wants = self.wants();
+        let Asked { wants, noise, focus, .. } = self.asked();
         if peak_rms(pcm) < MIN_PEAK_RMS {
             return None;
         }
         *locked(&self.0.last_used) = Instant::now();
         let started = Instant::now();
-        let focus = wants.focus && !wants.takes.is_empty() && self.0.focus.state() == State::Ready;
-        if focus && !self.0.focus_late.load(Ordering::SeqCst) {
-            match self.clean_within(Kind::OwnerFocus, pcm, CLEAN_BUDGET) {
+        let by_owner = wants.focus && !wants.takes.is_empty() && self.0.focus.state() == State::Ready;
+        if by_owner && !self.0.focus_late.load(Ordering::SeqCst) {
+            match self.clean_within(Kind::OwnerFocus, focus, pcm, CLEAN_BUDGET) {
                 Cleaned::Sound(sound) => return Some((sound, "owner_focus")),
                 Cleaned::Late => {
                     self.0.focus_late.store(true, Ordering::SeqCst);
@@ -306,21 +360,26 @@ impl VoiceFront {
         if !wants.noise || self.0.noise.state() != State::Ready {
             return None;
         }
-        match self.clean_within(Kind::Denoiser, pcm, CLEAN_BUDGET.saturating_sub(started.elapsed())) {
+        match self.clean_within(Kind::Denoiser, noise, pcm, CLEAN_BUDGET.saturating_sub(started.elapsed())) {
             Cleaned::Sound(sound) if is_intact(pcm, &sound) => Some((sound, "denoiser")),
             _ => None,
         }
     }
 
     /// The native call cannot be stopped, so it runs aside and is abandoned when it is late.
-    fn clean_within(&self, kind: Kind, pcm: &[f32], budget: Duration) -> Cleaned {
+    fn clean_within(&self, kind: Kind, version: u64, pcm: &[f32], budget: Duration) -> Cleaned {
         let (tx, rx) = mpsc::channel();
         let (me, sound) = (self.clone(), pcm.to_vec());
         std::thread::spawn(move || {
             let slot = if kind == Kind::OwnerFocus { &me.0.focus } else { &me.0.noise };
             // Taken: an abandoned call is still running, or the model is just leaving.
             let answer = match slot.model.try_lock() {
-                Ok(mut held) => held.as_mut().map(|m| m.clean(&sound)),
+                Ok(mut held) => {
+                    let answer = held.as_mut().filter(|m| m.version == version).map(|m| m.model.clean(&sound));
+                    // Switched off meanwhile: nobody waited for it then, so it goes now.
+                    slot.drop_outdated(&mut held);
+                    answer
+                }
                 Err(_) => None,
             };
             let _ = tx.send(answer);
@@ -334,15 +393,16 @@ impl VoiceFront {
 
     /// Whose voice said `pcm`, for a sentence that is about to send something. Waits for the model.
     pub fn owner_check(&self, pcm: &[f32]) -> OwnerCheck {
-        let wants = self.wants();
+        let Asked { wants, speaker, .. } = self.asked();
         if !wants.speaker || wants.takes.is_empty() {
             return OwnerCheck::Off;
         }
         *locked(&self.0.last_used) = Instant::now();
-        let Some(mut held) = self.hold_speaker(&wants.takes) else {
-            return OwnerCheck::Off;
+        let Some(mut held) = self.hold_speaker(speaker, &wants.takes) else {
+            // Another owner was enrolled this very moment: this sentence is nobody's.
+            return if speaker == self.0.speaker.version() { OwnerCheck::Off } else { OwnerCheck::Failed };
         };
-        match held.as_mut() {
+        match held.as_mut().map(|m| &mut m.model) {
             Some((model, Some(owner))) => match model.voice_of(pcm) {
                 Ok(voice) => OwnerCheck::Heard { voice, owner: Arc::clone(owner) },
                 Err(_) => OwnerCheck::Failed,
@@ -353,21 +413,22 @@ impl VoiceFront {
 
     /// For the comparison on the user's own recordings: cleaned however long it takes and whatever is set.
     pub fn try_noise(&self, pcm: &[f32]) -> Option<Vec<f32>> {
-        self.hold_noise()?.as_mut()?.clean(pcm).ok()
+        self.hold_noise(self.asked().noise)?.as_mut()?.model.clean(pcm).ok()
     }
 
     pub fn try_owner(&self, pcm: &[f32], takes: &[Vec<f32>]) -> Option<Vec<f32>> {
         if takes.is_empty() {
             return None;
         }
-        self.hold_focus(takes)?.as_mut()?.clean(pcm).ok()
+        self.hold_focus(self.asked().focus, takes)?.as_mut()?.model.clean(pcm).ok()
     }
 
     /// The voices of several recordings, whether or not the voice print is switched on. For enrolling.
     pub fn voices_of(&self, takes: &[Vec<f32>]) -> Option<Vec<Option<Voice>>> {
         *locked(&self.0.last_used) = Instant::now();
-        let mut held = self.hold_speaker(&self.wants().takes)?;
-        let (model, _) = held.as_mut()?;
+        let Asked { wants, speaker, .. } = self.asked();
+        let mut held = self.hold_speaker(speaker, &wants.takes)?;
+        let (model, _) = &mut held.as_mut()?.model;
         Some(takes.iter().map(|t| model.voice_of(t).ok()).collect())
     }
 }

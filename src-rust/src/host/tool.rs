@@ -47,6 +47,9 @@ pub struct ToolSpec {
     pub confirm_via: Option<&'static str>,
     /// Only words or a button of the user may ask for it, never a model.
     pub by_user_only: bool,
+    /// Scrolls or shows another place and nothing else. Only such a tool may be run on words that noise removal
+    /// made out (`host::hearing`), because those may be invented. Off unless a tool says so.
+    pub only_looks: bool,
 }
 
 impl ArgSpec {
@@ -68,7 +71,7 @@ impl ToolSpec {
         args: &'static [ArgSpec],
         states: &'static [&'static str],
     ) -> Self {
-        Self { name, about, risk, args, states, may_lead: false, may_follow: false, confirm_via: None, by_user_only: false }
+        Self { name, about, risk, args, states, may_lead: false, may_follow: false, confirm_via: None, by_user_only: false, only_looks: false }
     }
 
     pub const fn leads(self) -> Self {
@@ -81,6 +84,10 @@ impl ToolSpec {
 
     pub const fn by_user_only(self) -> Self {
         Self { by_user_only: true, ..self }
+    }
+
+    pub const fn only_looks(self) -> Self {
+        Self { only_looks: true, ..self }
     }
 
     pub const fn confirmed_via(self, opener: &'static str) -> Self {
