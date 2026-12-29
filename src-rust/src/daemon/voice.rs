@@ -8,6 +8,7 @@ use crate::asr::worker::AsrJob;
 use crate::asr::language::LanguageMode;
 use crate::asr::{cloud, AsrMode, AsrOutput};
 use crate::eval_recordings;
+use crate::audio_front::OwnerCheck;
 use crate::cmd_enrollment::CMD_DTW_MIN_RMS;
 use crate::host::hearing::{Doubt, Settled};
 use crate::host::llm_planner::{self, Question};
@@ -42,6 +43,7 @@ const MAX_HOTWORDS: usize = 60;
 pub const FAINT_RMS: f32 = 0.015;
 const SAY_IT_FULLY: &str = "没听清，请完整说：确认发送";
 const SAID_TOO_EARLY: &str = "刚才说早了，请再说一次：确认发送";
+const NOT_ALONE: &str = "旁边有别的声音，没有发送。请再说一次「确认发送」，或点按钮";
 const CLOUD_MISSED: &str = "云端识别没回应，已用本机";
 
 /// A sentence on its way through the recogniser, with the moment it belongs to.
@@ -64,6 +66,8 @@ pub struct Heard {
     /// The card it was said to, and whether the user speaks Cantonese too. `None` for a dictation.
     pub screen: Option<Arc<Screen>>,
     pub both_languages: bool,
+    /// Whether a sentence nobody understood may be cleaned and read once more.
+    pub rescue: bool,
     /// The recording of a long dictation rather than a command.
     pub dictation: bool,
 }
@@ -143,6 +147,7 @@ impl Daemon {
             pcm: Arc::clone(&pcm),
             screen: on_card.then(|| Arc::new(self.sm.owned_screen())),
             both_languages: LanguageMode::parse(&self.cfg.asr_language_mode) == LanguageMode::Both,
+            rescue: self.cfg.denoise_mode == "rescue" || self.cfg.owner_focus_enabled,
             dictation: false,
         };
         self.asr.submit(AsrJob {
@@ -165,13 +170,13 @@ impl Daemon {
         if is_superseded(heard.ended.elapsed(), self.spoke_again(&heard), false) {
             return self.pass_over(&heard, "sentence_superseded", result.as_ref().ok().map(|out| out.text.as_str()));
         }
-        let (text, second, engine) = match result {
+        let (text, second, engine, alone, owner, rescued) = match result {
             Ok(out) => {
                 let missed = AsrMode::parse(&self.cfg.asr_mode) == AsrMode::CloudFirst && out.provider != cloud::PROVIDER;
                 if missed && !std::mem::replace(&mut self.cloud_miss_told, true) {
                     self.notice.set(Some(CLOUD_MISSED));
                 }
-                (out.text, out.second, out.provider)
+                (out.text, out.second, out.provider, out.alone, out.owner, out.rescued)
             }
             Err(e) => {
                 logger::log_event("sentence_failed", json!({ "error": e }));
@@ -189,6 +194,13 @@ impl Daemon {
         let text = match self.settle_readings(&heard, text, second) {
             Some(text) => text,
             None => return,
+        };
+        let text = match rescued {
+            Some(r) if self.host.accepts_rescue(&r.text, &self.sm.screen()) => {
+                logger::log_event("rescued", json!({ "state": heard.state.as_str(), "by": r.by }));
+                r.text
+            }
+            _ => text,
         };
         match heard.state {
             VoiceState::Standby => {
@@ -208,7 +220,7 @@ impl Daemon {
                     self.settle_and_publish();
                 }
             }
-            _ => self.on_card_sentence(&heard, &text),
+            _ => self.on_card_sentence(&heard, &text, alone, &owner),
         }
     }
 
@@ -246,6 +258,7 @@ impl Daemon {
 
     /// Nothing is done about this sentence, but on a card that can send it raises a doubt. Never logs words.
     fn pass_over(&mut self, heard: &Heard, why: &str, text: Option<&str>) {
+        self.owner_gate.forget();
         let doubted = self.host.passed_over(text, heard.ended, &self.sm.screen());
         let len = text.map_or(0, |t| normalize(t).chars().count());
         logger::log_event(why, json!({ "state": heard.state.as_str(), "len": len, "send_doubted": doubted, "said": heard.circumstances() }));
@@ -255,7 +268,7 @@ impl Daemon {
         heard.utterance != self.utterance || self.pipeline.is_hearing()
     }
 
-    fn on_card_sentence(&mut self, heard: &Heard, text: &str) {
+    fn on_card_sentence(&mut self, heard: &Heard, text: &str, alone: Option<bool>, owner: &OwnerCheck) {
         let norm = normalize(text);
         // One syllable from the far end of the room is more likely not a command at all.
         let faint = matches!(norm.as_str(), "上" | "下") && heard.peak_rms < CMD_DTW_MIN_RMS;
@@ -289,6 +302,16 @@ impl Daemon {
         if self.host.sends(&decision) && is_superseded(heard.ended.elapsed(), self.spoke_again(heard), true) {
             logger::log_event("send_superseded", json!({ "state": state }));
             return self.caption(text, "你又开口了，没有发送。要发请再说「确认发送」", -2);
+        }
+        // The last gate of every spoken send, wherever the decision came from.
+        if self.host.sends(&decision) && alone != Some(true) {
+            logger::log_event("send_not_alone", json!({ "state": state, "checked": alone.is_some() }));
+            return self.caption(text, NOT_ALONE, -2);
+        }
+        if !self.host.sends(&decision) {
+            self.owner_gate.forget();
+        } else if !self.owner_agrees(heard, text, owner) {
+            return;
         }
         // Words made of noise are not worth showing.
         let noise = heard.is_faint() && matches!(decision, Decision::Unknown { .. });

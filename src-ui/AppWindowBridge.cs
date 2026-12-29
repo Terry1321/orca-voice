@@ -17,13 +17,16 @@ namespace OrcaVoiceV5 {
     /// <summary>Deadline and cancellation of one switch request; checked before every visible action.</summary>
     internal sealed class SwitchStep {
         // Leaves room for the clipboard restore inside the hard timeout.
-        private const int ReserveMs = 700;
-        private readonly int _budgetMs;
+        internal const int ReserveMs = 700;
+        /// <summary>Kept free at the very end, so the answer still leaves within the hard timeout.</summary>
+        private const int AnswerMs = 100;
+        private readonly int _budgetMs, _hardMs;
         private readonly Stopwatch _sw;
         private readonly Func<bool> _cancelled;
 
-        internal SwitchStep(Stopwatch sw, int hardTimeoutMs, Func<bool> cancelled) {
-            _budgetMs = hardTimeoutMs - ReserveMs;
+        internal SwitchStep(Stopwatch sw, int hardTimeoutMs, Func<bool> cancelled, int reserveMs = ReserveMs) {
+            _budgetMs = hardTimeoutMs - reserveMs;
+            _hardMs = hardTimeoutMs;
             _sw = sw;
             _cancelled = cancelled;
         }
@@ -39,6 +42,19 @@ namespace OrcaVoiceV5 {
         internal void Check() {
             if (_sw.ElapsedMilliseconds >= _budgetMs) throw new SwitchStopException("timeout", "操作超时，已停止");
             if (_cancelled != null && _cancelled()) throw new SwitchStopException("cancelled", "已取消切换");
+        }
+
+        /// <summary>
+        /// For taking back what this request itself left behind. Neither the used-up budget nor a cancellation
+        /// stops it, only the hard timeout does: `Check` would refuse exactly when there is something to clean.
+        /// </summary>
+        internal bool WaitForCleanup(Func<bool> condition, int maxMs) {
+            long until = Math.Min(_sw.ElapsedMilliseconds + maxMs, _hardMs - AnswerMs);
+            while (_sw.ElapsedMilliseconds < until) {
+                if (condition()) return true;
+                Thread.Sleep(15);
+            }
+            return false;
         }
 
         internal bool WaitUntil(Func<bool> condition, int maxMs) {
@@ -116,7 +132,8 @@ namespace OrcaVoiceV5 {
         private const int MinimisedRank = 4;
 
         /// <summary>Serialises the work on a dedicated STA thread and always returns within the hard timeout.</summary>
-        internal static OrcaBridgeResult RunSerialized(string action, int hardTimeoutMs, Func<bool> cancelled, Action<SwitchStep> work) {
+        internal static OrcaBridgeResult RunSerialized(string action, int hardTimeoutMs, Func<bool> cancelled, Action<SwitchStep> work,
+            int reserveMs = SwitchStep.ReserveMs) {
             var sw = Stopwatch.StartNew();
             var result = new OrcaBridgeResult { Action = action, Status = "timeout", Detail = "操作超时，已停止" };
             OrcaBridgeResult finished = null;
@@ -126,7 +143,7 @@ namespace OrcaVoiceV5 {
                 try {
                     entered = OrcaMainWindowBridge._opLock.Wait(Math.Max(1, hardTimeoutMs - (int)sw.ElapsedMilliseconds));
                     if (!entered) throw new SwitchStopException("timeout", "上一个操作还没结束，请稍后重试");
-                    var step = new SwitchStep(sw, hardTimeoutMs, cancelled);
+                    var step = new SwitchStep(sw, hardTimeoutMs, cancelled, reserveMs);
                     step.Check();
                     work(step);
                     r.Ok = true;
@@ -200,6 +217,8 @@ namespace OrcaVoiceV5 {
             }
             return "";
         }
+
+        internal static string ClassOf(IntPtr hwnd) { return ReadText(hwnd, GetClassName); }
 
         internal static bool IsOwn(IntPtr hwnd) { return ProcessIdOf(hwnd) == (uint)Process.GetCurrentProcess().Id; }
 

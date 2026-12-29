@@ -77,6 +77,7 @@ namespace OrcaVoiceV5 {
             _asrForm.Children.Add(testRow);
             panel.Children.Add(_asrForm);
             panel.Children.Add(BuildEvalPanel());
+            panel.Children.Add(BuildVoicePanel());
             SetLanguages(false);
             SetAsrMode(false);
             return panel;
@@ -175,6 +176,7 @@ namespace OrcaVoiceV5 {
             _evalSwitch.IsChecked = dto.EvalRecording;
             _evalStatus.Foreground = GlassTheme.TextTertiary;
             _evalStatus.Text = dto.EvalRecordingCount == 0 ? "本机没有评测录音" : "本机现有 " + dto.EvalRecordingCount + " 段";
+            ApplyVoiceSnapshot(dto.Voice);
         }
 
         /// <summary>Null when the form is complete, otherwise what is missing.</summary>
@@ -190,7 +192,7 @@ namespace OrcaVoiceV5 {
             return new AsrSettings {
                 Mode = _asrCloud ? "cloud_first" : _asrLocalMode,
                 BaseUrl = _asrUrlBox.Text.Trim(), Model = _asrModelBox.Text.Trim(), ApiKey = key.Length == 0 ? null : key,
-                LanguageMode = _mandarinOnly ? "zh" : "zh_yue", EvalRecording = _evalSwitch.IsChecked == true
+                LanguageMode = _mandarinOnly ? "zh" : "zh_yue", EvalRecording = _evalSwitch.IsChecked == true, Voice = CurrentVoice()
             };
         }
     }

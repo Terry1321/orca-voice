@@ -259,7 +259,7 @@ fn a_void_sentence_only_counts_against_sending() {
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let daemon = std::fs::read_to_string(src.join("daemon/voice.rs")).expect("voice.rs");
     let at = |what: &str| daemon.find(what).unwrap_or_else(|| panic!("{what}"));
-    assert!(at("if heard.in_guard && self.host.can_send(") < at("_ => self.on_card_sentence(&heard, &text)"));
+    assert!(at("if heard.in_guard && self.host.can_send(") < at("_ => self.on_card_sentence(&heard, &text, alone, &owner)"));
     for field in ["since_transition_ms", "started_in_guard", "speech_ms", "neg_trigger_len"] {
         assert!(daemon.contains(&format!("\"{field}\"")), "{field} is logged");
     }

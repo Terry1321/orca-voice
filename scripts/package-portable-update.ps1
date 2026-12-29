@@ -1,14 +1,15 @@
 <#
 .SYNOPSIS
     Package a lightweight OrcaVoice portable hot-update bundle (~2.5 MB, zero model weights)
-    containing compiled binaries, the wake keywords template, apply-portable-update.ps1, and SHA256SUMS.txt.
+    containing compiled binaries, the wake keywords template, apply-portable-update.ps1, SHA256SUMS.txt, and
+    fetch-models.ps1 with models.lock.json for the optional sound models of v7.1.
 .DESCRIPTION
     Intended for dual-machine workflows where one build host compiles Rust + WPF binaries and a
     primary workstation applies the verified portable zip in seconds without re-downloading models
     or overwriting personal settings / voice enrollment templates / keywords_custom.txt.
 .EXAMPLE
     .\scripts\package-portable-update.ps1 -BuildFirst
-    .\scripts\package-portable-update.ps1 -BuildDir .\build -OutputZip .\build\OrcaVoice-v7.0.1-portable-update.zip
+    .\scripts\package-portable-update.ps1 -BuildDir .\build -OutputZip .\build\OrcaVoice-v7.1.0-portable-update.zip
 #>
 param(
     [string]$BuildDir = "",
@@ -34,8 +35,10 @@ if ($BuildFirst) {
 $coreExe = Join-Path $BuildDir "orcavoice-core.exe"
 $uiExe = Join-Path $BuildDir "OrcaVoice.exe"
 $applyScript = Join-Path $PSScriptRoot "apply-portable-update.ps1"
+$fetchScript = Join-Path $PSScriptRoot "fetch-models.ps1"
+$modelsLock = Join-Path $repoRoot "config\models.lock.json"
 
-foreach ($req in @($coreExe, $uiExe, $applyScript)) {
+foreach ($req in @($coreExe, $uiExe, $applyScript, $fetchScript, $modelsLock)) {
     if (-not (Test-Path -LiteralPath $req)) {
         throw "Required file missing: $req (run .\build.ps1 first or pass -BuildFirst)"
     }
@@ -74,9 +77,11 @@ try {
     Copy-Item -LiteralPath $uiExe -Destination (Join-Path $stageDir "OrcaVoice.exe") -Force
     Copy-Item -LiteralPath $KeywordsWakePath -Destination (Join-Path $stageDir "keywords.txt") -Force
     Copy-Item -LiteralPath $applyScript -Destination (Join-Path $stageDir "apply-portable-update.ps1") -Force
+    Copy-Item -LiteralPath $fetchScript -Destination (Join-Path $stageDir "fetch-models.ps1") -Force
+    Copy-Item -LiteralPath $modelsLock -Destination (Join-Path $stageDir "models.lock.json") -Force
 
     # Generate SHA256SUMS.txt covering every payload file (UTF-8 without BOM)
-    $payloadNames = @("orcavoice-core.exe", "OrcaVoice.exe", "keywords.txt", "apply-portable-update.ps1")
+    $payloadNames = @("orcavoice-core.exe", "OrcaVoice.exe", "keywords.txt", "apply-portable-update.ps1", "fetch-models.ps1", "models.lock.json")
     $sumLines = New-Object System.Collections.Generic.List[string]
     foreach ($name in $payloadNames) {
         $fp = Join-Path $stageDir $name

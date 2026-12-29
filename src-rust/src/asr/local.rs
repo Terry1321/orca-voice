@@ -1,7 +1,7 @@
 //! Offline provider: SenseVoiceSmall by default, any other configured sherpa-onnx offline model instead.
 use super::language::{is_foreign, Spoken};
 use super::offline_ffi::{ModelFamily, OfflineModel, OfflineRecognizer};
-use super::{AsrMode, AsrOutput, AsrProvider, AsrRequest};
+use super::{AsrMode, AsrOutput, AsrProvider, AsrRequest, Token};
 use crate::config::AppConfig;
 use crate::logger;
 use crate::sherpa_ffi::SherpaLib;
@@ -143,9 +143,11 @@ impl AsrProvider for LocalAsr {
         let started = Instant::now();
         let (engine, provider) = self.engine.as_mut().ok_or("local_asr_not_loaded")?;
         let provider = *provider;
-        let text = engine.transcribe(&prepare(request.pcm_16k), request.language)?;
-        let text = if is_foreign(&text) { String::new() } else { text };
+        let (text, tokens) = engine.transcribe(&prepare(request.pcm_16k), request.language)?;
+        let (text, tokens) = if is_foreign(&text) { Default::default() } else { (text, tokens) };
+        let pad = (PAD_SAMPLES / 16) as i32;
+        let tokens = tokens.into_iter().map(|t| Token { at_ms: t.at_ms - pad, ..t }).collect();
         self.last_used = Instant::now();
-        Ok(AsrOutput { text, provider, elapsed_ms: started.elapsed().as_millis() as u64, second: None })
+        Ok(AsrOutput { text, provider, elapsed_ms: started.elapsed().as_millis() as u64, tokens, ..Default::default() })
     }
 }

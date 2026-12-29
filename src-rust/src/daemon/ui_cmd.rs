@@ -4,7 +4,8 @@ use super::{Daemon, COMMANDS};
 use crate::asr::language::LanguageMode;
 use crate::asr::{cloud, AsrMode};
 use crate::cloud_api;
-use crate::config::{sanitize_continuous_listen_sec, AppConfig};
+use crate::config::{sanitize_continuous_listen_sec, sanitize_denoise_mode, AppConfig};
+use crate::owner_voice::Level;
 use crate::dpapi;
 use crate::eval_recordings;
 use crate::enrollment::EnrollmentProfile;
@@ -66,12 +67,12 @@ impl Daemon {
     }
 
     /// Everything before a new session that was not asked for by voice.
-    fn interrupt(&mut self) {
+    pub(super) fn interrupt(&mut self) {
         self.pending_listen = None;
         self.stop_enrolling("已退出录入");
     }
 
-    fn enter_enrolling(&mut self) {
+    pub(super) fn enter_enrolling(&mut self) {
         self.pending_listen = None;
         self.sm.enter_enrolling(self.next_epoch());
         self.settle();
@@ -136,6 +137,12 @@ impl Daemon {
             | UiCommand::ClearCmdEnroll { .. }
             | UiCommand::ClearAllCmdEnroll
             | UiCommand::CancelCmdEnroll => self.enrolment(cmd),
+            UiCommand::StartOwnerEnroll
+            | UiCommand::CancelOwnerEnroll
+            | UiCommand::ClearOwnerVoice
+            | UiCommand::TestOwnerVoice
+            | UiCommand::RunVoiceAb
+            | UiCommand::CancelVoiceAb => self.owner_command(cmd),
             other => self.card_button(other),
         }
     }
@@ -156,6 +163,10 @@ impl Daemon {
             asr_api_key,
             asr_language_mode,
             eval_recording,
+            denoise_mode,
+            owner_focus_enabled,
+            owner_voiceprint_enabled,
+            owner_voiceprint_level,
         } = cmd
         else {
             return;
@@ -195,11 +206,25 @@ impl Daemon {
         if let Some(on) = eval_recording {
             cfg.eval_recording = on;
         }
+        if let Some(mode) = denoise_mode {
+            cfg.denoise_mode = sanitize_denoise_mode(&mode).to_string();
+        }
+        if let Some(on) = owner_focus_enabled {
+            cfg.owner_focus_enabled = on;
+        }
+        if let Some(on) = owner_voiceprint_enabled {
+            cfg.owner_voiceprint_enabled = on;
+        }
+        if let Some(level) = owner_voiceprint_level {
+            cfg.owner_voiceprint_level = Level::parse(&level).as_str().to_string();
+        }
         save_key(&AppConfig::dpapi_key_path(), api_key.as_deref());
         save_key(&AppConfig::asr_key_path(), asr_api_key.as_deref());
         let _ = cfg.save();
         self.sm.apply_hot_config(self.cfg.clone());
         self.asr.reconfigure(&self.cfg);
+        self.configure_front();
+        self.owner_gate.forget();
         self.publish_settings();
     }
 
@@ -244,6 +269,9 @@ impl Daemon {
 
     fn enrolment(&mut self, cmd: UiCommand) {
         let word = self.cfg.wake_word.clone();
+        if !matches!(cmd, UiCommand::GetCmdEnrollStatus) {
+            self.stop_owner_session();
+        }
         match cmd {
             UiCommand::StartEnroll => {
                 if self.cmd_enroll_sess.active {
@@ -309,7 +337,7 @@ impl Daemon {
         }
     }
 
-    fn leave_enrolling(&mut self, reason: &str) {
+    pub(super) fn leave_enrolling(&mut self, reason: &str) {
         if self.sm.state == VoiceState::Enrolling {
             self.sm.cancel_to_standby(self.next_epoch(), reason);
             self.settle_and_publish();
@@ -348,6 +376,7 @@ impl Daemon {
                 }
             }
             UiCommand::UpdateDraftText { text, epoch } => {
+                self.owner_gate.forget();
                 self.sm.update_draft_text(&text, epoch);
             }
             UiCommand::WetypePartial { text, epoch } => {

@@ -1,5 +1,6 @@
 //! One sound, read twice: as Mandarin, and as Cantonese when that can change what happens.
 //! (docs/V70_RUST_ARCHITECTURE_BLUEPRINT.md §九)
+use crate::asr::{Again, Meaning};
 use super::planner::{is_lone_negation, HostCore};
 use super::tool::RiskTier;
 use super::{normalize, Verdict};
@@ -25,7 +26,60 @@ pub enum Settled {
     DoNotSend,
 }
 
+impl Doubt {
+    /// What the recogniser has to do about it.
+    pub fn again(doubt: Option<Self>) -> Again {
+        match doubt {
+            None => Again::No,
+            Some(Self::Meaningless) => Again::Meaningless,
+            Some(Self::Sends) => Again::Sends,
+        }
+    }
+}
+
+/// One card, as the recogniser sees it.
+pub struct OnCard<'a> {
+    pub host: &'a HostCore,
+    pub ctx: ScreenContext<'a>,
+    pub both: bool,
+    /// The setting `denoise_mode`, or "only the owner".
+    pub rescue: bool,
+}
+
+impl Meaning for OnCard<'_> {
+    fn again(&self, first: &str) -> Again {
+        // With the rescue on a lost sentence is looked at again whatever languages are spoken.
+        Doubt::again(self.host.doubt(first, &self.ctx, self.both || self.rescue))
+    }
+
+    fn needs_rescue(&self, first: &str, second: Option<&str>) -> bool {
+        // After a refusal nothing may be guessed, whichever reading heard it.
+        let lost = |t: &str| {
+            matches!(self.host.understand(t, &self.ctx), Verdict::NotMine | Verdict::Unclear) && !refuses(t)
+        };
+        self.rescue && !self.host.can_send(self.ctx.state) && lost(first) && second.is_none_or(lost)
+    }
+}
+
+/// The user says no, in either language.
+fn refuses(text: &str) -> bool {
+    is_lone_negation(text) || cantonese::refuses(&normalize(text)) || has_negation_or_edit_intent(text)
+}
+
 impl HostCore {
+    /// What a reading of cleaned sound may lead to: a harmless command without words of its own, on a card that
+    /// cannot send. Noise removal invents words, so nothing else is believed.
+    pub fn accepts_rescue(&self, text: &str, ctx: &ScreenContext) -> bool {
+        if self.can_send(ctx.state) || refuses(text) || self.holds_free_text(text, ctx) {
+            return false;
+        }
+        match self.understand(text, ctx) {
+            Verdict::Do(plan) => self.risk(&plan) == RiskTier::L0Reversible,
+            Verdict::Reply(_) => true,
+            _ => false,
+        }
+    }
+
     fn would_send(&self, verdict: &Verdict) -> bool {
         matches!(verdict, Verdict::Do(plan) if self.risk(plan) == RiskTier::L2ExternalSend)
     }
@@ -52,10 +106,6 @@ impl HostCore {
     /// `second` is the Cantonese reading, or an error of the recogniser.
     pub fn settle(&self, doubt: Doubt, first: &str, second: Result<&str, &str>, ctx: &ScreenContext) -> Settled {
         let (norm, kept) = (normalize(first), Settled::Words(first.to_string()));
-        let refuses = |t: &str| {
-            let n = normalize(t);
-            is_lone_negation(t) || cantonese::refuses(&n) || has_negation_or_edit_intent(t)
-        };
         let Ok(second) = second else {
             return if doubt == Doubt::Sends { Settled::DoNotSend } else { kept };
         };

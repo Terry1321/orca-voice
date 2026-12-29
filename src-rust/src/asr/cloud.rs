@@ -147,7 +147,7 @@ impl CloudJob {
         let limit = CLOUD_DEADLINE.as_millis() as i32;
         let (status, answer) = winhttp_send("POST", &self.asr.url, self.asr.api_key.as_deref(), Some(body), limit)?;
         let text = parse_answer(status, &answer)?;
-        Ok(AsrOutput { text, provider: PROVIDER, elapsed_ms: started.elapsed().as_millis() as u64, second: None })
+        Ok(AsrOutput { text, provider: PROVIDER, elapsed_ms: started.elapsed().as_millis() as u64, ..Default::default() })
     }
 }
 

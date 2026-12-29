@@ -1,7 +1,7 @@
 //! FFI of the sherpa-onnx offline (whole sentence) recogniser. The struct layout must match the shipped DLL.
 use super::language::Spoken;
-use crate::sherpa_ffi::SherpaLib;
-use libloading::Symbol;
+use super::Token;
+use crate::sherpa_ffi::{symbol, SherpaLib};
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_float, c_void};
 use std::ptr;
@@ -394,9 +394,10 @@ impl OfflineRecognizer {
         Ok(())
     }
 
-    pub fn transcribe(&mut self, samples_16k: &[f32], language: Spoken) -> Result<String, String> {
+    /// The text, and when each piece of it began, counted from the first sample.
+    pub fn transcribe(&mut self, samples_16k: &[f32], language: Spoken) -> Result<(String, Vec<Token>), String> {
         if samples_16k.len() < 800 {
-            return Ok(String::new());
+            return Ok(Default::default());
         }
         let accept: FnAcceptWaveformOffline = symbol(&self.lib, b"SherpaOnnxAcceptWaveformOffline\0")?;
         let decode: FnDecodeOfflineStream = symbol(&self.lib, b"SherpaOnnxDecodeOfflineStream\0")?;
@@ -413,23 +414,25 @@ impl OfflineRecognizer {
             accept(stream, 16000, samples_16k.as_ptr(), samples_16k.len() as i32);
             decode(self.rec, stream);
             let result = get_res(stream);
-            let mut text = String::new();
+            let (mut text, mut tokens) = (String::new(), Vec::new());
             if !result.is_null() {
                 if !(*result).text.is_null() {
                     text = CStr::from_ptr((*result).text).to_string_lossy().trim().to_string();
                 }
+                let (times, names) = ((*result).timestamps, (*result).tokens_arr);
+                if !times.is_null() && !names.is_null() {
+                    for i in 0..(*result).count.max(0) as usize {
+                        let name = *names.add(i);
+                        let text = if name.is_null() { String::new() } else { CStr::from_ptr(name).to_string_lossy().trim().to_string() };
+                        tokens.push(Token { text, at_ms: (*times.add(i) * 1000.0) as i32 });
+                    }
+                }
                 destroy_res(result);
             }
             destroy_stream(stream);
-            Ok(text)
+            Ok((text, tokens))
         }
     }
-}
-
-/// A function of the library, which stays loaded as long as `lib` is held.
-fn symbol<F: Copy>(lib: &SherpaLib, name: &[u8]) -> Result<F, String> {
-    let found: Symbol<F> = unsafe { lib.lib.get(name) }.map_err(|e| e.to_string())?;
-    Ok(*found)
 }
 
 impl Drop for OfflineRecognizer {

@@ -254,6 +254,12 @@ impl SherpaLib {
     }
 }
 
+/// A function of the library, which stays loaded as long as `lib` is held.
+pub fn symbol<F: Copy>(lib: &SherpaLib, name: &[u8]) -> Result<F, String> {
+    let found: Symbol<F> = unsafe { lib.lib.get(name) }.map_err(|e| e.to_string())?;
+    Ok(*found)
+}
+
 pub struct KeywordSpotter {
     lib: Arc<SherpaLib>,
     kws: *const c_void,

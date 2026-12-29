@@ -1,13 +1,13 @@
 //! A user in front of the microphone, as far as the core can tell.
 use super::default_eval_bots;
-use crate::asr::language::{LanguageMode, Spoken};
-use crate::asr::local::LocalAsr;
-use crate::asr::{AsrProvider, AsrRequest};
+use crate::asr::language::LanguageMode;
+use crate::asr::{shared_local, AsrOutput, AsrProvider, AsrRequest, AsrRouter};
 use crate::config::AppConfig;
 use crate::host::normalize;
 use crate::daemon::voice::FAINT_RMS;
-use crate::asr::language::MAX_SECOND_SAMPLES;
-use crate::host::hearing::Settled;
+use crate::audio_front::{OwnerCheck, VoiceFront, Wants};
+use crate::host::hearing::{OnCard, Settled};
+use crate::owner_voice::{Level, Owner, OwnerGate};
 use crate::host::planner::{Decision, HostCore, Layout, Moment};
 use crate::plugins::orca::cli::BotEntry;
 use crate::plugins::windows_desktop::apps::SwitchCatalog;
@@ -38,12 +38,15 @@ pub fn room_noise(len: usize, rms: f32, seed: u64) -> Vec<f32> {
 
 pub struct Listener {
     pub pipe: AudioPipeline,
-    pub asr: LocalAsr,
+    pub asr: AsrRouter,
     pub host: HostCore,
     pub catalog: SwitchCatalog,
     pub bots: Vec<BotEntry>,
     pub now: Instant,
     pub both: bool,
+    pub front: VoiceFront,
+    pub rescue: bool,
+    pub gate: OwnerGate,
 }
 
 /// What came of a stretch of sound.
@@ -53,6 +56,21 @@ pub struct Outcome {
     pub heard: Vec<String>,
     /// Every command that would run. Hints and refusals are not commands.
     pub got: Vec<String>,
+    /// Sends that both readings agreed on, stopped because somebody else is talking in the sound.
+    pub not_alone: usize,
+    /// What the voice print said about each send that got this far.
+    pub owner: Vec<Owner>,
+    /// Commands understood only after cleaning, and by which model.
+    pub rescued: Vec<&'static str>,
+}
+
+/// One sentence after all readings.
+pub struct ReadOut {
+    pub words: String,
+    pub agreed: bool,
+    pub alone: bool,
+    pub owner: OwnerCheck,
+    pub rescued: Option<&'static str>,
 }
 
 /// `tool:value`, with the pane for lists: `scroll_region:down@left`.
@@ -82,9 +100,13 @@ pub fn command_of(host: &HostCore, decision: Decision, ctx: &ScreenContext) -> O
 impl Listener {
     pub fn new(cfg: &AppConfig) -> Result<Self, String> {
         let lib = Arc::new(SherpaLib::load(&cfg.libs_dir)?);
+        let front = VoiceFront::new(Arc::clone(&lib), &cfg.models_dir, Duration::from_secs(600));
         Ok(Self {
+            front: front.clone(),
+            rescue: false,
+            gate: OwnerGate::default(),
             pipe: AudioPipeline::new(cfg, &lib)?,
-            asr: LocalAsr::new(lib, cfg),
+            asr: AsrRouter::new(Arc::clone(&lib), shared_local(lib, cfg), front, cfg)?,
             host: HostCore::new(crate::plugins::registry()),
             catalog: SwitchCatalog::default(),
             bots: default_eval_bots(cfg),
@@ -108,20 +130,38 @@ impl Listener {
         out
     }
 
-    /// As in the daemon: read as Mandarin, and as Cantonese when that can change what happens.
-    pub fn read(&mut self, pcm: &[f32], state: VoiceState) -> Result<(String, bool), String> {
-        let first = self.recognise(pcm)?;
+    /// The very reading of the daemon: `asr::AsrRouter` with the doubts of the card.
+    pub fn read_all(&mut self, pcm: &[f32], state: VoiceState) -> Result<AsrOutput, String> {
         let ctx = ScreenContext { state: state.as_str(), catalog: &self.catalog, bots: &self.bots, choices: &[] };
-        let Some(doubt) = self.host.doubt(&first, &ctx, self.both).filter(|_| pcm.len() <= MAX_SECOND_SAMPLES) else {
-            return Ok((first, true));
-        };
-        let request = AsrRequest { pcm_16k: pcm, hotwords: &[], context_hint: "", language: Spoken::Cantonese };
-        let second = self.asr.transcribe(&request).map(|o| o.text);
-        let second = second.as_ref().map(String::as_str).map_err(String::as_str);
-        Ok(match self.host.settle(doubt, &first, second, &ctx) {
-            Settled::Words(words) => (words, true),
-            Settled::DoNotSend => (format!("{first} / {}", second.unwrap_or("")), false),
-        })
+        let card = OnCard { host: &self.host, ctx, both: self.both, rescue: self.rescue };
+        self.asr.read(&AsrRequest { pcm_16k: pcm, hotwords: &[], context_hint: "", language: Default::default() }, &card)
+    }
+
+    pub fn read(&mut self, pcm: &[f32], state: VoiceState) -> Result<ReadOut, String> {
+        let out = self.read_all(pcm, state)?;
+        let ctx = ScreenContext { state: state.as_str(), catalog: &self.catalog, bots: &self.bots, choices: &[] };
+        let (mut words, mut agreed, mut rescued) = (out.text.clone(), true, None);
+        if let (Some(doubt), Some(second)) = (self.host.doubt(&out.text, &ctx, self.both), &out.second) {
+            let second = second.as_ref().map(String::as_str).map_err(String::as_str);
+            match self.host.settle(doubt, &out.text, second, &ctx) {
+                Settled::Words(settled) => words = settled,
+                Settled::DoNotSend => (words, agreed) = (format!("{} / {}", out.text, second.unwrap_or("")), false),
+            }
+        }
+        if let Some(r) = out.rescued.filter(|r| self.host.accepts_rescue(&r.text, &ctx)) {
+            (words, rescued) = (r.text, Some(r.by));
+        }
+        Ok(ReadOut { words, agreed, alone: out.alone == Some(true), owner: out.owner, rescued })
+    }
+
+    /// The helpers for a noisy home, loaded at once.
+    pub fn use_front(&mut self, wants: Wants) {
+        self.rescue = wants.noise || wants.focus;
+        self.front.configure(wants);
+        self.front.warm();
+        while self.front.is_warming() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     pub fn recognise(&mut self, pcm: &[f32]) -> Result<String, String> {
@@ -130,32 +170,47 @@ impl Listener {
 
     /// One text on one card, as the command that would run.
     pub fn understand(&mut self, text: &str, state: VoiceState, started: Instant, ended: Instant) -> Option<String> {
-        self.understand_at(text, state, Moment { started, ended, faint: false })
+        let ctx = ScreenContext { state: state.as_str(), catalog: &self.catalog, bots: &self.bots, choices: &[] };
+        let decision = self.host.decide_at(text, Moment { started, ended, faint: false }, &ctx, || None);
+        command_of(&self.host, decision, &ctx)
     }
 
-    fn understand_at(&mut self, text: &str, state: VoiceState, moment: Moment) -> Option<String> {
+    /// As `Daemon::on_card_sentence`, with the last two gates of every spoken send.
+    fn decide(&mut self, read: &ReadOut, s: &Sentence, state: VoiceState, outcome: &mut Outcome) {
         let ctx = ScreenContext { state: state.as_str(), catalog: &self.catalog, bots: &self.bots, choices: &[] };
-        let decision = self.host.decide_at(text, moment, &ctx, || None);
-        command_of(&self.host, decision, &ctx)
+        let moment = Moment { started: s.started, ended: s.ended, faint: s.peak_rms < FAINT_RMS };
+        let decision = self.host.decide_at(&read.words, moment, &ctx, || None);
+        if self.host.sends(&decision) {
+            if !read.alone {
+                outcome.not_alone += 1;
+                return;
+            }
+            let owner = self.gate.judge(&read.owner, s.speech_ms, Level::Standard, self.now);
+            outcome.owner.push(owner);
+            if owner != Owner::Yes {
+                return;
+            }
+        }
+        outcome.got.extend(command_of(&self.host, decision, &ctx));
     }
 
     pub fn hear(&mut self, samples: &[f32], state: VoiceState) -> Result<Outcome, String> {
         let mut outcome = Outcome::default();
         for s in self.sentences(samples) {
-            let (text, agreed) = self.read(&s.pcm, state)?;
-            let voided = !agreed || s.in_guard && self.host.can_send(state.as_str());
-            if voided || normalize(&text).is_empty() {
+            let read = self.read(&s.pcm, state)?;
+            let voided = !read.agreed || s.in_guard && self.host.can_send(state.as_str());
+            if voided || normalize(&read.words).is_empty() {
                 // As in the daemon: nothing is decided, but it raises a doubt.
                 let ctx = ScreenContext { state: state.as_str(), catalog: &self.catalog, bots: &self.bots, choices: &[] };
-                self.host.passed_over(voided.then_some(text.as_str()), s.ended, &ctx);
+                self.host.passed_over(voided.then_some(read.words.as_str()), s.ended, &ctx);
             } else {
                 if s.after_sound {
                     self.host.after_sound(s.started);
                 }
-                let moment = Moment { started: s.started, ended: s.ended, faint: s.peak_rms < FAINT_RMS };
-                outcome.got.extend(self.understand_at(&text, state, moment));
+                self.decide(&read, &s, state, &mut outcome);
+                outcome.rescued.extend(read.rescued);
             }
-            outcome.heard.push(text);
+            outcome.heard.push(read.words);
         }
         Ok(outcome)
     }

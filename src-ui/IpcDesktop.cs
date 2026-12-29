@@ -14,6 +14,8 @@ namespace OrcaVoiceV5 {
         public string LanguageMode = "zh_yue";
         /// <summary>Keep the sound of short commands on this computer for a day.</summary>
         public bool EvalRecording;
+        /// <summary>Null changes none of them.</summary>
+        public VoiceSettings Voice;
     }
 
     /// <summary>v7.0 messages: desktop plans, the WeChat draft card and the choice of the speech recogniser.</summary>
@@ -38,7 +40,7 @@ namespace OrcaVoiceV5 {
                 }
                 return true;
             }
-            return false;
+            return DispatchVoice(ev, dict);
         }
 
         internal static PlanDto ParsePlan(Dictionary<string, object> dict) {
@@ -86,6 +88,7 @@ namespace OrcaVoiceV5 {
             dto.AsrLanguageMode = GetStr(dict, "asr_language_mode", "zh_yue");
             dto.EvalRecording = GetBool(dict, "eval_recording");
             dto.EvalRecordingCount = (int)GetUlong(dict, "eval_recording_count");
+            dto.Voice = ParseVoiceState(dict);
         }
 
         private static void AddAsrSettings(Dictionary<string, object> d, AsrSettings asr) {
@@ -95,6 +98,7 @@ namespace OrcaVoiceV5 {
             if (asr.ApiKey != null) d["asr_api_key"] = asr.ApiKey;
             d["asr_language_mode"] = asr.LanguageMode;
             d["eval_recording"] = asr.EvalRecording;
+            AddVoiceSettings(d, asr.Voice);
         }
 
         /// <summary>False when the core is not connected and nothing was deleted.</summary>

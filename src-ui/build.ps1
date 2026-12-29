@@ -60,6 +60,9 @@ $sources = @(
     "BubbleWindow.cs",
     "SettingsCmdEnrollPanel.cs",
     "SettingsAsrPanel.cs",
+    "VoiceSelfTest.cs",
+    "SettingsVoicePanel.cs",
+    "IpcVoice.cs",
     "SettingsWindow.cs",
     "Program.cs"
 ) | ForEach-Object { Join-Path $srcDir $_ }
@@ -114,6 +117,6 @@ if (-not ($winmdNames | Where-Object { -not (Test-Path $_) })) {
     @sources
 
 if ($LASTEXITCODE -ne 0) {
-    throw "OrcaVoice v7.0.1 UI compilation failed with exit code $LASTEXITCODE"
+    throw "OrcaVoice v7.1.0 UI compilation failed with exit code $LASTEXITCODE"
 }
-Write-Host "UI v7.0.1 build succeeded (zero warnings): $outExe ($([math]::Round((Get-Item $outExe).Length/1KB,1)) KB)"
+Write-Host "UI v7.1.0 build succeeded (zero warnings): $outExe ($([math]::Round((Get-Item $outExe).Length/1KB,1)) KB)"

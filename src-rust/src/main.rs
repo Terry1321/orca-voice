@@ -1,6 +1,7 @@
 //! OrcaVoice core. Layers: `wake_audio` → `asr` → `host` + `plugins` → `session`, wired by `daemon`
 //! (docs/V70_RUST_ARCHITECTURE_BLUEPRINT.md §二).
 mod asr;
+mod audio_front;
 mod cloud_api;
 mod cmd_enrollment;
 mod config;
@@ -13,6 +14,7 @@ mod host;
 mod ipc;
 mod llama;
 mod logger;
+mod owner_voice;
 mod plugins;
 mod session;
 mod sherpa_ffi;
@@ -34,6 +36,9 @@ const CHECKS: &[(&str, Check)] = &[
     ("--e2e-v701", eval::v701::run),
     ("--e2e-v701-yue", eval::v701_yue::run),
     ("--e2e-v701-zh", eval::v701_yue::run_mandarin),
+    ("--e2e-v710-send", eval::v710::run_send),
+    ("--e2e-v710-rescue", eval::v710::run_rescue),
+    ("--e2e-v710-owner", eval::v710::run_owner),
     ("--bench-asr", asr::bench::run),
     ("--e2e-gate3-chaos", eval::chaos::run_gate3_chaos),
     ("--e2e-v61-open-live", eval::chaos::run_v61_open_live),

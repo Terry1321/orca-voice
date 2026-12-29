@@ -557,7 +557,7 @@ fn cloud_questions_hold_no_names_or_addresses() {
 /// The fallback is already there when the cloud is late, broken or silent.
 #[test]
 fn cloud_recognition_falls_back_to_the_local_text() {
-    let out = |text: &str, provider| Ok(AsrOutput { text: text.to_string(), provider, elapsed_ms: 1, second: None });
+    let out = |text: &str, provider| Ok(AsrOutput { text: text.to_string(), provider, elapsed_ms: 1, ..Default::default() });
     let local = move || out("本机", "local");
     assert_eq!(cloud_or(move || out("云端", "cloud"), local).expect("text").text, "云端");
     assert_eq!(cloud_or(move || out("  ", "cloud"), local).expect("text").text, "本机");

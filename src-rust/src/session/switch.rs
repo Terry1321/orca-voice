@@ -9,9 +9,9 @@ use serde_json::json;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// One second above the hard timeout of the matching UI bridge (5000ms and 6000ms).
+/// One second above the hard timeout of the matching UI bridge (5000ms and 9000ms).
 pub const SWITCHING_APP_TIMEOUT_SECS: u64 = 6;
-pub const WECHAT_CONTACT_TIMEOUT_SECS: u64 = 7;
+pub const WECHAT_CONTACT_TIMEOUT_SECS: u64 = 10;
 /// Plans and WeChat messages: the UI gives up after 8 seconds.
 pub const PLAN_TIMEOUT_SECS: u64 = 9;
 /// v6.3.1: every tab, focus and scroll request sent to `app_control`.

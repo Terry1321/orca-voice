@@ -1,3 +1,4 @@
+use crate::owner_voice::Level;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -24,6 +25,25 @@ where
         .as_u64()
         .map(sanitize_continuous_listen_sec)
         .unwrap_or(DEFAULT_CONTINUOUS_LISTEN_SEC))
+}
+
+/// A switch that is off unless the file says `true`. A wrong type must not cost the user the other settings.
+fn deserialize_switch<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    Ok(serde_json::Value::deserialize(deserializer)?.as_bool().unwrap_or(false))
+}
+
+fn deserialize_denoise_mode<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(sanitize_denoise_mode(value.as_str().unwrap_or("")).to_string())
+}
+
+fn deserialize_voiceprint_level<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(Level::parse(value.as_str().unwrap_or("")).as_str().to_string())
+}
+
+pub fn sanitize_denoise_mode(mode: &str) -> &'static str {
+    if mode.trim() == "rescue" { "rescue" } else { "off" }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,6 +84,18 @@ pub struct AppConfig {
     pub asr_cloud_language: String,
     /// Keep recordings of short commands on this computer for a day (`eval_recordings`).
     pub eval_recording: bool,
+    /// "off" | "rescue": sentences nobody understood are read once more with less noise. See `audio_front`.
+    #[serde(deserialize_with = "deserialize_denoise_mode")]
+    pub denoise_mode: String,
+    /// The rescue listens for the enrolled owner only (VoxLock).
+    #[serde(deserialize_with = "deserialize_switch")]
+    pub owner_focus_enabled: bool,
+    /// A spoken 「确认发送」 counts only in the owner's voice. See `owner_voice`.
+    #[serde(deserialize_with = "deserialize_switch")]
+    pub owner_voiceprint_enabled: bool,
+    /// "loose" | "standard" | "strict"
+    #[serde(deserialize_with = "deserialize_voiceprint_level")]
+    pub owner_voiceprint_level: String,
 
     /// "ctrl_alt_space" | "alt_shift_space" | "f9" | "disabled"
     pub wake_hotkey: String,
@@ -178,6 +210,10 @@ impl Default for AppConfig {
             asr_cloud_model: String::new(),
             asr_cloud_language: String::new(),
             eval_recording: false,
+            denoise_mode: "off".to_string(),
+            owner_focus_enabled: false,
+            owner_voiceprint_enabled: false,
+            owner_voiceprint_level: "standard".to_string(),
 
             wake_hotkey: "ctrl_alt_space".to_string(),
 
@@ -293,6 +329,11 @@ impl AppConfig {
     /// v6.1.2: Isolated personal command DTW templates directory (NEVER touches wake enrollment!).
     pub fn cmd_enrollment_dir() -> PathBuf {
         Self::enrollment_dir().join("commands")
+    }
+
+    /// The owner's sentences, apart from the wake word and the command templates.
+    pub fn owner_voice_dir() -> PathBuf {
+        Self::enrollment_dir().join("owner")
     }
 
     pub fn eval_recordings_dir() -> PathBuf {

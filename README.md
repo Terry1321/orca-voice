@@ -12,7 +12,7 @@
 
 ## 简介 / Overview
 
-**OrcaVoice（小冰小冰 v7.0.1）** 是一款面向 Windows 10/11 的**纯本地语音唤醒与 Orca 多机器人免手调度桌面助手**（Rust 高性能音频/状态机核心 + C# WPF 无焦点毛玻璃浮窗）。
+**OrcaVoice（小冰小冰 v7.1.0）** 是一款面向 Windows 10/11 的**纯本地语音唤醒与 Orca 多机器人免手调度桌面助手**（Rust 高性能音频/状态机核心 + C# WPF 无焦点毛玻璃浮窗）。
 
 在电脑上安装 Orca 后，无需切窗口、无需动手，喊一声 **「小冰小冰」** 即可自动发现本机及已配对远端主机上的全部 Orca 机器人，实现**车机级连续对话（免重复唤醒）、零句中抢断收音、全机器人统一「确认发送」防误发、两步编号原地主窗零新建窗口切页、双阅读页极简「上 / 下 / 到底部」高优势 DTW 免手翻页与全端待处理（Needs-You）富文本语音审批**。
 
@@ -20,6 +20,13 @@
 
 ## 核心特性 / Key Features
 
+- **旁边有人说话、孩子在哭时更稳（v7.1.0）**：
+  - 旁人说话盖住「不」时，「不确认发送」可能被听成「确认发送」。现在发送前会核对声音里有没有文字解释不了的人声，环境不安静时再放慢读一遍；对不上就不发送，请再说一次或点按钮；
+  - 设置 → 识别里新增三项，**都默认关闭**，缺少模型时自动等同没有打开：「听不懂时降噪再听一次」「旁边有人说话时，只听主人」（需要先录主人声音）「只有主人的声音能『确认发送』」；
+  - 补救听到的内容只用于翻页、切换这类可撤销的口令，永远不会触发发送；
+  - 声纹只能减少误触，**不是防冒充的安全锁**：可疑时会请你再说一次，明显不像主人就不发送，点按钮始终可用；
+  - 主人声音只存在这台电脑（Windows 账户加密），可一键删除。可选模型用 `fetch-models.ps1` 下载并核对 SHA-256；
+  - 微信 4.x 置顶会话很多时，找人不再因超时停在半路，超时后会清掉搜索框里的字。
 - **听得更全、转交有回音（v7.0.1）**：
   - 新卡片刚出现就开口，翻页、选择等口令的句首不再被截掉；确认发送的卡片上说早了会整句作废，并提示再说一次；
   - 远处的微弱杂音不再被当成「别」而挡住下一句；常见的少字、同音说法和多出来的「？」不影响翻页、选编号和切换；
@@ -247,14 +254,14 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 ### 1. 在构建机打包（生成 ~2.5 MB 校验压缩包，零权重）
 
 ```powershell
-# 自动编译并打包 build\OrcaVoice-v7.0.1-portable-update.zip（含二进制、keywords.txt、热更脚本与 SHA256SUMS.txt）
+# 自动编译并打包 build\OrcaVoice-v7.1.0-portable-update.zip（含二进制、keywords.txt、热更脚本与 SHA256SUMS.txt）
 .\scripts\package-portable-update.ps1 -BuildFirst
 ```
 
 ### 2. 在主力机解压并一键热更新
 
 ```powershell
-# 解压 OrcaVoice-v7.0.1-portable-update.zip 后在解压目录执行：
+# 解压 OrcaVoice-v7.1.0-portable-update.zip 后在解压目录执行：
 powershell -ExecutionPolicy Bypass -File .\apply-portable-update.ps1
 ```
 
@@ -263,6 +270,17 @@ powershell -ExecutionPolicy Bypass -File .\apply-portable-update.ps1
 2. 将旧版 `OrcaVoice.exe` / `orcavoice-core.exe` 备份到 `<InstallDir>\backup-update-<时间戳>\`；
 3. 优雅停止旧进程并覆盖新版二进制，**100% 保留 `settings.json`、`enrollment\`（含唤醒与口令模板）、`keywords_custom.txt`、`site_aliases.json`、`wechat_contacts.json`、`app_targets.json`、已保存的 Key、`models\` 和桌面图标**。旧的 `keywords_cmd.txt` 不再使用，会原样留在原处；
 4. 经 `explorer.exe` 脱钩冷启唯一常驻实例。
+
+### 3. 下载 v7.1 的可选声音模型
+
+不下载也能正常使用，只是对应的开关不起作用。脚本在更新包里，也在仓库的 `scripts\` 下：
+
+```powershell
+# 降噪（0.5 MB）和声纹（28 MB）；加 -OwnerFocus 再下载「只听主人」（73 MB）
+powershell -ExecutionPolicy Bypass -File .\fetch-models.ps1 -InstallDir <安装目录> -OwnerFocus
+```
+
+每个文件都核对大小和 SHA-256 后才放进 `models\`；已有同名但内容不同的文件时停止，不覆盖。
 
 ---
 

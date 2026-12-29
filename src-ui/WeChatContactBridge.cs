@@ -29,17 +29,21 @@ namespace OrcaVoiceV5 {
     /// against IWeChatSurface so WeChatSelfTest can prove them; tests_v630.rs audits the sources.
     /// </summary>
     internal static class WeChatContactBridge {
-        private const int HardTimeoutMs = 6000;
+        /// <summary>One second below WECHAT_CONTACT_TIMEOUT_SECS in session/switch.rs.</summary>
+        internal const int HardTimeoutMs = 9000;
+        /// <summary>One more reading may still be under way when the budget ends; then the clipboard and the search box.</summary>
+        internal const int CleanupReserveMs = 1300;
         private const int ResultPolls = 5;
         private const int PollMs = 150;
         internal const string ResultsMoved = "results_moved";
+        private const string ClearByHand = "；请清空微信搜索框";
 
         internal static OrcaBridgeResult OpenChat(SwitchAppDto dto, Func<bool> cancelled) {
             return AppWindowBridge.RunSerialized("wechat_contact", HardTimeoutMs, cancelled, step => {
                 IntPtr main = AppWindowBridge.ActivateTarget(dto, step);
                 WeChatLiveSurface.RequireWeChatProcess(main);
                 OpenChatCore(new WeChatLiveSurface(main, step), dto.WechatName);
-            });
+            }, CleanupReserveMs);
         }
 
         internal static void OpenChatCore(IWeChatSurface s, string name) {
@@ -65,7 +69,7 @@ namespace OrcaVoiceV5 {
 
         private static void SearchAndOpen(IWeChatSurface s, ScreenLine box, string name) {
             s.BackupClipboard();
-            bool typed = false;
+            bool typed = false, pasted = false;
             try {
                 s.Click(box);
                 s.Pause(PollMs);
@@ -73,10 +77,14 @@ namespace OrcaVoiceV5 {
                     throw new SwitchStopException("search_unverified", "未能确认微信搜索框，已取消以防误操作");
                 }
                 s.PasteName(name);
+                pasted = true;
                 for (int i = 0; i < ResultPolls && !typed; i++) {
                     s.Pause(PollMs);
                     typed = WeChatSearchLogic.SearchBoxShows(s.ReadTop(name), box, name);
                 }
+            } catch (SwitchStopException stop) {
+                if (!pasted) throw;
+                throw new SwitchStopException(stop.Status, stop.Message + ClearByHand);
             } finally {
                 s.RestoreClipboard();
             }
@@ -88,7 +96,7 @@ namespace OrcaVoiceV5 {
             } catch (SwitchStopException stop) {
                 // Leftover text would hide the search label and block every later request.
                 if (TryCloseSearch(s)) throw;
-                throw new SwitchStopException(stop.Status, stop.Message + "；请清空微信搜索框");
+                throw new SwitchStopException(stop.Status, stop.Message + ClearByHand);
             }
             if (!WaitForTitle(s, box, name)) {
                 throw new SwitchStopException("title_unverified", "已点开搜索结果，但未能核实聊天标题，请核对");
@@ -127,7 +135,7 @@ namespace OrcaVoiceV5 {
             throw new SwitchStopException("not_found", "未在微信搜索结果中找到「" + name + "」");
         }
 
-        /// <summary>Only called after the box was seen to hold the name. Refused by the usual checks if the user moved on.</summary>
+        /// <summary>Only called after the box was seen to hold the name, at most once. Refused if the user moved on.</summary>
         private static bool TryCloseSearch(IWeChatSurface s) {
             try {
                 s.CloseSearch();

@@ -82,6 +82,37 @@ namespace OrcaVoiceV5 {
                 f = new FakeWeChat { BoxLabel = "李工" };
                 Expect(f.Open("张三") == "search_box_missing" && f.Message.Contains("清空"), f.Status + f.Message);
             });
+            Case("flow: a timeout or a cancellation in the results clears the box exactly once", () => {
+                foreach (string stop in new[] { "timeout", "cancelled" }) {
+                    var f = new FakeWeChat { Results = { "搜一搜" }, StopInResults = stop };
+                    Expect(f.Open("张三") == stop && f.Log == "backup,click:搜索,paste,restore,cancel", f.Status + f.Log);
+                    Expect(!f.Message.Contains("清空"), f.Message);
+                    f = new FakeWeChat { Results = { "搜一搜" }, StopInResults = stop, CancelWorks = false };
+                    Expect(f.Open("张三") == stop && f.Message.Contains("请清空微信搜索框") && f.Log.EndsWith("restore", StringComparison.Ordinal), f.Status + f.Log + f.Message);
+                }
+            });
+            Case("flow: a timeout before the name was seen presses nothing and asks to clear the box", () => {
+                var f = new FakeWeChat { StopAfterPaste = "timeout" };
+                Expect(f.Open("张三") == "timeout" && f.Log == "backup,click:搜索,paste,restore" && f.Message.Contains("请清空微信搜索框"), f.Status + f.Log + f.Message);
+            });
+            Case("time: cleaning up is allowed after the budget and after a cancellation, never past the hard limit", () => {
+                bool cancelled = false;
+                var step = new SwitchStep(System.Diagnostics.Stopwatch.StartNew(), 700, () => cancelled, 600);
+                System.Threading.Thread.Sleep(130);
+                string status = "";
+                try { step.Check(); } catch (SwitchStopException e) { status = e.Status; }
+                Expect(status == "timeout", "budget " + status);
+                Expect(step.WaitForCleanup(() => true, 100), "refused after the budget");
+                cancelled = true;
+                Expect(step.WaitForCleanup(() => true, 100), "refused after a cancellation");
+                System.Threading.Thread.Sleep(520);
+                Expect(!step.WaitForCleanup(() => true, 100), "allowed past the hard limit");
+                Expect(WeChatContactBridge.HardTimeoutMs == 9000 && WeChatContactBridge.CleanupReserveMs > SwitchStep.ReserveMs, "limits");
+            });
+            Case("reading: Weixin 4.x is not asked for a tree it does not have", () => {
+                Expect(WeChatLiveSurface.HidesContent("weixin", "") && WeChatLiveSurface.HidesContent("", "Qt51514QWindowIcon"), "asked");
+                Expect(!WeChatLiveSurface.HidesContent("wechat", "WeChatMainWndForPC"), "older version not asked");
+            });
             Case("reading: a hanging window walk is abandoned in time", () => {
                 var clock = System.Diagnostics.Stopwatch.StartNew();
                 Expect(WeChatLiveSurface.RunLimited(() => { System.Threading.Thread.Sleep(3000); return "late"; }, 100) == null, "late result used");
@@ -428,6 +459,8 @@ namespace OrcaVoiceV5 {
             private string _typed;
             private int _reads;
             internal int MovedClicks, ClickedRow = -1;
+            /// <summary>The status every step reports from then on, as SwitchStep.Check does.</summary>
+            internal string StopInResults, StopAfterPaste;
 
             internal string Log { get { return string.Join(",", _log); } }
 
@@ -453,6 +486,7 @@ namespace OrcaVoiceV5 {
             }
 
             public List<ScreenLine> ReadLeft(ScreenLine box, string name, bool results) {
+                if (results && StopInResults != null) throw new SwitchStopException(StopInResults, "");
                 double shift = Moving && ++_reads % 2 == 0 ? 0.03 : 0;
                 var rows = _typed == null ? Sessions : Results;
                 return rows.Select((t, i) => Line(t, WeChatSearchLogic.IsHeaderText(t) ? 0.0843 : 0.1248, 0.13 + shift + i * 0.05)).ToList();
@@ -489,7 +523,9 @@ namespace OrcaVoiceV5 {
                 _log.Add("cancel");
             }
 
-            public void Pause(int ms) { }
+            public void Pause(int ms) {
+                if (StopAfterPaste != null && _log.Contains("paste")) throw new SwitchStopException(StopAfterPaste, "");
+            }
         }
     }
 }

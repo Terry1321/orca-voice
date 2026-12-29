@@ -1,16 +1,19 @@
 //! The running process: microphone → wake or sentence → text → plan → session → events for the UI.
 pub mod bg;
 mod enroll;
+pub mod owner;
 mod ui_cmd;
 pub mod voice;
 
 use crate::asr::language::Spoken;
 use crate::asr::worker::{AsrJob, AsrWorker};
-use crate::asr::{shared_local, AsrRouter};
+use crate::asr::{shared_local, AsrProvider, AsrRouter};
+use crate::audio_front::VoiceFront;
 use crate::cmd_enrollment::{CmdEnrollSession, CommandEnrollmentProfile, CMD_ENROLL_SPECS};
 use crate::config::AppConfig;
 use crate::dpapi;
 use crate::enrollment::EnrollmentProfile;
+use crate::host::hearing::OnCard;
 use crate::host::planner::HostCore;
 use crate::ipc::{
     AudioLevelEvent, DictationChannelEvent, EnrollStatusEvent, IpcBroadcaster, LiveCaptionEvent, ReleaseWetypeEvent,
@@ -18,6 +21,7 @@ use crate::ipc::{
 };
 use crate::llama::LlamaServerManager;
 use crate::logger;
+use crate::owner_voice::{self, OwnerGate};
 use crate::plugins::orca::cli::{BotEntry, OrcaCli};
 use crate::plugins::windows_desktop::apps::SwitchCatalog;
 use crate::session::handed_over::HandedOver;
@@ -58,6 +62,12 @@ pub struct Daemon {
     host: HostCore,
     asr: AsrWorker<Heard>,
     local_asr: Arc<Mutex<crate::asr::local::LocalAsr>>,
+    /// Noise removal and voice prints: optional, and loaded only while cards are used.
+    front: VoiceFront,
+    owner_takes: Arc<Vec<Vec<f32>>>,
+    owner_gate: OwnerGate,
+    owner_sess: owner::OwnerSession,
+    ab_running: owner::Running,
     hotwords: Arc<Vec<String>>,
     enroll_profile: Option<EnrollmentProfile>,
     enroll_sess: EnrollmentSession,
@@ -158,11 +168,17 @@ pub fn run(mut cfg: AppConfig, dry_run: bool) -> Result<(), String> {
     let local_asr = shared_local(Arc::clone(&lib), &cfg);
     let heard_tx = bg_tx.clone();
     let reader = HostCore::new(crate::plugins::registry());
+    let idle = Duration::from_secs(cfg.sensevoice_idle_unload_sec.max(15));
+    let front = VoiceFront::new(Arc::clone(&lib), &cfg.models_dir, idle);
     let asr = AsrWorker::start(
-        AsrRouter::new(Arc::clone(&local_asr), &cfg),
+        AsrRouter::new(Arc::clone(&lib), Arc::clone(&local_asr), front.clone(), &cfg)?,
         Arc::clone(&session_epoch),
-        move |heard: &Heard, text| {
-            heard.screen.as_ref().is_some_and(|s| reader.doubt(text, &s.context(), heard.both_languages).is_some())
+        move |router, heard: &Heard, request| match &heard.screen {
+            Some(screen) => {
+                let card = OnCard { host: &reader, ctx: screen.context(), both: heard.both_languages, rescue: heard.rescue };
+                router.read(request, &card)
+            }
+            None => router.transcribe(request),
         },
         move |heard, result| {
             let _ = heard_tx.send(BgEvent::Heard(heard, result));
@@ -192,6 +208,11 @@ pub fn run(mut cfg: AppConfig, dry_run: bool) -> Result<(), String> {
         host: HostCore::new(crate::plugins::registry()),
         asr,
         local_asr,
+        front,
+        owner_takes: Arc::new(owner_voice::load(&AppConfig::owner_voice_dir())),
+        owner_gate: OwnerGate::default(),
+        owner_sess: owner::OwnerSession::default(),
+        ab_running: owner::Running::default(),
         hotwords: Arc::default(),
         enroll_profile,
         enroll_sess: EnrollmentSession::new(),
@@ -213,6 +234,7 @@ pub fn run(mut cfg: AppConfig, dry_run: bool) -> Result<(), String> {
         bg_tx,
         ipc,
     };
+    daemon.configure_front();
     daemon.main_loop(&cmd_rx, &bg_rx);
     Ok(())
 }
@@ -280,7 +302,9 @@ impl Daemon {
     }
 
     fn publish_settings(&self) {
-        self.ipc.broadcast_json(&make_settings_snapshot(&self.cfg, self.enroll_profile.as_ref(), self.llama.is_running()));
+        let enrolled = self.enroll_profile.as_ref();
+        let running = self.llama.is_running();
+        self.ipc.broadcast_json(&make_settings_snapshot(&self.cfg, enrolled, running, &self.front, self.owner_enrolled()));
     }
 
     fn publish_cmd_enroll(&self, hint: impl Into<String>) {
@@ -318,6 +342,7 @@ impl Daemon {
     fn settle(&mut self) {
         self.pipeline.clear_dictation();
         self.host.new_card();
+        self.owner_gate.forget();
         self.card_since = Instant::now();
         if self.sm.state == VoiceState::Standby {
             self.pending_listen = None;
@@ -349,6 +374,9 @@ impl Daemon {
             self.cmd_enroll_sess.stop();
             self.publish_cmd_enroll(format!("{hint}（当前已校准 {}/{COMMANDS}）", self.cmd_enroll_profile.enrolled_count()));
         }
+        if self.owner_sess.active() {
+            self.owner_command(UiCommand::CancelOwnerEnroll);
+        }
         if !self.enroll_sess.recordings.is_empty() || self.enroll_sess.in_speech {
             self.enroll_sess.reset_all();
             self.ipc.broadcast_json(&EnrollStatusEvent::note(false, 0, hint));
@@ -365,6 +393,7 @@ impl Daemon {
         self.hotwords = Arc::new(voice::hotwords(&catalog, &self.sm.bots));
         self.sm.set_switch_catalog(Arc::new(catalog));
         self.asr.warm();
+        self.front.warm();
         self.sm.wake_command_palette(self.next_epoch(), via_hotkey, how);
         self.settle_and_publish();
         spawn_refresh_bots(Arc::clone(&self.orca), self.bg_tx.clone());
@@ -417,13 +446,17 @@ impl Daemon {
                 }
             },
             BgEvent::Heard(heard, result) => self.on_heard(heard, result),
+            BgEvent::Owner(news) => self.on_owner_news(news),
+            BgEvent::VoiceAb(status) => self.ipc.broadcast_json(&status),
             BgEvent::Planned { epoch, utterance, result } => self.on_planned(epoch, utterance, result),
         }
     }
 
     fn handle_frame(&mut self, frame: &[f32]) {
         if self.sm.state == VoiceState::Enrolling {
-            if self.cmd_enroll_sess.active {
+            if self.owner_sess.active() {
+                self.owner_frame(frame);
+            } else if self.cmd_enroll_sess.active {
                 process_cmd_enrollment_frame(
                     frame,
                     &mut self.pipeline,
@@ -445,6 +478,8 @@ impl Daemon {
                     &mut self.last_level_push,
                     &self.session_epoch,
                     &self.llama,
+                    &self.front,
+                    !self.owner_takes.is_empty(),
                     &self.ipc,
                 );
             }
@@ -510,6 +545,9 @@ impl Daemon {
             if let Ok(mut local) = self.local_asr.try_lock() {
                 local.unload_if_idle();
             }
+            if !self.ab_running.load(Ordering::SeqCst) {
+                self.front.unload_if_idle();
+            }
         }
     }
 
@@ -541,6 +579,7 @@ impl Daemon {
             pcm: Arc::clone(&pcm),
             screen: None,
             both_languages: false,
+            rescue: false,
             dictation: true,
         };
         self.asr.submit(AsrJob {

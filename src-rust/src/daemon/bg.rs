@@ -2,13 +2,16 @@
 use super::voice::Heard;
 use crate::asr::language::LanguageMode;
 use crate::asr::{AsrMode, AsrOutput};
+use crate::audio_front::models::Kind;
+use crate::audio_front::VoiceFront;
+use super::owner::OwnerNews;
 use crate::config::AppConfig;
 use crate::dpapi;
 use crate::eval_recordings;
 use crate::enrollment::EnrollmentProfile;
 use crate::host::llm_planner;
 use crate::host::tool::ActionPlan;
-use crate::ipc::{CloudModelsEvent, CloudTestEvent, SettingsSnapshotEvent, CORE_VERSION, PROTOCOL_VERSION};
+use crate::ipc::{CloudModelsEvent, CloudTestEvent, SettingsSnapshotEvent, VoiceAbStatusEvent, CORE_VERSION, PROTOCOL_VERSION};
 use crate::llama::{IntentRouter, LlamaServerManager, RouterDecision};
 use crate::logger;
 use crate::plugins::browser::bookmarks::BookmarkIndex;
@@ -40,6 +43,8 @@ pub enum BgEvent {
         epoch: u64,
         result: DispatchResult,
     },
+    Owner(OwnerNews),
+    VoiceAb(VoiceAbStatusEvent),
     /// One sentence as text. Never sent for a session that has ended.
     Heard(Heard, Result<AsrOutput, String>),
     Planned {
@@ -55,6 +60,8 @@ pub fn make_settings_snapshot(
     cfg: &AppConfig,
     profile: Option<&EnrollmentProfile>,
     llm_loaded: bool,
+    front: &VoiceFront,
+    owner_enrolled: bool,
 ) -> SettingsSnapshotEvent {
     SettingsSnapshotEvent {
         event: "settings_snapshot",
@@ -81,6 +88,14 @@ pub fn make_settings_snapshot(
         asr_language_mode: LanguageMode::parse(&cfg.asr_language_mode).as_str().to_string(),
         eval_recording: cfg.eval_recording,
         eval_recording_count: eval_recordings::count(&AppConfig::eval_recordings_dir()),
+        denoise_mode: cfg.denoise_mode.clone(),
+        owner_focus_enabled: cfg.owner_focus_enabled,
+        owner_voiceprint_enabled: cfg.owner_voiceprint_enabled,
+        owner_voiceprint_level: cfg.owner_voiceprint_level.clone(),
+        owner_enrolled,
+        denoise_state: front.state(Kind::Denoiser).as_str(),
+        owner_focus_state: front.state(Kind::OwnerFocus).as_str(),
+        speaker_state: front.state(Kind::Speaker).as_str(),
     }
 }
 

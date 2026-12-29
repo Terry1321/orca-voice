@@ -1,0 +1,36 @@
+{
+  "base_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download",
+  "models": [
+    {
+      "id": "denoiser",
+      "about": "GTCRN 降噪，只在原声没听懂时再读一次",
+      "url": "speech-enhancement-models/gtcrn_simple.onnx",
+      "bytes": 535638,
+      "sha256": "e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534",
+      "files": [
+        { "path": "speech-denoiser/gtcrn_simple.onnx", "bytes": 535638, "sha256": "e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534" }
+      ]
+    },
+    {
+      "id": "speaker",
+      "about": "CAM++ 声纹，只用来确认是不是主人在说「确认发送」",
+      "url": "speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+      "bytes": 28281165,
+      "sha256": "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b",
+      "files": [
+        { "path": "speaker-id/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx", "bytes": 28281165, "sha256": "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b" }
+      ]
+    },
+    {
+      "id": "owner_focus",
+      "about": "VoxLock 只听主人，旁边有人说话时用",
+      "url": "speech-enhancement-models/sherpa-onnx-voxlock-int8.tar.bz2",
+      "bytes": 72508647,
+      "sha256": "bcb947f9e8676d3e963f6048b0088505c84f0843bfdc88cb26dde3264d81570b",
+      "files": [
+        { "path": "speech-denoiser/sherpa-onnx-voxlock-int8/enroll.onnx", "bytes": 12476014, "sha256": "5d06048c156bb8cd422d29848e6d38fb26a7b39f6f7fd92eccf2a6ed1ce003c6" },
+        { "path": "speech-denoiser/sherpa-onnx-voxlock-int8/chunk_int8.onnx", "bytes": 66608910, "sha256": "df61a9d0062b0adbcf1182302b1eb8b815f15ac47ea4923e8e164c1aff64121d" }
+      ]
+    }
+  ]
+}

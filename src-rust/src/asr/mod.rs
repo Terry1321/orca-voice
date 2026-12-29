@@ -1,5 +1,6 @@
 //! Layer 2: whole-sentence speech recognition behind one trait (docs/V70_RUST_ARCHITECTURE_BLUEPRINT.md §三).
 //! Every complete sentence the microphone layer cuts goes through exactly one `AsrRouter`.
+pub mod alone;
 pub mod bench;
 pub mod cloud;
 pub mod language;
@@ -7,9 +8,11 @@ pub mod local;
 mod offline_ffi;
 pub mod worker;
 
+use crate::audio_front::{OwnerCheck, VoiceFront};
 use crate::config::AppConfig;
 use crate::logger;
 use crate::sherpa_ffi::SherpaLib;
+use alone::AloneCheck;
 use cloud::CloudAsr;
 use language::{Spoken, MAX_SECOND_SAMPLES};
 use local::LocalAsr;
@@ -30,13 +33,52 @@ pub struct AsrRequest<'a> {
     pub language: Spoken,
 }
 
+/// One recognised character or word.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Token {
+    pub text: String,
+    /// When it began, counted from the first sample of the sentence.
+    pub at_ms: i32,
+}
+
+/// What else a sentence needs, once its Mandarin reading is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Again {
+    No,
+    /// It means nothing here: a short one is read as Cantonese too.
+    Meaningless,
+    /// It would send something: always read twice, however long, and nobody else may be talking in it.
+    Sends,
+}
+
+/// What the card makes of a reading. The recogniser itself knows no commands.
+pub trait Meaning {
+    fn again(&self, first: &str) -> Again;
+    /// Neither reading means anything, and the settings allow one more try with less noise.
+    fn needs_rescue(&self, first: &str, second: Option<&str>) -> bool;
+}
+
+/// A third reading, of cleaned sound. It may only ever lead to harmless commands (`host::hearing`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rescued {
+    pub text: String,
+    pub by: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct AsrOutput {
     pub text: String,
     pub provider: &'static str,
     pub elapsed_ms: u64,
     /// The same sound read as Cantonese, when that was asked for (`host::hearing`).
     pub second: Option<Result<String, String>>,
+    pub tokens: Vec<Token>,
+    /// The sound holds the words of a sending sentence and nothing else (`AsrRouter::proven`). `None`: nothing
+    /// in it sends.
+    pub alone: Option<bool>,
+    /// Whose voice it is, for a sentence that may send.
+    pub owner: OwnerCheck,
+    pub rescued: Option<Rescued>,
 }
 
 pub trait AsrProvider: Send {
@@ -76,11 +118,13 @@ impl AsrMode {
 pub struct AsrRouter {
     local: Arc<Mutex<LocalAsr>>,
     cloud: Option<CloudAsr>,
+    alone: AloneCheck,
+    front: VoiceFront,
 }
 
 impl AsrRouter {
-    pub fn new(local: Arc<Mutex<LocalAsr>>, cfg: &AppConfig) -> Self {
-        Self { local, cloud: CloudAsr::from_config(cfg) }
+    pub fn new(lib: Arc<SherpaLib>, local: Arc<Mutex<LocalAsr>>, front: VoiceFront, cfg: &AppConfig) -> Result<Self, String> {
+        Ok(Self { front, local, cloud: CloudAsr::from_config(cfg), alone: AloneCheck::new(lib, &cfg.silero_vad_model)? })
     }
 
     pub fn warm(&self) {
@@ -101,15 +145,73 @@ impl AsrRouter {
         self.local.lock().is_ok_and(|mut l| l.ensure_loaded().is_ok() && l.speaks_cantonese())
     }
 
-    /// Reads the sentence as Mandarin, and once more as Cantonese if `again` says so.
-    pub fn read(&mut self, request: &AsrRequest, again: impl FnOnce(&str) -> bool) -> Result<AsrOutput, String> {
+    /// Reads the sentence as Mandarin, and once more as Cantonese if the card wants that.
+    pub fn read(&mut self, request: &AsrRequest, card: &dyn Meaning) -> Result<AsrOutput, String> {
         let mut first = self.transcribe(request)?;
-        if request.pcm_16k.len() <= MAX_SECOND_SAMPLES && again(&first.text) && self.hears_cantonese() {
-            let second = self.transcribe_local(&AsrRequest { language: Spoken::Cantonese, ..*request });
-            first.elapsed_ms += second.as_ref().map_or(0, |o| o.elapsed_ms);
-            first.second = Some(second.map(|o| o.text));
+        let again = card.again(&first.text);
+        let twice = match again {
+            Again::No => false,
+            Again::Meaningless => request.pcm_16k.len() <= MAX_SECOND_SAMPLES,
+            Again::Sends => true,
+        };
+        let second = (twice && self.hears_cantonese())
+            .then(|| self.transcribe_local(&AsrRequest { language: Spoken::Cantonese, ..*request }));
+        first.elapsed_ms += second.as_ref().and_then(|s| s.as_ref().ok()).map_or(0, |o| o.elapsed_ms);
+        first.alone = match (again, &second) {
+            (Again::Sends, _) => Some(self.proven(request, &first, card)),
+            (_, Some(Ok(second))) if card.again(&second.text) == Again::Sends => {
+                Some(self.proven(&AsrRequest { language: Spoken::Cantonese, ..*request }, second, card))
+            }
+            _ => None,
+        };
+        first.second = second.map(|s| s.map(|o| o.text));
+        if first.alone == Some(true) {
+            first.owner = self.front.owner_check(request.pcm_16k);
+        }
+        let short = request.pcm_16k.len() <= MAX_SECOND_SAMPLES;
+        let heard = first.second.as_ref().and_then(|s| s.as_deref().ok());
+        if again == Again::Meaningless && short && card.needs_rescue(&first.text, heard) {
+            first.rescued = self.rescue(request);
         }
         Ok(first)
+    }
+
+    fn rescue(&mut self, request: &AsrRequest) -> Option<Rescued> {
+        let started = Instant::now();
+        let (sound, by) = self.front.rescue(request.pcm_16k)?;
+        let read = self.transcribe_local(&AsrRequest { pcm_16k: &sound, ..*request }).ok()?;
+        let ms = started.elapsed().as_millis() as u64;
+        logger::log_event("rescue_reading", json!({ "by": by, "ms": ms, "empty": read.text.is_empty() }));
+        Some(Rescued { text: read.text, by })
+    }
+
+    /// Whether the sound really holds the words of `read` and nothing else, before they may send. Two looks at
+    /// it that do not share the weakness of a second language: every voice in it is explained by a character
+    /// (`alone`), and unless the room is quiet, read a little slower, which gives a swallowed 「不」 or 「吗」 more
+    /// room, it still sends.
+    fn proven(&mut self, request: &AsrRequest, read: &AsrOutput, card: &dyn Meaning) -> bool {
+        let of_cloud = read.provider == cloud::PROVIDER;
+        // The cloud says nothing about times, so the local reading has to agree and lends its own.
+        let local = if of_cloud { self.transcribe_local(request).ok() } else { None };
+        let timed = local.as_ref().unwrap_or(read);
+        if of_cloud && bench::comparable(&timed.text) != bench::comparable(&read.text) {
+            return false;
+        }
+        if let Some(extra) = self.alone.extra(request.pcm_16k, &timed.tokens, &timed.text) {
+            logger::log_event("other_voice", json!({ "where": format!("{extra:?}"), "characters": timed.tokens.len() }));
+            return false;
+        }
+        if alone::is_quiet_around(request.pcm_16k, &timed.tokens) {
+            return true;
+        }
+        let slower = alone::slower(request.pcm_16k);
+        let same = self
+            .transcribe_local(&AsrRequest { pcm_16k: &slower, ..*request })
+            .is_ok_and(|slow| card.again(&slow.text) == Again::Sends);
+        if !same {
+            logger::log_event("send_reading_unsteady", json!({ "characters": timed.tokens.len() }));
+        }
+        same
     }
 
     fn transcribe_local(&self, request: &AsrRequest) -> Result<AsrOutput, String> {

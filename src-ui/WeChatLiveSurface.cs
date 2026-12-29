@@ -66,12 +66,13 @@ namespace OrcaVoiceV5 {
         private const uint LEFT_DOWN = 0x0002, LEFT_UP = 0x0004, RIGHT_DOWN = 0x0008, RIGHT_UP = 0x0010;
         private const int SM_SWAPBUTTON = 23, SM_XVIRTUALSCREEN = 76, SM_YVIRTUALSCREEN = 77, SM_CXVIRTUALSCREEN = 78, SM_CYVIRTUALSCREEN = 79;
         private const uint GA_ROOT = 2;
-        private const int AutomationLimitMs = 700;
+        private const int AutomationLimitMs = 700, CleanupMs = 400;
         private const ushort VK_LCONTROL = 0xA2, SCAN_LCONTROL = 0x1D;
         private const ushort VK_V = 0x56, SCAN_V = 0x2F;
         private const ushort VK_ESCAPE = 0x1B, SCAN_ESCAPE = 0x01;
         // Mouse buttons, Shift, Ctrl, Alt, Win.
         private static readonly int[] HeldInputs = { 0x01, 0x02, 0x04, 0x10, 0x11, 0x12, 0x5B, 0x5C };
+        private const int LastMouseButton = 0x04;
 
         private readonly IntPtr _main;
         private readonly SwitchStep _step;
@@ -81,7 +82,7 @@ namespace OrcaVoiceV5 {
         private ClipboardBackup _clipboard;
         /// <summary>The window the last ReadLeft looked at; null for the main window.</summary>
         private WeChatDropdown _dropdown;
-        private bool _pressed;
+        private bool _pressed, _clicked;
 
         /// <summary>`readsText`: false when the caller only needs pictures and one click.</summary>
         internal WeChatLiveSurface(IntPtr main, SwitchStep step, bool readsText = true) {
@@ -93,11 +94,21 @@ namespace OrcaVoiceV5 {
             _scale = AppWindowBridge.DpiScale(main);
             if (!readsText) return;
             // A slow or hanging UI Automation tree only costs its time limit; OCR takes over.
-            _useAutomation = HasAutomationSearch(AutomationLines() ?? new List<ScreenLine>());
+            _useAutomation = !HidesContent(AppWindowBridge.ProcessOf(main), AppWindowBridge.ClassOf(main))
+                && HasAutomationSearch(AutomationLines() ?? new List<ScreenLine>());
             UiLogger.Info("WeChatContact", "text source=" + (_useAutomation ? "uia" : "ocr"));
         }
 
         internal AppWindowBridge.RECT Rect { get { return _rect; } }
+
+        /// <summary>
+        /// Weixin 4.x draws itself with Qt and exposes nothing (measured: class Qt51514QWindowIcon). With many
+        /// chats the useless walk took its whole limit, and the search then ran out of time.
+        /// </summary>
+        internal static bool HidesContent(string process, string windowClass) {
+            return string.Equals(process, "Weixin", StringComparison.OrdinalIgnoreCase)
+                || (windowClass.StartsWith("Qt", StringComparison.Ordinal) && windowClass.EndsWith("QWindowIcon", StringComparison.Ordinal));
+        }
 
         internal Bitmap CaptureMain() {
             _step.Check();
@@ -318,7 +329,7 @@ namespace OrcaVoiceV5 {
         /// <summary>From here on every press is the user's.</summary>
         internal void ForgetOwnClick() {
             AnyInputHeld();
-            _pressed = false;
+            _pressed = _clicked = false;
         }
 
         private void Paste(string text, Action lastCheck) {
@@ -345,8 +356,16 @@ namespace OrcaVoiceV5 {
             if (_clipboard != null) _clipboard.Restore();
         }
 
+        /// <summary>
+        /// Works after a timeout or a cancellation too, which is when the search box is left full. Only time is
+        /// forgiven: WeChat must still be in front at the same place, nothing held down, and no mouse button
+        /// used since the name was typed, because then the key could close something else.
+        /// </summary>
         public void CloseSearch() {
-            SendChecked(new[] { Key(VK_ESCAPE, SCAN_ESCAPE, false), Key(VK_ESCAPE, SCAN_ESCAPE, true) }, null);
+            if (!_step.WaitForCleanup(() => !AnyInputHeld(), CleanupMs)) throw new SwitchStopException("input_held", "请松开键盘和鼠标后重试");
+            RequireSameWindow();
+            if (_clicked) throw new SwitchStopException("hands_on", "操作期间有鼠标点击，已停止");
+            SendAll(new[] { Key(VK_ESCAPE, SCAN_ESCAPE, false), Key(VK_ESCAPE, SCAN_ESCAPE, true) });
         }
 
         public void Pause(int ms) { _step.WaitUntil(() => false, ms); }
@@ -362,6 +381,7 @@ namespace OrcaVoiceV5 {
             foreach (int key in HeldInputs) {
                 short state = GetAsyncKeyState(key);
                 if (state != 0) _pressed = true;
+                if (state != 0 && key <= LastMouseButton) _clicked = true;
                 if ((state & 0x8000) != 0) held = true;
             }
             return held;
@@ -393,6 +413,10 @@ namespace OrcaVoiceV5 {
             _step.Check();
             RequireSameWindow();
             if (lastCheck != null) lastCheck();
+            SendAll(inputs);
+        }
+
+        private static void SendAll(INPUT[] inputs) {
             if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))) != inputs.Length) {
                 throw new SwitchStopException("input_blocked", "系统拦截了操作，已停止");
             }

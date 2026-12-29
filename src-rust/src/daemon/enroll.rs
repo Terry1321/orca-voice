@@ -1,4 +1,5 @@
 use super::bg::make_settings_snapshot;
+use crate::audio_front::VoiceFront;
 use crate::wake_audio::capture::{compute_rms, SmoothHoldAgc, FRAME_SAMPLES};
 use crate::wake_audio::AudioPipeline;
 use crate::cmd_enrollment::{CmdEnrollSession, CommandEnrollmentProfile};
@@ -55,6 +56,8 @@ pub fn process_enrollment_frame(
     last_level_push: &mut Instant,
     session_epoch: &Arc<AtomicU64>,
     llama: &Arc<LlamaServerManager>,
+    front: &VoiceFront,
+    owner_enrolled: bool,
     ipc: &IpcBroadcaster,
 ) {
     let (_agc_f, vad_f, st) = pipeline.agc.process_frame(frame);
@@ -185,6 +188,8 @@ pub fn process_enrollment_frame(
                                 cfg,
                                 enroll_profile.as_ref(),
                                 llama.is_running(),
+                                front,
+                                owner_enrolled,
                             ));
                             ipc.broadcast_json(&EnrollStatusEvent {
                                 event: "enroll_status",

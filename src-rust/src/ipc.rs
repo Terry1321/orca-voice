@@ -10,13 +10,15 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 pub const PROTOCOL_VERSION: u32 = 6;
-pub const CORE_VERSION: &str = "7.0.1";
+pub const CORE_VERSION: &str = "7.1.0";
 const CLIENT_QUEUE_CAPACITY: usize = 64;
 const LEVELS_WATERMARK: usize = 48;
 const CONTROL_HARD_LIMIT: usize = 128;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
+// `UpdateSettings` is large, but only a click in the settings ever sends one.
+#[allow(clippy::large_enum_variant)]
 pub enum UiCommand {
     Hello {
         protocol_version: u32,
@@ -132,7 +134,23 @@ pub enum UiCommand {
         asr_language_mode: Option<String>,
         #[serde(default)]
         eval_recording: Option<bool>,
+        #[serde(default)]
+        denoise_mode: Option<String>,
+        #[serde(default)]
+        owner_focus_enabled: Option<bool>,
+        #[serde(default)]
+        owner_voiceprint_enabled: Option<bool>,
+        #[serde(default)]
+        owner_voiceprint_level: Option<String>,
     },
+    StartOwnerEnroll,
+    CancelOwnerEnroll,
+    ClearOwnerVoice,
+    /// One sentence against the enrolled voice; nothing is kept.
+    TestOwnerVoice,
+    /// The user's own evaluation recordings, read plain and cleaned. Shows counts only.
+    RunVoiceAb,
+    CancelVoiceAb,
     /// Deletes every evaluation recording now.
     ClearEvalRecordings,
     FetchCloudModels {
@@ -354,6 +372,57 @@ pub struct SettingsSnapshotEvent {
     pub asr_language_mode: String,
     pub eval_recording: bool,
     pub eval_recording_count: usize,
+    pub denoise_mode: String,
+    pub owner_focus_enabled: bool,
+    pub owner_voiceprint_enabled: bool,
+    pub owner_voiceprint_level: String,
+    pub owner_enrolled: bool,
+    /// "available" | "loading" | "ready" | "missing" | "invalid" | "failed"
+    pub denoise_state: &'static str,
+    pub owner_focus_state: &'static str,
+    pub speaker_state: &'static str,
+}
+
+/// Recording the owner's sentences, or one sentence to try.
+#[derive(Debug, Clone, Serialize)]
+pub struct OwnerVoiceStatusEvent {
+    pub event: &'static str,
+    pub active: bool,
+    pub step: usize,
+    pub total: usize,
+    pub hint: String,
+    pub ok: bool,
+    pub enrolled: bool,
+    /// The least alike of the enrolled sentences, 0 to 1; 0 when unknown.
+    pub quality: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OwnerVoiceTestEvent {
+    pub event: &'static str,
+    pub ok: bool,
+    pub score: f32,
+    pub level: String,
+    pub passed: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VoiceAbRow {
+    pub name: &'static str,
+    pub understood: usize,
+    pub total: usize,
+    pub ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VoiceAbStatusEvent {
+    pub event: &'static str,
+    pub active: bool,
+    pub done: usize,
+    pub total: usize,
+    pub rows: Vec<VoiceAbRow>,
+    pub error: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

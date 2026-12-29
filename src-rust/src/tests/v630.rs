@@ -383,13 +383,13 @@ fn ce_v63_5b_failure_timeout_and_late_result() {
     sm.tick_at(Instant::now() + Duration::from_secs(4), false);
     assert_eq!(sm.state, VoiceState::Standby);
 
-    // The WeChat flow may take 6s in the UI, so its watchdog is one second longer.
+    // The WeChat flow may take 9s in the UI, so its watchdog is one second longer.
     sm.wake_command_palette(8, false, "test");
     let find = command("微信找张三", "command_palette").expect("cmd");
     sm.on_command(&find, 9);
-    sm.tick_at(Instant::now() + Duration::from_millis(6500), false);
+    sm.tick_at(Instant::now() + Duration::from_millis(9500), false);
     assert_eq!(sm.state, VoiceState::SwitchingApp);
-    sm.tick_at(Instant::now() + Duration::from_millis(7200), false);
+    sm.tick_at(Instant::now() + Duration::from_millis(10200), false);
     assert_eq!((sm.state, sm.toast_ok), (VoiceState::Toast, false));
 
     sm.wake_command_palette(10, false, "test");

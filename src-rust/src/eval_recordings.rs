@@ -51,8 +51,12 @@ pub fn clear(dir: &Path) -> usize {
     remove(ours(dir).into_iter())
 }
 
+pub fn sounds(dir: &Path) -> Vec<PathBuf> {
+    ours(dir).into_iter().filter(|p| p.extension().is_some_and(|e| e == "wav")).collect()
+}
+
 pub fn count(dir: &Path) -> usize {
-    ours(dir).iter().filter(|p| p.extension().is_some_and(|e| e == "wav")).count()
+    sounds(dir).len()
 }
 
 pub fn store(dir: &Path, pcm: &[f32], note: &Note) -> Result<(), String> {

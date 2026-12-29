@@ -34,12 +34,11 @@ pub struct AsrWorker<T> {
 }
 
 impl<T: Send + 'static> AsrWorker<T> {
-    /// `again` says whether a sentence should be read as Cantonese too; both readings are finished before the
-    /// next sentence is touched. `done` runs on the worker thread. Jobs of a finished session never reach it.
+    /// `read` says what a sentence is read for; all its readings are finished before the next one is touched. `done` runs on the worker thread. Jobs of a finished session never reach it.
     pub fn start(
         mut router: AsrRouter,
         session_epoch: Arc<AtomicU64>,
-        again: impl Fn(&T, &str) -> bool + Send + 'static,
+        read: impl Fn(&mut AsrRouter, &T, &AsrRequest) -> Result<AsrOutput, String> + Send + 'static,
         done: impl Fn(T, Result<AsrOutput, String>) + Send + 'static,
     ) -> Self {
         let (tx, rx) = mpsc::channel::<Message<T>>();
@@ -61,7 +60,7 @@ impl<T: Send + 'static> AsrWorker<T> {
                     continue;
                 }
                 let request = AsrRequest { pcm_16k: &job.pcm, hotwords: &job.hotwords, context_hint: job.context_hint, language: job.language };
-                let result = router.read(&request, |text| again(&job.tag, text));
+                let result = read(&mut router, &job.tag, &request);
                 let late = !job.patient && queued.elapsed() > MAX_AGE;
                 logger::log_event(
                     "sentence_transcribed",
@@ -70,6 +69,7 @@ impl<T: Send + 'static> AsrWorker<T> {
                         "decode_ms": result.as_ref().map_or(0, |o| o.elapsed_ms),
                         "total_ms": queued.elapsed().as_millis() as u64,
                         "second": result.as_ref().is_ok_and(|o| o.second.is_some()),
+                        "alone": result.as_ref().ok().and_then(|o| o.alone),
                         "audio_ms": job.pcm.len() / 16,
                         "error": result.as_ref().err(),
                         "late": late,

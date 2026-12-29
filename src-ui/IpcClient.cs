@@ -128,7 +128,7 @@ namespace OrcaVoiceV5 {
 
     internal sealed class SettingsSnapshotDto {
         public int ProtocolVersion = 6;
-        public string CoreVersion = "7.0.1";
+        public string CoreVersion = "7.1.0";
         public string WakeWord = "小冰小冰";
         public string RouterBackend = "local_qwen3_0.6b";
         public string CloudWireApi = "responses";
@@ -150,6 +150,7 @@ namespace OrcaVoiceV5 {
         public string AsrLanguageMode = "zh_yue";
         public bool EvalRecording = false;
         public int EvalRecordingCount = 0;
+        public VoiceStateDto Voice = new VoiceStateDto();
     }
 
     internal sealed class CloudModelsDto {
@@ -498,7 +499,7 @@ namespace OrcaVoiceV5 {
                 } else if (ev == "settings_snapshot") {
                     var dto = new SettingsSnapshotDto {
                         ProtocolVersion = (int)GetDouble(dict, "protocol_version"),
-                        CoreVersion = GetStr(dict, "core_version", "7.0.1"),
+                        CoreVersion = GetStr(dict, "core_version", "7.1.0"),
                         WakeWord = GetStr(dict, "wake_word", "小冰小冰"),
                         RouterBackend = GetStr(dict, "router_backend", "local_qwen3_0.6b"),
                         CloudWireApi = GetStr(dict, "cloud_wire_api", "responses"),
@@ -733,7 +734,7 @@ namespace OrcaVoiceV5 {
             SendRaw(new Dictionary<string, object> {
                 { "cmd", "hello" },
                 { "protocol_version", ExpectedProtocolVersion },
-                { "client", "OrcaVoice-UI-7.0.1" }
+                { "client", "OrcaVoice-UI-7.1.0" }
             });
         }
 
