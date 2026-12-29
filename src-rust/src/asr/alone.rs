@@ -59,7 +59,7 @@ const LAST_SOUNDED_MS: i32 = 140;
 /// It is over when the sound has sunk this far. What then comes up again is not part of it.
 const SUNK_DB: f32 = 10.0;
 /// A last syllable sinks: this long after its beginning it is no longer this much louder than the whole sentence.
-const LAST_SINKS_MS: i32 = 300;
+const LAST_SINKS_MS: i32 = 240;
 const STILL_LOUD_DB: f32 = 1.0;
 const FRAME: usize = 512;
 const VOICE_THRESHOLD: f32 = 0.3;

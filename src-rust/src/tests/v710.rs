@@ -116,6 +116,15 @@ fn ce3_a_covered_word_right_behind_the_sentence_stops_the_message() {
     assert_eq!(check(&[fast, (0, 1400, 0.008)]), None);
 }
 
+/// At a normal pace 「送吗」 is over 270 ms after 「送」 began; looking from 300 ms on came too late (Gate A R3, P1).
+#[test]
+fn ce3_a_covered_question_at_a_normal_pace_stops_the_message() {
+    let words = tokens("确认发送", &[200, 340, 430, 520]);
+    let check = |parts: &[(usize, usize, f32)]| noisy(&sound(1400, parts), &words);
+    assert_eq!(check(&[(200, 660, 0.1), (660, 790, 0.13)]), Some(Noise::Tail));
+    assert_eq!(check(&[(200, 700, 0.1), (700, 790, 0.09)]), None, "as long, and nothing on top of it");
+}
+
 /// 「确认发送……停」 with a longer pause: the sentence is over, and the covered 「停」 is no voice.
 #[test]
 fn ce3_a_sound_right_after_the_sentence_counts_as_speaking_again() {
