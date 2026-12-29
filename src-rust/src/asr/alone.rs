@@ -131,7 +131,7 @@ impl AloneCheck {
         // The detector answers a little late.
         loud.resize(loud.len() + 3 * FRAME, 0.0);
         let mut frames = 0;
-        for frame in loud.chunks_exact(FRAME) {
+        for frame in loud.as_chunks::<FRAME>().0 {
             self.vad.accept_waveform(frame);
             frames += usize::from(self.vad.is_speech_detected());
             self.vad.drain_segments();

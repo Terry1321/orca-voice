@@ -154,7 +154,7 @@ fn parse(plain: &[u8]) -> Option<Vec<Vec<f32>>> {
     for _ in 0..count {
         let len = number(&mut rest)?;
         let (sound, tail) = rest.split_at_checked(len.checked_mul(2)?)?;
-        takes.push(sound.chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0).collect());
+        takes.push(sound.as_chunks::<2>().0.iter().map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0).collect());
         rest = tail;
     }
     rest.is_empty().then_some(takes)
