@@ -58,7 +58,7 @@ pub fn run_masked(cfg: &AppConfig) -> Result<(), String> {
 const STRANGERS_PER_CENT: usize = 2;
 
 /// Every person as the owner, every other one as a stranger: alone, with two tries, and finishing what the owner
-/// began.
+/// began. Always all of them in one run (five minutes): the limit is for everybody, not for a part of them.
 pub fn run_people(cfg: &AppConfig) -> Result<(), String> {
     let mut who = Listener::new(cfg)?;
     let mut people: BTreeMap<String, [Vec<Vec<f32>>; 2]> = BTreeMap::new();
@@ -73,7 +73,7 @@ pub fn run_people(cfg: &AppConfig) -> Result<(), String> {
         tally[what][0] += 1;
         tally[what][1] += usize::from(yes);
     };
-    for owner in mine(names.clone()) {
+    for owner in names.clone() {
         who.use_front(wants(false, false, true, people[&owner][0].clone()));
         if who.front.state(Kind::Speaker) != State::Ready {
             return Err("the voice print model is not loaded".to_string());

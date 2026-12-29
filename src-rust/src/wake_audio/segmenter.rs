@@ -33,7 +33,8 @@ pub struct Sentence {
     pub peak_rms: f32,
     pub started: Instant,
     pub ended: Instant,
-    /// Right before it came a sound too short to be read. It may have been a 「停」 or a 「别」.
+    /// Right before it came a sound too short to be read, or its own beginning is missing. It may have been a
+    /// 「停」 or a 「别」.
     pub after_sound: bool,
     /// It began while the card was still deaf to sentences.
     pub in_guard: bool,
@@ -194,10 +195,11 @@ impl Segmenter {
         let Some(open) = &mut self.open else {
             self.sounds.follow(self.is_loud(rms));
             if voice {
-                let after_sound = std::mem::take(&mut self.sounds).since.is_some();
                 let (onset, start, in_guard) = self.onset();
-                // What begins loud was cut off (`asr::alone`), so the quiet right before always comes with it.
-                let lead = LEAD_FRAMES.max(if start > 0 { start + ONSET_GAP_FRAMES } else { 0 });
+                // Loud as far back as anything was kept: what came first is lost, a bang on a 「不」 for one.
+                let cut_off = start + ONSET_GAP_FRAMES > PREROLL_FRAMES;
+                let after_sound = std::mem::take(&mut self.sounds).since.is_some() || cut_off;
+                let lead = if start > LEAD_FRAMES { start + ONSET_GAP_FRAMES } else { LEAD_FRAMES };
                 self.preroll.drain(..self.preroll.len().saturating_sub(lead));
                 let mut pcm: Vec<f32> = Vec::with_capacity(16000 * 3);
                 self.preroll.drain(..).for_each(|kept| pcm.extend(kept.pcm));

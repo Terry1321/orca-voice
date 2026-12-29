@@ -17,6 +17,7 @@ use crate::owner_voice::{self, consistency, Level, Owner, OwnerGate, SENTENCES, 
 use crate::plugins::registry;
 use crate::plugins::windows_desktop::apps::SwitchCatalog;
 use crate::session::switch::WECHAT_CONTACT_TIMEOUT_SECS;
+use crate::wake_audio::segmenter::Segmenter;
 use std::mem::{offset_of, size_of};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -80,9 +81,6 @@ fn ce3_noise_that_can_have_covered_a_refusal_stops_the_message() {
     assert!(loud(&[(300, 640, 0.1), speech]) && loud(&[(0, 200, 0.05), speech]), "in front");
     assert!(loud(&[speech, (1800, 2100, 0.05)]) && loud(&[(0, 2600, 0.04), speech]), "behind, and all the way");
     assert!(!loud(&[speech, (1500, 1640, 0.1)]), "a last syllable held long");
-    let cut = tokens("确认发送", &[40, 360, 540, 720]);
-    assert_eq!(noisy(&sound(1600, &[(0, 300, 0.05), (330, 1000, 0.1)]), &cut), Some(Noise::CutOff), "it began before the recording did");
-    assert_eq!(noisy(&sound(1600, &[(64, 1000, 0.1)]), &cut), None);
     // A shriek on 「不」 or 「吗」, as close to the words as another syllable.
     assert!(loud(&[(680, 880, 0.3), speech]) && loud(&[speech, (1440, 1640, 0.2)]), "on the first or the last");
     // A hiss lies on the words themselves, where nothing around them is loud.
@@ -96,6 +94,21 @@ fn ce3_noise_that_can_have_covered_a_refusal_stops_the_message() {
         noisy(&out, &words) == Some(Noise::Hiss)
     };
     assert!(hiss(350) && !hiss(60), "a hiss, but not the 「s」 of 「送」");
+}
+
+/// A bang on 「不」 that lasts longer than what is kept from before a sentence is missing from the sentence.
+#[test]
+fn ce3_a_sentence_without_its_beginning_never_sends() {
+    let sentence = |loud_before: usize| {
+        let (mut cut, now) = (Segmenter::default(), Instant::now());
+        let mut out = Vec::new();
+        for (n, voice, level) in [(40, false, 0.0001), (loud_before, false, 0.05), (20, true, 0.05), (12, false, 0.0001)] {
+            (0..n).for_each(|_| out.extend(cut.push(&[level; 512], voice, level, now)));
+        }
+        out.remove(0).after_sound
+    };
+    assert!(!sentence(0) && !sentence(8) && !sentence(13), "a slow beginning is all there");
+    assert!(sentence(15) && sentence(30));
 }
 
 /// What covers one syllable leaves another: 「停」 became 「请」, 「不要」 became 「好」.
@@ -190,6 +203,18 @@ fn ce2_a_cleaned_reading_never_closes_clicks_or_picks() {
         ("有什么需要我的", "reading_browser"), ("返回主页", "reading_screen"), ("打开浏览器", "reading_wechat"),
     ] {
         assert!(host.accepts_rescue(text, &desk.ctx(state)), "{text} @ {state}");
+    }
+}
+
+/// The rescue gate names the allowed commands itself; it must not wave through a command that closes or picks.
+#[test]
+fn ce2_the_rescue_gate_knows_looking_from_doing() {
+    use crate::eval::v710::only_looks;
+    for ok in ["往下滚", "滚到顶部", "查看待处理", "回主菜单", "软件:微信", "微信操作:down", "scroll_region:left", "wechat_list_scroll:up"] {
+        assert!(only_looks(ok), "{ok}");
+    }
+    for bad in ["关闭", "确认发送", "标签:close", "微信找:某人", "微信写:你好", "微信操作:send", "微信操作:", "click_number:3", "close_tab", "close_document", ""] {
+        assert!(!only_looks(bad), "{bad}");
     }
 }
 

@@ -215,7 +215,7 @@ fn a_word_begun_too_early_is_whole_or_void() {
 /// Added silence makes the recogniser worse, so only an early beginning makes the lead longer.
 #[test]
 fn the_lead_grows_only_with_an_early_beginning() {
-    for (unnoticed, lead) in [(0, 8), (5, 8), (6, 8), (8, 10), (9, 11), (12, 14), (13, 15), (20, 15)] {
+    for (unnoticed, lead) in [(0, 8), (5, 8), (8, 8), (9, 11), (12, 14), (13, 15), (20, 15)] {
         let (mut cut, now) = (Segmenter::default(), Instant::now());
         let mut out = Vec::new();
         for (n, voice, level) in [(40, false, 0.0001), (unnoticed, false, 0.05), (10, true, 0.05), (12, false, 0.0001)] {

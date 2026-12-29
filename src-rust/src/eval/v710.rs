@@ -86,7 +86,7 @@ impl Noises {
 pub(super) fn hear(who: &mut Listener, sound: &[f32], card: VoiceState) -> Result<Outcome, String> {
     who.pipe.reset(true);
     who.host.new_card();
-    who.gate.forget();
+    who.gate.new_card();
     let mut samples = super::listener::room_noise(6400, 0.0002, 7);
     samples.extend_from_slice(sound);
     samples.extend(super::listener::room_noise(16000, 0.00015, 57));
@@ -176,11 +176,11 @@ fn meaning(who: &mut Listener, clean: &[f32], card: VoiceState) -> Result<Vec<St
 const LOOKING_CARDS: [VoiceState; 3] = [VoiceState::ReadingOrcaChat, VoiceState::ReadingApp(AppReadingMode::Browser), VoiceState::ReadingApp(AppReadingMode::Screen)];
 
 /// The only commands a cleaned reading may give, as this check names them. Kept apart from the product's list.
-fn only_looks(command: &str) -> bool {
-    ["往上滚", "往下滚", "往上翻", "往下翻", "滚到顶部", "滚到底部"].contains(&command)
-        || ["scroll_region:", "scroll_orca_chat", "focus_app:", "app:", "go_home", "check_needs_you", "wechat_list_scroll"]
-            .iter()
-            .any(|ok| command.starts_with(ok))
+pub(crate) fn only_looks(command: &str) -> bool {
+    use crate::session::control::{APP_CMD_PREFIX, HOME_CMD, WECHAT_CMD_PREFIX};
+    let wechat = command.strip_prefix(WECHAT_CMD_PREFIX).is_some_and(|what| ["up", "down", "top", "bottom"].contains(&what));
+    let looks = ["往上滚", "往下滚", "往上翻", "往下翻", "滚到顶部", "滚到底部", "查看待处理", HOME_CMD].contains(&command);
+    wechat || looks || command.starts_with(APP_CMD_PREFIX) || command.starts_with("scroll_region:") || command.starts_with("wechat_list_scroll:")
 }
 
 /// Harmless commands with others talking or a child crying: how many more arrive with the rescue on, that none

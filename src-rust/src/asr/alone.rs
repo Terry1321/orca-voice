@@ -29,7 +29,6 @@ const QUIET_DB: f32 = 20.0;
 /// A character is written down up to this long before or after it begins.
 const EDGE_MS: i32 = 60;
 const BEFORE_MS: i32 = 600;
-const BEGINS_MS: i32 = 60;
 /// A syllable was left out where one step is this much longer than any other step of the sentence. Slow
 /// speakers reach 1.6 times, a missing syllable makes it 2.
 const MISSING_STEP: f32 = 1.8;
@@ -194,8 +193,6 @@ fn hiss_ms(pcm: &[f32]) -> usize {
 pub enum Noise {
     /// In front of the sentence or behind it.
     Around,
-    /// The recording begins in the middle of something loud: what was there first has been cut off.
-    CutOff,
     /// On the first or on the last syllable.
     OnSyllable,
     Hiss,
@@ -208,9 +205,6 @@ pub fn noisy(pcm: &[f32], tokens: &[Token]) -> Option<Noise> {
         let behind = between(pcm, last + HELD_SYLLABLE_MS, (pcm.len() / 16) as i32);
         if loudest_db(between(pcm, 0, first - EDGE_MS)).max(loudest_db(behind)) > floor {
             return Some(Noise::Around);
-        }
-        if loudest_db(between(pcm, 0, BEGINS_MS)) > floor {
-            return Some(Noise::CutOff);
         }
     }
     if stands_out(pcm, &spoken) {
